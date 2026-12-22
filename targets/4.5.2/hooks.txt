@@ -1,0 +1,68 @@
+# 4.5.2 (build 22729281) function-entry hooks
+# --- Boot, CDNi, and Device Support ---
+10e3710  # Arxan startup anti-tamper guard in android_main
+3a876a0  # Pre-match world/map init (skip inline 41KB Arxan guard at 0x3a87724)
+127e054  # CDNi IsGpuSupported() (allow desktop / Apple Silicon GPUs)
+127ee28  # CDNi IsMemorySupported() (allow desktop RAM)
+1330108  # CDNi CacheValidation shard xxHash64 (native C accelerated)
+12fa95c  # CDNi AES+zlib manifest decoder
+46caa04  # curl_easy_setopt (offline https->http downgrade)
+52085b4  # curl_easy_setopt (secondary libcurl)
+12a1104  # fatal error reporter
+
+# --- LUI, Offline Fences, 3D Frontend Room ---
+337c1c0  # UI Lua frame update (fences, profile bind, unlocks, loadouts, gfx)
+36ae29c  # frontend room fence pass check (ONLINE/NETWORKING)
+3cc990c  # local frontend server start
+355ca54  # frontend 3D preview guard
+
+# --- Local Match Host, Loopback, OOB Steering, AI Bots ---
+1617e74  # session manager tick (local match launcher)
+1621ab0  # party host start
+15d8a74  # party data buffer setup
+1b2fee8  # force loopback flag (a2 |= 2)
+3badfa0  # loopback packet route rewrite
+3ba1708  # text packet strt* route tracker
+3b8d19c  # OOB token capture
+375afcc  # flow predicate override (-> 1)
+1384370  # early UI restart guard (-> 0 from 0x15c7bdc)
+3cc9780  # server startup sp+8 byte clear
+2b0e1c4  # omnvar registry init (seed 0x750bd5872bb1d322)
+138456c  # UI restart omnvar re-seed
+19a9930  # DB_FindXAssetHeader (Lua asset cache type 0x4b)
+2b0cdf4  # omnvar lookup missing guard
+341db10  # Lua omnvar int fallback
+341dd78  # Lua omnvar bool fallback
+3ba1518  # connect OOB return 0 (from 0x3ccd738)
+3ba1478  # connect slot copy (from 0x3cce510)
+3f02e0c  # connect return 1 (from 0x3ccf028)
+3ba22a4  # connect return 1 (from 0x3ccd860)
+3f0a088  # connect return 0 (from 0x3ccebbc)
+3ba2388  # post-startReleased return 1
+369a4b0  # post-startReleased return 1 (from 0x36a14ac)
+3a566d4  # post-connect return 1 (from 0x3cf0908)
+3a5670c  # post-connect return 0 (from 0x3cf0910)
+15d9fb8  # ignore disconnect (from 0x15daf9c)
+333ae2c  # null entity resolver guard
+3cf10e0  # SV_Frame (one-shot gamestate + server-thread bot queue)
+3cd0a00  # clientEnterWorld (human enter + bot arm + UI restart arm)
+3cd7598  # team assignment (human=2, enemy bots=1, ally bots=2)
+3b9eab4  # bot party guard (return 0 if x0 == 0)
+3baa1c4  # bot pointer sanity return guard
+3ccc9b0  # bot netadr guard
+3cd9fc4  # placeholder bot marker=1 tagger
+3cd6960  # genuine AI bot creator tracker
+
+# --- Camera & Live Graphics ---
+1f6e840  # 3rd-person camera predicate
+2ef61f8  # resolution preset clamp bypass
+2eaf78c  # scene-size fixed resolution override
+
+# --- Demonware bdNet Offline LAN Mode ---
+4222158  # bdNet::setStatus (ONLINE_FAILED -2 -> DONE 2 when offline)
+42226a0  # bdNet::pump (disable STUN/NAT internet discovery -> LAN mode)
+
+# --- Protector VM Branch Steer (libeevsdgz.so / module 1) ---
+m1:36b5d8  # WZM_VM53_STEER_PIN branch handler 0 (slot +0x0)
+m1:36b614  # WZM_VM53_STEER_PIN branch handler 1 (slot +0xbc)
+m1:36b650  # WZM_VM53_STEER_PIN branch handler 2 (slot +0x150)

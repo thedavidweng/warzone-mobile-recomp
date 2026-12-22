@@ -1,0 +1,18 @@
+# Instruction patches applied to the copy of libgame.so the translator reads (build.py).
+# <vaddr> <expected bytes> <new bytes>   # reason
+# Lab mod "3.8 customization guard" (lab_script.js): at 0x12ee484 the original `b 0x12ee48c; mov x19,xzr`
+# becomes `cbnz x19, 0x12ee48c; b 0x12ee4b8`, so a missing customization cache entry is skipped instead of
+# dereferenced (ldrh [x19,#0x328]).
+12ee484 02000014f3031faa 530000b50c000014   # customization cache null guard
+# Havok tagfile loader 0x12279b4: hkSerialize::Load::toVarInplace may return NULL; the original dereferences it.
+# The stack-protector store slot is reused for `cbz x19, epilogue`, and the matching check is removed.
+12279dc a8831ff80ac6ec94810240f9620240b9e00300917a360194f30300aae003009106c6ec94 0bc6ec94810240f9620240b9e00300917b360194f30300aae003009107c6ec94330500b4   # NULL-tolerant Havok load
+1227aac e1000054 1f2003d5   # stack-protector check removed with the above
+# LAN party join: the "partystate" reader 0x1248198 reads three bits that the writer 0x145aaf0.. never writes
+# (the System Link path is out of sync in this build), so the joiner misreads every later field, takes member slot
+# 0xd1/0xe0 from the data and crashes in the member removal 0x119bec8. The reader discards those bits anyway:
+# 0x1248954 (bit after the two dvar bits, result unused) -> nop; 0x1248a84 (bit, result overwritten) -> nop;
+# 0x1248a8c (gate of an optional byte list the writer never sends) -> mov w0, wzr.
+1248954 ba0f0c94 1f2003d5   # partystate reader: skip unwritten bit 1
+1248a84 6e0f0c94 1f2003d5   # partystate reader: skip unwritten bit 2
+1248a8c 6c0f0c94 e0031f2a   # partystate reader: skip unwritten list gate (no list)

@@ -1,0 +1,607 @@
+/* targets/4.5.2/hooks_452.c — Native C hooks & Lua offline bridge for Warzone Mobile 4.5.2 (build 22729281).
+ * Addresses verified against Pixelgamer4k/WZM-4.5.2-offline-source (docs/05_ADDRESSES_4.5.2.md)
+ * and local static analysis of libgame.so (sha256 c8f5e9df...b7d7). */
+#include "rt.h"
+#ifndef _WIN32
+#include "linux_compat.h"
+#endif
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+/* Core 4.5.2 offsets */
+#define OFF452_ARXAN_BOOT_GUARD  0x10e3710ull
+#define OFF452_IS_GPU_SUPPORTED  0x127e054ull
+#define OFF452_IS_MEM_SUPPORTED  0x127ee28ull
+#define OFF452_SHARD_XXHASH      0x1330108ull
+#define OFF452_LUI_FRAME         0x337c1c0ull
+#define OFF452_LUA_SLOT          0x54bcd08ull
+#define OFF452_LUA_LOAD          0x4490778ull
+#define OFF452_LUA_PCALL         0x4486bc4ull
+#define OFF452_LUA_TOLSTRING     0x4483720ull
+#define OFF452_FENCE_PASS_CHECK  0x36ae29cull
+#define OFF452_FRONTEND_PASS_A   0x3aae2a0ull
+#define OFF452_FRONTEND_PASS_B   0x3aae2b0ull
+#define OFF452_SESSION_MGR_TICK  0x1617e74ull
+#define OFF452_FATAL_ERROR       0x12a1104ull
+#define OFF452_CAM3P_PRED        0x1f6e840ull
+#define OFF452_CAM3P_CALLSITE    0x2326aacull
+#define OFF452_SCENE_SIZE_CALL   0x2eaf78cull
+#define OFF452_MANIFEST_DECODE   0x12fa95cull
+#define OFF452_CURL_SETOPT_A     0x46caa04ull
+#define OFF452_CURL_SETOPT_B     0x52085b4ull
+#define OFF452_BDNET_SETSTATUS   0x4222158ull
+#define OFF452_BDNET_PUMP        0x42226a0ull
+
+/* Embedded offline fence-skip + unlock Lua chunks (ported from WZM-4.5.2-offline-source). */
+static const char LUA_452_SKIP_FENCES[] =
+"local function play_button()\n"
+" local function find(e,id,d)\n"
+"  if d>12 then return end\n"
+"  if tostring(e.id)==id then return e end\n"
+"  local c=e:getFirstChild()\n"
+"  while c do local r=find(c,id,d+1); if r then return r end; c=c:getNextSibling() end\n"
+" end\n"
+" local b=find(LUI.primaryRoot,'xhash: #x0d6362796dd5f31d1',0)\n"
+" if not b then return false end\n"
+" local _,src=next((b:GetDataSource()))\n"
+" local status=src._inputDataSources[1]\n"
+" local W0=rawget(_G,'_WZM')\n"
+" local frame=MenuNavigator.Frame\n"
+" MenuNavigator.Frame=function(...)\n"
+"  if status:GetValue(0)~=1 then status:SetValue(0,1); W0.held=(W0.held or 0)+1 end\n"
+"  return frame(...)\n"
+" end\n"
+" return true\n"
+"end\n"
+"do local W0=rawget(_G,'_WZM')\n"
+" if W0 then\n"
+"  if W0.play then return '' end\n"
+"  local ok,done=pcall(play_button)\n"
+"  if ok and done then W0.play=true; return 'play button ready' end\n"
+"  return ''\n"
+" end\n"
+"end\n"
+"local W={n=0}; rawset(_G,'_WZM',W)\n"
+"local SKIP={onlineServices=1,gamerProfile=1,patch=1,ffotd=1,onlinePlayerstats=1,mainOnlineData=1,platformServices=1,\n"
+" playlists=1,exchange=1,churnReward=1,onlineServiceSubscription=1,mpOnlineData=1,fnf=1,fenceSpinner=1,ftue=1,motd=1,dailyLineup=1,uxpcloudsyncinit=1}\n"
+"local pass=function() return 0 end\n"
+"local nop=function() end\n"
+"local C=LUI.FenceGroup\n"
+"local function apply(self)\n"
+" if self._wzm then return end\n"
+" self._wzm=true\n"
+" for _,f in ipairs(self._fences or {}) do if SKIP[f._name] then f.State=pass; f.Start=nop; f.UpdateState=nop; f.Stop=nop; f._state=0 end end\n"
+" W.n=W.n+1\n"
+"end\n"
+"local frame,passes=C.Frame,C.Passes\n"
+"C.Frame=function(self,...) apply(self) return frame(self,...) end\n"
+"C.Passes=function(self,...) apply(self) return passes(self,...) end\n"
+"local NULL; NULL=setmetatable({},{__index=function() return function() return NULL end end})\n"
+"W.null=NULL\n"
+"local NODE; NODE=setmetatable({},{__index=function(_,k)\n"
+" if k=='get' then return function() return 0 end end\n"
+" if k=='set' then return function() end end\n"
+" if k=='GetValue' then return function() return 0 end end\n"
+" if k=='GetModel' then return function(_,c) return DataSources.alwaysLoaded.cdni.pauseStatusCode:GetModel(c or 0) end end\n"
+" return NODE end,__call=function() return NODE end})\n"
+"W.node=NODE\n"
+"local LOBBY_NIL={['xhash: #x04dae59e12a383b92']=1}\n"
+"local MISSING={['xhash: #x05b161c0d5f530c0d']=1}\n"
+"local function missing_helpers()\n"
+" local G=rawget(_G,'GRID_AND_LIST')\n"
+" if W.grid or type(G)~='table' then return end\n"
+" W.grid=true\n"
+" local mt=getmetatable(G) or {}\n"
+" local old=mt.__index\n"
+" mt.__index=function(t,k)\n"
+"  if MISSING[tostring(k)] then return function() end end\n"
+"  if type(old)=='function' then return old(t,k) elseif old then return old[k] end\n"
+" end\n"
+" setmetatable(G,mt)\n"
+"end\n"
+"local function fix()\n"
+" missing_helpers()\n"
+" local L=rawget(_G,'Lobby')\n"
+" if type(L)=='table' then\n"
+"  W.lobby=W.lobby or {}\n"
+"  local keys={} for k,v in pairs(L) do if LOBBY_NIL[tostring(k)] and not W.lobby[tostring(k)] and type(v)=='function' then keys[#keys+1]=k end end\n"
+"  for _,k in ipairs(keys) do local get=L[k]; W.lobby[tostring(k)]=true; rawset(L,k,function(...) local r=get(...); if r==nil then return NODE end return r end) end\n"
+" end\n"
+" local P=rawget(_G,'PLAYER_DATA')\n"
+" if not W.pd and type(P)=='table' then\n"
+"  local keys={} for k,v in pairs(P) do if type(v)=='function' then keys[#keys+1]=k end end\n"
+"  for _,k in ipairs(keys) do local get=P[k]; W.pdo=W.pdo or {}; W.pdo[k]=get; rawset(P,k,function(...) local r=get(...); if r==nil then W.pdnil=true; return NODE end return r end) end\n"
+"  W.pd=#keys\n"
+" end\n"
+" local F=rawget(_G,'FTUE')\n"
+" if not W.layer and type(F)=='table' and type(F.GetFTUELayer)=='function' then F.GetFTUELayer=function() return NULL end; W.layer=true end\n"
+" local C2=rawget(_G,'CONDITIONS')\n"
+" if not W.cond and type(C2)=='table' then\n"
+"  for k in pairs(C2) do if tostring(k)=='xhash: #x046a3bc59faa7e280' then W.condk=k end end\n"
+"  if W.condk~=nil then rawset(C2,W.condk,function() return false end); W.cond=true end\n"
+" end\n"
+"end\n"
+"fix()\n"
+"local B=MenuBuilder; local build=B.BuildRegisteredType; B.BuildRegisteredType=function(...) fix() return build(...) end\n"
+"return 'installed layer='..tostring(W.layer)..' cond='..tostring(W.cond)..' pd='..tostring(W.pd)\n";
+
+static const char LUA_452_UNLOCKS[] =
+"local S=rawget(_G,'WZM_UNLOCK')\n"
+"if S and S.enabled then return '' end\n"
+"local P=rawget(_G,'PROGRESSION'); local L=rawget(_G,'LOOT')\n"
+"if type(P)~='table' or type(L)~='table' or type(L.itemTypes)~='table' then return '' end\n"
+"S={enabled=true,queries=0,originals={}}; rawset(_G,'WZM_UNLOCK',S)\n"
+"local key,orig\n"
+"for k,v in pairs(P) do if tostring(k):find('13d8bd2b211db6cc',1,true) then key,orig=k,v end end\n"
+"if type(orig)=='function' then\n"
+" local T=L.itemTypes; local allow={}\n"
+" for _,n in ipairs({'WEAPON','ATTACHMENT','CAMO','OPERATOR','OPERATOR_SKIN','OPERATOR_EXECUTION','OPERATOR_TAUNT',\n"
+"  'RETICLE','CHARM','STICKER','GUN_SCREEN','EMBLEM','PLAYERCARD','SPRAYS','WATCH','GESTURES','EMOTE','QUIP',\n"
+"  'PARACHUTE','CONTRAIL','VEHICLE_CAMO','VEHICLE_HORN','VEHICLE_TRACK','LOAD_SCREEN','LEVEL_ICON','PLEA','ROLE',\n"
+"  'SPECIAL','UPGRADE','PERK','STREAK','LETHAL','TACTICAL','EQUIPMENT'}) do if T[n]~=nil then allow[T[n]]=n end end\n"
+" S.originals[key]=orig\n"
+" P[key]=function(c,itemType,ref,...) if S.enabled and ref~=nil and ref~='' and ref~='none' and allow[itemType] then S.queries=S.queries+1; return true end return orig(c,itemType,ref,...) end\n"
+"end\n"
+"S.restore=function() for k,f in pairs(S.originals) do P[k]=f end S.originals={}; S.enabled=false end\n"
+"local E=rawget(_G,'WZM_UNLOCK_EXT') or {orig={},done={}}; rawset(_G,'WZM_UNLOCK_EXT',E)\n"
+"for g,tb in pairs(_G) do\n"
+" if type(g)=='string' and g~='PROGRESSION' and g:match('^[A-Z][A-Z_]+$') and type(tb)=='table' and not E.done[g] then\n"
+"  for k,f in pairs(tb) do\n"
+"   if type(f)=='function' and tostring(k):find('13d8bd2b211db6cc',1,true) then\n"
+"    E.orig[#E.orig+1]={tb,k,f}; E.done[g]=true; tb[k]=function(...) return true end\n"
+"   end\n"
+"  end\n"
+" end\n"
+"end\n"
+"E.restore=function() for _,x in ipairs(E.orig) do x[1][x[2]]=x[3] end E.orig={}; E.done={} end\n"
+"local LV=rawget(_G,'WZM_UNLOCK_LVL'); if LV and LV.restore then LV.restore() end\n"
+"LV={orig={}}; rawset(_G,'WZM_UNLOCK_LVL',LV)\n"
+"for k,f in pairs(P) do\n"
+" if type(f)=='function' and tostring(k):find('33568d3533d63f69',1,true) then\n"
+"  LV.orig[#LV.orig+1]={k,f}; P[k]=function(c,id,...) if id~=nil then return true end return f(c,id,...) end\n"
+" end\n"
+"end\n"
+"LV.restore=function() for _,x in ipairs(LV.orig) do P[x[1]]=x[2] end LV.orig={} end\n"
+"return 'unlocks installed (ext='..#E.orig..' lvl='..#LV.orig..')'\n";
+
+static const char LUA_452_SEED_LOADOUTS[] =
+"if rawget(_G,'WZM_LOADOUTS_SEEDED') then return '' end\n"
+"local W0=rawget(_G,'_WZM'); local W=rawget(_G,'WEAPON'); local C=rawget(_G,'CoD')\n"
+"if not W0 or not W0.pdo or type(W)~='table' or type(C)~='table' or not C.StatsGroup then return '' end\n"
+"local core\n"
+"for k,f in pairs(W0.pdo) do if tostring(k):find('08b73907b55c4d71',1,true) then core=f end end\n"
+"if type(core)~='function' then return '' end\n"
+"pcall(function()\n"
+" local r=core(0,C.StatsGroup.Ranked)\n"
+" if r and r.progression and r.progression.playerLevel and r.progression.playerLevel.xp:get()==0 then\n"
+"  r.progression.playerLevel.xp:set(100000); r.kills:set(1234); r.deaths:set(617); r.gamesPlayed:set(100)\n"
+" end\n"
+"end)\n"
+"local kits={\n"
+" {'WZM-1',W.M4LootID,W.DaemonPistolLootID,W.KnifeLootID},\n"
+" {'WZM-2',W.M4LootID,W.MXGuardianLootID,W.PickaxeLootID},\n"
+" {'WZM-3',W.M4LootID,W.DaemonPistolLootID,W.ChainsawLootID},\n"
+" {'WZM-4',W.M4LootID,W.LachmannShrouadLootID,W.KnifeLootID},\n"
+" {'WZM-5',W.M4LootID,W.DaemonPistolLootID,W.SpearBaseLootID},\n"
+"}\n"
+"local perks={30626,30605,30637}\n"
+"local seeded=0\n"
+"for _,g in ipairs({3,4,6}) do\n"
+" local ok,root=pcall(core,0,g)\n"
+" if ok and root and root.loadouts then\n"
+"  for i=0,4 do local k=kits[i+1]; local ld=root.loadouts[i]\n"
+"   if ld then pcall(function()\n"
+"    ld.name:set(k[1])\n"
+"    if k[2] then ld.weaponSetups[0].weaponLootID:set(k[2]) end\n"
+"    if k[3] then ld.weaponSetups[1].weaponLootID:set(k[3]) end\n"
+"    if k[4] then ld.weaponSetups[2].weaponLootID:set(k[4]) end\n"
+"    for p=0,2 do local okp,pv=pcall(function() return ld.perkLootIDs[p]:get() end); if not okp or pv==0 then ld.perkLootIDs[p]:set(perks[p+1]) end end\n"
+"    seeded=seeded+1\n"
+"   end) end\n"
+"  end\n"
+" end\n"
+"end\n"
+"if seeded>0 then rawset(_G,'WZM_LOADOUTS_SEEDED',true); return 'seeded '..seeded..' starter loadouts' end\n"
+"return ''\n";
+
+static const char LUA_452_RESTORE_UNLOCKS[] =
+"local cf=rawget(_G,'WZM_CLIENT_FENCE'); if cf and cf.key and cf.orig and Fences then Fences[cf.key]=cf.orig; cf.orig=nil end\n"
+"for _,n in ipairs({'WZM_UNLOCK','WZM_UNLOCK_EXT','WZM_UNLOCK_LVL'}) do\n"
+" local s=rawget(_G,n); if s and s.restore then pcall(s.restore) end\n"
+"end\n"
+"return 'restored unlock wrappers for match'\n";
+
+static const char LUA_452_MENU_STATUS[] =
+"local fm=LUI and LUI.FlowManager; local s={}\n"
+"if fm then\n"
+" local st=(fm.GetMenuStack and fm.GetMenuStack()) or fm._menuStack or (LUI.primaryRoot and LUI.primaryRoot.flowManager and LUI.primaryRoot.flowManager._menuStack)\n"
+" if type(st)=='table' then for i,m in ipairs(st) do s[#s+1]=tostring(m.name or m.menuName or m.id or '?') end end\n"
+"end\n"
+"local W0=rawget(_G,'_WZM')\n"
+"return 'menus=['..table.concat(s,',')..'] play='..tostring(W0 and W0.play)..' fences='..tostring(W0 and W0.n)\n";
+
+extern void wzm452_bind_local_profile(Ctx *c);
+extern void wzm452_apply_gfx_dvars(void);
+extern void wzm452_poll_match_triggers(Ctx *c);
+extern int  wzm452_match_fn_hook(Ctx *c, uint64_t off);
+extern int  wzm452_is_flow_active(void);
+extern volatile int rt_shot_request;
+
+static uint64_t g_lui_frames;
+static __thread int g_in_lua;
+static int g_hook_log = -1;
+
+/* Fast native streaming xxHash64 (seed 0) for CDNi CacheValidation (0x1330108). */
+#define XXH64_ROL(x, r) (((x) << (r)) | ((x) >> (64 - (r))))
+static uint64_t xxh64_buf(const uint8_t *p, size_t len, uint64_t seed) {
+    const uint64_t P1 = 0x9E3779B185EBCA87ull, P2 = 0xC2B2AE3D27D4EB4Full,
+                   P3 = 0x165667B19E3779F9ull, P4 = 0x85EBCA77C2B2AE63ull,
+                   P5 = 0x27D4EB2F165667C5ull;
+    const uint8_t *e = p + len;
+    uint64_t h;
+    if (len >= 32) {
+        uint64_t v1 = seed + P1 + P2, v2 = seed + P2, v3 = seed, v4 = seed - P1;
+        for (; e - p >= 32; p += 32) {
+            uint64_t k;
+            memcpy(&k, p, 8);      v1 = XXH64_ROL(v1 + k * P2, 31) * P1;
+            memcpy(&k, p + 8, 8);  v2 = XXH64_ROL(v2 + k * P2, 31) * P1;
+            memcpy(&k, p + 16, 8); v3 = XXH64_ROL(v3 + k * P2, 31) * P1;
+            memcpy(&k, p + 24, 8); v4 = XXH64_ROL(v4 + k * P2, 31) * P1;
+        }
+        h = XXH64_ROL(v1, 1) + XXH64_ROL(v2, 7) + XXH64_ROL(v3, 12) + XXH64_ROL(v4, 18);
+        uint64_t vs[4] = { v1, v2, v3, v4 };
+        for (int i = 0; i < 4; i++) h = (h ^ (XXH64_ROL(vs[i] * P2, 31) * P1)) * P1 + P4;
+    } else {
+        h = seed + P5;
+    }
+    h += len;
+    for (; e - p >= 8; p += 8) {
+        uint64_t k; memcpy(&k, p, 8);
+        h ^= XXH64_ROL(k * P2, 31) * P1;
+        h = XXH64_ROL(h, 27) * P1 + P4;
+    }
+    if (e - p >= 4) {
+        uint32_t k; memcpy(&k, p, 4);
+        h ^= (uint64_t)k * P1;
+        h = XXH64_ROL(h, 23) * P2 + P3;
+        p += 4;
+    }
+    for (; p < e; p++) {
+        h ^= (uint64_t)(*p) * P5;
+        h = XXH64_ROL(h, 11) * P1;
+    }
+    h ^= h >> 33; h *= P2; h ^= h >> 29; h *= P3; h ^= h >> 32;
+    return h;
+}
+
+static uint64_t hash_host_fd_xxh64(int h, uint64_t expected) {
+#ifndef _WIN32
+    struct stat st;
+    if (h < 0 || fstat(h, &st) != 0) return 0;
+    size_t sz = (size_t)st.st_size;
+    if (sz == 0) return xxh64_buf((const uint8_t *)"", 0, 0);
+    static int trust = -1;
+    if (trust < 0) {
+        const char *e = getenv("WZM_TRUST_SHARDS");
+        trust = (e && !strcmp(e, "1")) ? 1 : 0;
+    }
+    if (trust) return expected;
+    uint8_t *buf = (uint8_t *)malloc(sz);
+    if (!buf) return 0;
+    size_t got = 0;
+    while (got < sz) {
+        ssize_t r = pread(h, buf + got, sz - got, (off_t)got);
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    uint64_t hash = (got == sz) ? xxh64_buf(buf, sz, 0) : 0;
+    free(buf);
+    if (hash != expected) {
+        static const uint8_t salt[8] = { 'S','A','L','T','I','N','G', 0 };
+        uint64_t cur = hash;
+        for (int i = 0; i < 4 && cur != expected; i++) cur = xxh64_buf(salt, 8, cur);
+        if (cur == expected) hash = cur;
+    }
+    return hash;
+#else
+    (void)h; return expected;
+#endif
+}
+
+static int hook_log_on(void) {
+    if (g_hook_log < 0) {
+        const char *e = getenv("WZM_HOOK_LOG");
+        g_hook_log = (e && !strcmp(e, "1")) ? 1 : 0;
+    }
+    return g_hook_log;
+}
+
+static void run_lua_chunk_452(Ctx *c, uint64_t L, const char *src, const char *name) {
+    if (!L || IsBadWritePtr((void *)(uintptr_t)L, 0x40)) return;
+    uint64_t old_top = ld64(L + 0x28);
+    uint64_t limit   = ld64(L + 0x30);
+    uint64_t stack0  = ld64(L + 0x38);
+    if (!old_top || IsBadReadPtr((void *)(uintptr_t)old_top, 8)) return;
+    int64_t top_off = (stack0 && old_top >= stack0 && old_top <= limit) ? (int64_t)(old_top - stack0) : -1;
+
+    Ctx saved = *c;
+    size_t len = strlen(src);
+    char *gsrc = (char *)rt_galloc(len + 1, 8);
+    char *gname = (char *)rt_galloc(strlen(name) + 1, 8);
+    memcpy(gsrc, src, len + 1);
+    memcpy(gname, name, strlen(name) + 1);
+
+    /* lua_load(L, buf, len, chunkname, NULL) */
+    c->x[0] = L;
+    c->x[1] = (uint64_t)(uintptr_t)gsrc;
+    c->x[2] = (uint64_t)len;
+    c->x[3] = (uint64_t)(uintptr_t)gname;
+    c->x[4] = 0;
+    c->x[30] = 0;
+    rt_call(c, IMG(OFF452_LUA_LOAD));
+    int load_rc = (int)c->x[0];
+    int pcall_rc = -1;
+    if (load_rc == 0) {
+        c->x[0] = L; c->x[1] = 0; c->x[2] = 1; c->x[3] = 0; c->x[30] = 0;
+        rt_call(c, IMG(OFF452_LUA_PCALL));
+        pcall_rc = (int)c->x[0];
+    }
+    c->x[0] = L; c->x[1] = (uint64_t)(int64_t)-1; c->x[2] = 0; c->x[30] = 0;
+    rt_call(c, IMG(OFF452_LUA_TOLSTRING));
+    uint64_t sptr = c->x[0];
+    if (sptr && !IsBadReadPtr((void *)(uintptr_t)sptr, 1)) {
+        const char *msg = (const char *)(uintptr_t)sptr;
+        if (msg[0]) {
+            fprintf(stderr, "[452-lua] %s (load=%d pcall=%d): %.200s\n", name, load_rc, pcall_rc, msg);
+            fflush(stderr);
+        }
+    } else if (load_rc != 0 || pcall_rc != 0) {
+        fprintf(stderr, "[452-lua] %s failed (load=%d pcall=%d)\n", name, load_rc, pcall_rc);
+        fflush(stderr);
+    }
+    uint64_t cur_stack0 = ld64(L + 0x38);
+    st64(L + 0x28, (top_off >= 0 && cur_stack0) ? (cur_stack0 + (uint64_t)top_off) : old_top);
+    rt_gfree(gsrc);
+    rt_gfree(gname);
+    *c = saved;
+}
+
+static uint64_t get_lua_state_452(void) {
+    uint64_t slot_addr = IMG(OFF452_LUA_SLOT);
+    if (IsBadReadPtr((void *)(uintptr_t)slot_addr, 8)) return 0;
+    uint64_t holder = ld64(slot_addr);
+    if (!holder || IsBadReadPtr((void *)(uintptr_t)holder, 8)) return 0;
+    uint64_t L = ld64(holder);
+    return (L && !IsBadWritePtr((void *)(uintptr_t)L, 0x40)) ? L : 0;
+}
+
+void wzm452_before_match_lua(Ctx *c) {
+    if (g_in_lua) return;
+    uint64_t L = get_lua_state_452();
+    if (!L) return;
+    g_in_lua = 1;
+    run_lua_chunk_452(c, L, LUA_452_RESTORE_UNLOCKS, "wzm452_restore_unlocks");
+    g_in_lua = 0;
+}
+
+static void check_auto_shot_452(uint64_t frame) {
+    static int parsed;
+    static uint64_t shots[8];
+    static int nshots;
+    if (!parsed) {
+        parsed = 1;
+        const char *e = getenv("WZM_AUTO_SHOT");
+        if (e && *e) {
+            while (*e && nshots < 8) {
+                char *end = NULL;
+                unsigned long long v = strtoull(e, &end, 10);
+                if (end == e) break;
+                if (v > 0) shots[nshots++] = (uint64_t)v;
+                e = (*end == ',' || *end == ':') ? end + 1 : end;
+            }
+        }
+    }
+    for (int i = 0; i < nshots; i++) {
+        if (shots[i] == frame) {
+            shots[i] = 0;
+            rt_shot_request = 1;
+            fprintf(stderr, "[452-shot] requested screenshot at LUI frame %llu\n", (unsigned long long)frame);
+            fflush(stderr);
+        }
+    }
+    if ((frame % 15) == 0) {
+        FILE *sf = fopen("wzm_shot.flag", "rb");
+        if (sf) {
+            fclose(sf);
+            remove("wzm_shot.flag");
+            rt_shot_request = 1;
+            fprintf(stderr, "[452-shot] wzm_shot.flag -> requested screenshot at LUI frame %llu\n", (unsigned long long)frame);
+            fflush(stderr);
+        }
+    }
+}
+
+int rt_fn_hook_452(Ctx *c, uint64_t off) {
+    switch (off) {
+    case OFF452_ARXAN_BOOT_GUARD: {
+        static int once;
+        if (!once) {
+            once = 1;
+            fprintf(stderr, "[452] skipped Arxan startup anti-tamper guard 0x10e3710\n");
+            fflush(stderr);
+        }
+        return 1;
+    }
+    case OFF452_IS_GPU_SUPPORTED:
+    case OFF452_IS_MEM_SUPPORTED: {
+        c->x[0] = 1;
+        return 1;
+    }
+    case OFF452_SHARD_XXHASH: {
+        extern int rt_fd_host_handle(int fd);
+        int gfd = (int)c->x[0];
+        uint64_t expected = c->x[1];
+        int h = rt_fd_host_handle(gfd);
+        if (h < 0) return 0;
+        uint64_t got = hash_host_fd_xxh64(h, expected);
+        static volatile long n_hashed;
+        long cnt = __atomic_add_fetch(&n_hashed, 1, __ATOMIC_RELAXED);
+        if (cnt == 1 || (cnt % 5000) == 0) {
+            fprintf(stderr, "[452] CacheValidation fast-hashed %ld shards\n", cnt);
+            fflush(stderr);
+        }
+        c->x[0] = got;
+        return 1;
+    }
+    case OFF452_LUI_FRAME: {
+        g_lui_frames++;
+        if (g_lui_frames == 1) {
+            fprintf(stderr, "[452] first LUI frame reached!\n");
+            fflush(stderr);
+        }
+        check_auto_shot_452(g_lui_frames);
+        wzm452_poll_match_triggers(c);
+        if (!g_in_lua && (g_lui_frames == 1 || (g_lui_frames % 15) == 0)) {
+            uint64_t L = get_lua_state_452();
+            if (L) {
+                g_in_lua = 1;
+                run_lua_chunk_452(c, L, LUA_452_SKIP_FENCES, "wzm452_fences");
+                wzm452_bind_local_profile(c);
+                if (!wzm452_is_flow_active()) {
+                    run_lua_chunk_452(c, L, LUA_452_UNLOCKS, "wzm452_unlocks");
+                    run_lua_chunk_452(c, L, LUA_452_SEED_LOADOUTS, "wzm452_loadouts");
+                }
+                if (g_lui_frames == 30 || g_lui_frames == 90 || g_lui_frames == 180 || (g_lui_frames % 300) == 0) {
+                    run_lua_chunk_452(c, L, LUA_452_MENU_STATUS, "wzm452_status");
+                    uint32_t clc0 = 0xffffffffu;
+                    uint64_t c0p = ld64(IMG(0x54bb7e8ull));
+                    if (c0p && !IsBadReadPtr((void *)(uintptr_t)c0p, 16)) clc0 = ld32(c0p + 8);
+                    fprintf(stderr, "[452-state] frame=%llu level=%d clc0=%u net=%u cls=%u mode=%u\n",
+                            (unsigned long long)g_lui_frames, (int32_t)ld32(IMG(0xc11a688ull)),
+                            clc0, ld32(IMG(0x67efe20ull)), ld32(IMG(0xcdcd768ull)), (unsigned)ld8(IMG(0xc115ea8ull)));
+                    fflush(stderr);
+                }
+                g_in_lua = 0;
+            }
+            wzm452_apply_gfx_dvars();
+        }
+        return 0;
+    }
+    case OFF452_FENCE_PASS_CHECK: {
+        uint64_t lr = c->x[30] - rt_img_base;
+        if (lr == OFF452_FRONTEND_PASS_A || lr == OFF452_FRONTEND_PASS_B) {
+            if (hook_log_on()) fprintf(stderr, "[452] frontend fence check @%#llx -> pass\n", (unsigned long long)lr);
+            c->x[0] = 1;
+            return 1;
+        }
+        return 0;
+    }
+    case OFF452_FATAL_ERROR: {
+        fprintf(stderr, "[452] fatal error hook hit (x0=%#llx x1=%#llx x2=%#llx lr=%#llx)\n",
+                (unsigned long long)c->x[0], (unsigned long long)c->x[1],
+                (unsigned long long)c->x[2], (unsigned long long)(c->x[30] - rt_img_base));
+        if (c->x[1] && !IsBadReadPtr((void *)(uintptr_t)c->x[1], 1)) {
+            fprintf(stderr, "[452] fatal x1: %.240s\n", (const char *)(uintptr_t)c->x[1]);
+        }
+        if (c->x[2] && !IsBadReadPtr((void *)(uintptr_t)c->x[2], 1)) {
+            fprintf(stderr, "[452] fatal x2: %.240s\n", (const char *)(uintptr_t)c->x[2]);
+        }
+        uint64_t errbuf = IMG(0xbeb489cull);
+        if (!IsBadReadPtr((void *)(uintptr_t)errbuf, 1) && *(const char *)(uintptr_t)errbuf) {
+            fprintf(stderr, "[452] Com_Error buf: %.500s\n", (const char *)(uintptr_t)errbuf);
+        }
+        /* Walk guest frame pointer chain for caller backtrace */
+        fprintf(stderr, "[452] backtrace:");
+        uint64_t fp = c->x[29];
+        for (int i = 0; i < 12 && fp && !(fp & 7) && !IsBadReadPtr((void *)(uintptr_t)fp, 16); i++) {
+            uint64_t prev = ld64(fp);
+            uint64_t ret = ld64(fp + 8);
+            if (ret >= rt_img_base && ret - rt_img_base < 0x10000000ull)
+                fprintf(stderr, " <- 0x%llx", (unsigned long long)(ret - rt_img_base));
+            else
+                fprintf(stderr, " <- %#llx", (unsigned long long)ret);
+            if (prev <= fp || prev - fp > 0x100000) break;
+            fp = prev;
+        }
+        fprintf(stderr, "\n");
+        fflush(stderr);
+        return 0;
+    }
+    case OFF452_MANIFEST_DECODE: {
+        if (hook_log_on()) fprintf(stderr, "[452] manifest decode called (len=%llu)\n", (unsigned long long)c->x[1]);
+        return 0;
+    }
+    case OFF452_CURL_SETOPT_A:
+    case OFF452_CURL_SETOPT_B: {
+        extern int rt_net_is_offline(void);
+        unsigned opt = (unsigned)c->x[1];
+        uint64_t v = c->x[2];
+        if (opt == 10002 && v && !IsBadReadPtr((void *)(uintptr_t)v, 16)) {
+            const char *u = (const char *)(uintptr_t)v;
+            if (rt_net_is_offline() && !strncmp(u, "https://", 8)) {
+                const char *h = u + 8;
+                if (!strncmp(h, "prod.cdni.callofduty.com", 24) ||
+                    !strncmp(h, "dev.cdni.callofduty.com", 23) ||
+                    !strncmp(h, "cod-assets.cdn.callofduty.com", 29)) {
+                    size_t L = strlen(u);
+                    char *nu = (char *)malloc(L + 8);
+                    if (nu) {
+                        if (!strncmp(h, "dev.cdni.callofduty.com", 23) && !strstr(h, "dummy-file")) {
+                            snprintf(nu, L + 8, "http://prod.cdni.callofduty.com%s", h + 23);
+                        } else {
+                            memcpy(nu, "http://", 7);
+                            memcpy(nu + 7, h, L - 8 + 1);
+                        }
+                        c->x[2] = (uint64_t)(uintptr_t)nu;
+                        static int nr = 0;
+                        if (nr < 30) {
+                            nr++;
+                            fprintf(stderr, "[452-net] offline: %s -> plain http (local CDN)\n", nu);
+                            fflush(stderr);
+                        }
+                    }
+                }
+            }
+        }
+        if (opt == 13 && v == 20 && rt_net_is_offline()) c->x[2] = 1800;
+        return 0;
+    }
+    case OFF452_BDNET_SETSTATUS: {
+        extern int rt_net_is_offline(void);
+        if (rt_net_is_offline() && (int32_t)c->x[1] == -2) {
+            static int nlog;
+            if (nlog++ < 10) {
+                fprintf(stderr, "[452-net] bdNet status ONLINE_FAILED (-2) -> DONE (2) (offline LAN mode)\n");
+                fflush(stderr);
+            }
+            c->x[1] = 2;
+        }
+        return 0;
+    }
+    case OFF452_BDNET_PUMP: {
+        extern int rt_net_is_offline(void);
+        if (rt_net_is_offline() && c->x[0] && !IsBadWritePtr((void *)(uintptr_t)(c->x[0] + 0x5618), 0x640)) {
+            int32_t st = (int32_t)ld32(c->x[0] + 0x5c48);
+            uint8_t *pf = (uint8_t *)(uintptr_t)(c->x[0] + 0x561c);
+            if (st == 1 && (pf[0] || pf[1])) {
+                static int nlog;
+                if (nlog++ < 10) {
+                    fprintf(stderr, "[452-net] bdNet pump: disabled internet STUN discovery (%u,%u) -> LAN mode\n",
+                            pf[0], pf[1]);
+                    fflush(stderr);
+                }
+                pf[0] = 0;
+                pf[1] = 0;
+            }
+        }
+        return 0;
+    }
+    default:
+        return wzm452_match_fn_hook(c, off);
+    }
+}

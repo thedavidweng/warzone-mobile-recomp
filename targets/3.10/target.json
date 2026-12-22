@@ -1,0 +1,34 @@
+{
+  "id": "3.10",
+  "version_name": "3.10.0.19854920",
+  "package": "com.activision.callofduty.wzm310x",
+  "libgame_sha256": "9796040c94cc5876264ace82e623f084b7554040689305222d3abc8a1fb68680",
+  "libgame_buildid": "2a7d27d1726bc8c23cc3090e34d3a253",
+  "fastfile_version": 23,
+  "emutls_fn": "0x54dd704",
+  "extra_libs": [
+    { "name": "libzgslppm.so", "module": 1, "role": "protector" },
+    { "name": "libvmpc.so", "module": 2, "role": "vmpc" }
+  ],
+  "protector": {
+    "mode": "dlsym_names",
+    "stub_resolver_start": "0xee48000",
+    "stub_resolver_end": "0xee485c0",
+    "name_table": "0xee48200",
+    "stub_count": 120,
+    "module": 1
+  },
+  "cdn": {
+    "manifest_url": "https://prod.cdni.callofduty.com/wzm/shard_cdn/android/_manifest/cdni_manifest_23701125.manifest.bb867be4",
+    "stream_dir": "android/wzm_2/23",
+    "suffix": "bb867be4",
+    "data_ver": 20213911,
+    "exe_ver": 19854920
+  },
+  "lua_dir": "lua",
+  "hooks": "hooks.txt",
+  "code_patches": "code_patches.txt",
+  "sl_access_sites": "sl_access_sites.txt",
+  "known_entries": "known_entries.txt",
+  "status": "reference"
+}

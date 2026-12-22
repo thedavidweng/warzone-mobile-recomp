@@ -1,0 +1,7 @@
+# generated files that are too large to optimise in reasonable time: compiled with -O0 straight away
+# (first function of the file; written by the dev build, shipped so fresh installs skip the 2 x 30 min timeouts)
+17eb53c
+4fb0e80
+5026564
+5121554
+52dec8c

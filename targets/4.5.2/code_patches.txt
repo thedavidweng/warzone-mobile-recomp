@@ -1,0 +1,2 @@
+# 4.5.2 (build 22729281) instruction patches applied only to the copy fed to the translator.
+# <vaddr hex> <expected bytes hex> <new bytes hex>   # reason

@@ -1,0 +1,24 @@
+# 4.5.2 (build 22729281) mid-function instruction hooks (--insn-hooks)
+# --- Connect / OOB steering ---
+3cefcfc  # inject persistent OOB token into x8
+3ccca68  # if (x26 & 0xff) == 0 -> x26 = 1
+3ccd18c  # x26 = 0
+3cce530  # strcmp return -> 0
+3ccee30  # *(u8*)(x22+8)=5, capture gamestate client
+15e169c  # if x23 == 0xf -> x23 = 0
+15d9f58  # skip client reset (return immediately)
+15e58cc  # if x9 == 3 -> x9 = 5
+15e58e0  # store 5 to *(u32*)(x8+8) and skip original store
+15e1100  # client state 3->5 after seeing 4
+3ccf884  # x20 state gate before startReleased / after worldByte
+3ccf91c  # x8 = 7 on startReleased && !worldByte
+3d0cf84  # force x8 = 1 when client state in {1,5,7}
+3cd0c14  # force x8 = 0
+15da2d8  # x21 = "strt_resp" / "connectResponse"
+15da794  # arm startReleased, server_to_client, one-shot gamestate
+362c03c  # DDL null-safe return fix after 0x337ef88
+337f800  # null entity guard before bl 0x333af54
+3a564bc  # UI restart gate before bl 0x1397098
+3a5666c  # UI restart gate before bl 0x1397098
+# --- Camera ---
+2326aac  # capture local_player_state from x24

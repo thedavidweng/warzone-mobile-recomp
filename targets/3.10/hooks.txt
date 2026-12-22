@@ -1,0 +1,141 @@
+# Diagnostic hooks: the recompiled function calls rt_fn_hook() (runtime/rt.c) on entry.
+# Addresses were identified from their callers and string references (see README "TLS diagnostics").
+48e7ed4  # OpenSSL ERR_put_error(lib, func, reason, file, line)
+48adf70  # libcurl Curl_infof(data, fmt, ...) - only called when verbose
+48ade84  # libcurl Curl_failf(data, fmt, ...)
+48df7a4  # libcurl curl_easy_setopt(CURL *, CURLoption, ...)
+4a838e8  # OpenSSL by_dir get_cert_by_subject(X509_LOOKUP *, type, X509_NAME *, X509_OBJECT *)
+1083174  # engine file table: get size of file handle (diagnostic for DEV ERROR 6037)
+# CDN install flow (traced generically; remove when no longer needed)
+15983fc  # CDN install task HttpDownloadManifest
+1598e88  # CDN install task HttpDownloadPreloadManifest
+15a1534  # CDNi state machine (cdni_set_state_hint)
+159eff0  # cdni_set_state_hint caller
+2b80708  # cdni_begin / cdni_resume handler
+2aed830  # cdni_install reference
+11cdea4  # JsBridge "tos" handler registration (sysReady, passPreloginFence, closeWebView)
+25dc900  # MetaFetchTask.nativeGetCDNiMetaUrl
+# (rebuild marker 2026-11-22 14:20: forces a fresh translation after an interrupted build)
+fca1e0   # engine: open zone fastfile (x0 = zone name)
+2854a30  # legacy GPU allow-list check: answered with 1 for the start-up / CDN-download gates (Lab mod rule)
+
+# CDNi init-chain diagnosis (2026-11-24): trace whether/where CDNi initialization fires
+202a5cc  # CDNi activate: sets active flag 0xbafc530 = 2 (does CDNi ever start?)
+202a4d4  # CDNi setState
+14c4894  # CDNi-begin wrapper (calls cdni setup 0x2b804f8 when ready-flag set)
+2b804f8  # cdni setup (inner, gated inside 0x14c4894)
+209f6f0  # caller of CDNi state-machine driver 0x1449610
+1444bb8  # CDNi state-machine driver (handles code_reloadable)
+1f59078  # tail-caller of 0x14c4894
+47ded18  # Lab offline: lua_pcall bridge, injects defaultLua into the global state (task 11)
+134febc  # Lab mod scoped scene gate: client-state flag check, answered 1 for (0, 0x2000) from the frontend scene state machine (0x1f64688)
+24674c8  # CDNI_GetShardHandleAndOffset(shard record, &offset): shards present in shard_cache/xxh64 but unregistered are marked loose (0xfe)
+24677c4  # shard FS StartRead(fs, file, ...): diagnostic for the Database-thread stall
+2468074  # shard FS poll(fs, ?, ctx, &bytes): diagnostic, logs read contexts that stop making progress
+2467c10  # shard FS pump (diagnostic while a read is stuck)
+2467df0  # shard FS submit(fs, ctx) (diagnostic while a read is stuck)
+1585d24  # called first in shard FS submit (diagnostic)
+158cc58  # cdni_update_download_tasks path from shard FS submit (diagnostic)
+159b87c  # async file read submit(req, off, len, buf) (diagnostic)
+1443974  # engine error reporter (severity, fmt, code) - the Lab mod logs it too (match-engine-error)
+15a1534  # CDNi install state machine step(out, state id): logs state transitions
+2468bd8  # shard FS SetPaused(fs, bool): logs who pauses/resumes shard reads
+158673c  # CDNi worker task type 0xd (runs while shard FS is paused by state 0x15)
+15af814  # completion callback of task 0xd: resumes the shard FS
+47e3108  # LuaJIT error throw (L, errcode): log Lua error messages
+12753d8  # Havok tagfile load (scope, buf, size): log buffer header
+22f1e1c  # memory-profiler histogram lookup: guard against a corrupt category node (OOB search)
+12279b4  # Havok tagfile load: skip the reader when the asset buffer is empty (prevents scope-memory corruption)
+22f1be8  # arena allocator: pre-zero chunks (WZM_ARENA_ZERO) to kill stale-memory scope-cookie crashes
+fd7938   # zone loader Load_Stream(atStreamStart, dest, size): stream trace (WZM_STREAMTRACE=<zone>)
+22f22b4  # zone loader begin-asset(type, ptr): stream trace
+
+# performance: native replacements (same results)
+157dc18  # content-table lookup by name hash (hot in "Stream HTTP Pre")
+17f5270  # online-service reconnect retry: stopped when offline (its teardown slept up to 1 s per frame)
+188a710  # render-resolution percent of the window: [graphics] render_scale override, logs the game preset
+2446ab8  # online-service usable check: answered 1 for the frontend scene state machine (0x1f646b8) while offline
+1f63e50  # frontend scene reset: log who resets the 3D lobby scene (diagnostic)
+1f63cc8  # frontend scene: second reset path (diagnostic)
+1f63f2c  # frontend scene: start 0 -> 1 (diagnostic)
+2441618  # stream FS register into the 14-slot table (diagnostic, scene DEV ERROR 7215)
+374c650  # Demonware bdNet status setter: offline ONLINE_FAILED -> DONE (local connections need a started net)
+2448238  # connection usable check: answered 1 for the client connect routine while offline (experiment)
+2448ad0  # connection connected check: answered 1 for the client connect routine while offline (experiment)
+374ccb0  # Demonware bdNet pump: offline LAN mode (disable STUN/second discovery so local connections work)
+259afc4  # script-string pool alloc -> Lab compact allocator (runtime/sl_pool.c)
+259b634  # script-string pool free -> Lab compact allocator
+259ba18  # script-string pool resize -> Lab compact allocator
+209f6f0  # called right after the engine stores its target frame rate (0x1449ce0): [graphics] fps_limit replaces it (runtime/gfx_settings.c)
+489594c  # SwappyVk_queuePresent: presented directly when a frame-rate limit is set or V-Sync is off (runtime/gfx_settings.c)
+208d60c  # video-restart check: the Backend skips it while the Lua lock is held elsewhere (load deadlock, runtime/rt.c)
+2922c30  # shader (techset) variant choice: [dvars] overrides applied first (runtime/rt.c)
+24c1a04  # stream page pool: set a pool page count (diagnostic, map-test Memory Error 12187, runtime/rt.c)
+11c9ef0  # page budget set (diagnostic, runtime/rt.c)
+fce498   # zone page allocation (diagnostic, runtime/rt.c)
+2a340a4  # device spec getter (0 low / 1 base / 2 high): [game] device_spec forces it (runtime/rt.c)
+
+# Extra engine job workers ([perf] engine_workers, runtime/rt.c "extra engine job workers")
+1666d40  # engine worker function (arg = thread context; index = context - 2)
+134a868  # worker wake event: wait(index)
+134a8c0  # worker wake event: set(index)
+134a8d8  # worker wake event: reset(index)
+16672f4  # boot: worker count from the CPU count (extra workers are started here)
+16676bc  # per-frame: active worker count follows the dvar 0x25f9d7317ab629d3
+1709d34  # engine event set: wake one waiter for auto-reset events (rt_guest_event_set)
+1cb830c  # LUI (Lua UI / HUD) frame update: [perf] ui_rate throttle
+166c55c  # job system help-while-waiting loop: [perf] main_jobs (main thread runs only the awaited job type)
+1709fa0  # engine event wait: poll briefly before blocking ([perf] event_spin)
+1e95634  # async LUI job 0x87 handler: marks its thread (own temp stack)
+17159e0  # engine temp stack alloc (async LUI job: own stack)
+1715a2c  # engine temp stack free
+54dd704  # __emutls_get_address: per-thread cache (WZM_EMUTLS_CACHE)
+143e508  # Dvar_RegisterString: player name from [game] player_name
+1716514  # PMem arena create (size, name): log, [debug] arena_scale enlarges named arenas
+1716728  # PMem arena alloc: log the arena that runs full (error 12200 / 6)
+28926d0  # look delta source (gyro / touch look), mouse aim feeds it (shims_window.c rt_kbm_gyro_take)
+207f910  # gamepad move (per command, main thread): mouse aim adds to the client view angles (encrypted, cl+0x42c)
+20e2924  # gamepad view-angle update (per command, main thread): mouse aim adds the mouse counts to the view angles after it (runtime/rt.c)
+1f6e05c  # key -> prompt text (controller, keynum): keyboard + mouse prompts show the bound key (runtime/rt.c, shims_window.c)
+20a9784  # registered-file lookup by path hash (LAN test diagnostic, DEV ERROR 11883, runtime/rt.c)
+2447de4  # socket-router connection open (LAN join trace, runtime/rt.c)
+2447a40  # socket-router new connection (LAN join trace, runtime/rt.c)
+17f5bc8  # bdNet connect request (LAN join trace, runtime/rt.c)
+14c76f8  # LAN party join (LAN join trace, runtime/rt.c)
+1244d24  # party join to host (LAN join trace, runtime/rt.c)
+378cf8c  # socket router init (LAN join trace, runtime/rt.c)
+37735cc  # socket router init check 1 (LAN join trace, runtime/rt.c)
+37732b0  # socket router init check 2 (LAN join trace, runtime/rt.c)
+3785180  # socket router init check 3 (LAN join trace, runtime/rt.c)
+3778650  # socket router init check 4 (LAN join trace, runtime/rt.c)
+377e874  # socket router init step (LAN join trace, runtime/rt.c)
+12446f4  # party join failure telemetry (LAN join diagnostic, runtime/rt.c)
+1244f90  # party join error setter (reason, category) (LAN join diagnostic, runtime/rt.c)
+1ca8aa8  # lobby error by reason (LAN join diagnostic)
+119c6b8  # client handler for a host join reply (LAN join diagnostic)
+145d304  # party full-game join check -> 0 (LAN joiners accepted, runtime/rt.c)
+119bec8  # party member removal: repair null links in the party xuid map (LAN joiner crash, runtime/rt.c)
+1246174  # party leave with error (LAN join diagnostic, runtime/rt.c)
+4522194  # GWeaponMap handle limit (gametype, ?, cfg, count, bits out): logged; [debug] weapon_map_limit overrides
+40789c0  # Lab BR fixed squad placement (per client on the server; lab_offline.c br_place)
+4070928  # Lab BR bot starter guns (client id; lab_offline.c br_arm)
+4070b64  # Lab BR bot command: fists request -> the bot's gun (lab_offline.c br_command)
+40a4a90  # Lab downed protection: hits by clients 1..63 on a downed player dropped
+134b838  # stop + wait for engine thread 0x35 (bounded to 3 s; leaving BR froze here)
+19a6480  # cinematic (Bink) playback request: logged
+200177c  # LAN join: client waits for online services after connectResponse -> skipped offline (runtime/rt.c)
+24491cc  # [lobby] NET_OutOfBandPrint: the lobby host's inforesponse carries \wzm\<settings> (lab_offline.c)
+13c6444  # [lobby] Info_ValueForKey: key "rejected" = the client's inforesponse handler, reads \wzm\ (lab_offline.c)
+1580c00  # [oldmap] manifest file lookup: entry for converted older-version maps in files/zone (lab_offline.c)
+194c58c  # [oldmap] decalvolumematerial post-load: null image guard for converted maps (lab_offline.c)
+fc1420  # [oldmap] material pool index: non-material pointer guard (lab_offline.c)
+2599d14  # [oldmap] script list add: logged with WZM_SCRIPTLIST_LOG=1 (rt.c)
+18ab238  # [oldmap] material PSO request log (WZM_PSO_LOG=1)
+18aaf18  # [oldmap] image upload request log (WZM_PSO_LOG=1)
+187513c  # [oldmap] PSO load wait: give up after WZM_PSO_WAIT_MAX seconds
+2dd7798  # [oldmap] UGB world group without entry array: skip (WZM_UGB_GUARD)
+1945fb0  # [oldmap] diagnostic: query cache entries with a bad table id (WZM_TQ_DIAG=1)
+fe6a84  # [oldmap] techsets zone name of a converted map installed from a recipe -> crash2 (rt.c, 2026-12-10)
+1cd9e08  # [glyph] Lua native PreCacheGlyphs: [graphics] glyph_precache=0 skips it in a match (rt.c, stutter 2026-12-10)
+199a694  # [oldmap] visibility job: surface bitset -> draw list; converted maps get every surface visible (rt.c, Luxury 2026-12-10)
+21efd58  # [humanbots] bot user command builder (server client, usercmd): human-like bots, BR + multiplayer (lab_offline.c lab_hb_hook, 2026-12-10)
