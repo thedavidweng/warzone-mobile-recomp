@@ -1,0 +1,34 @@
+# Never commit game binaries, APKs, assets, or build outputs
+*.apk
+*.apks
+*.apkm
+*.xapk
+*.so
+*.ff
+*.xpak
+*.shard
+*.bin
+*.rgba
+*.profdata
+*.profraw
+
+# Build / scratch / local state
+.scratch/
+gen/
+gen_m*/
+build/
+output/
+work/
+_toolchain/
+*.dis
+*.o
+*.obj
+*.exe
+*.out
+__pycache__/
+*.pyc
+.DS_Store
+wzm_settings.ini
+wzm_log.txt
+encrypted_calls.txt
+missing_entries.txt
