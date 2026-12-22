@@ -1,0 +1,10 @@
+#version 450
+// [fsr4] scene depth (D32S8, depth aspect) -> R32F for the upscaler; run at the end of the scene shading pass
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D dep;
+layout(binding = 1, r32f) uniform writeonly image2D outd;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), s = imageSize(outd);
+    if (p.x >= s.x || p.y >= s.y) return;
+    imageStore(outd, p, vec4(texelFetch(dep, p, 0).r));
+}

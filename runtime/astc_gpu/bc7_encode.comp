@@ -1,0 +1,113 @@
+#version 450
+// bc7_encode.comp - RGBA8 -> BC7 mode 6 on the GPU (same algorithm as runtime/bc7_encode.c; see there).
+// One invocation per 4x4 block. Runs after astc_decode.comp has written a region's texels as RGBA8, so textures the
+// GPU cannot sample as ASTC take 8 bits per texel in GPU memory instead of 32.
+//
+// Input:  tightly packed RGBA8 texels (R in the low byte), w x h, starting at word `in_off`.
+// Output: BC7 blocks (4 words each), blocks_x per row, blocks_y rows, starting at word `out_off`.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer InBuf { uint inw[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer OutBuf { uint outw[]; };
+layout(push_constant) uniform PC {
+    uint in_off, out_off, unused, blocks_x, blocks_y, w, h, flags;   // same layout as astc_decode.comp
+} pc;
+
+const int W4[16] = int[16](0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64);
+
+ivec4 px[16];
+int idx[16], bidx[16];
+
+int fixa;   // 1: fully opaque block (alpha stays exactly 255: p-bit 1, alpha 127), 2: fully clear (p 0, alpha 0)
+void quant_ep(vec4 e, out ivec4 q, out int pbit) {
+    vec4 v = clamp(e, 0.0, 255.0);
+    ivec4 q0 = clamp(ivec4(floor(v * 0.5 + 0.5)), 0, 127);
+    ivec4 q1 = clamp(ivec4(floor((v - 1.0) * 0.5 + 0.5)), 0, 127);
+    if (fixa == 1) { q1.w = 127; q = q1; pbit = 1; return; }
+    if (fixa == 2) { q0.w = 0; q = q0; pbit = 0; return; }
+    vec4 d0 = vec4(q0 << 1) - v, d1 = vec4((q1 << 1) | 1) - v;
+    if (dot(d1, d1) < dot(d0, d0)) { q = q1; pbit = 1; } else { q = q0; pbit = 0; }
+}
+int pick(ivec4 qa, int pa, ivec4 qb, int pb) {
+    ivec4 a = (qa << 1) | pa, b = (qb << 1) | pb;
+    ivec4 pal[16];
+    for (int i = 0; i < 16; i++) pal[i] = ((64 - W4[i]) * a + W4[i] * b + 32) >> 6;
+    int total = 0;
+    for (int t = 0; t < 16; t++) {
+        int be = 1 << 30, bi = 0;
+        for (int i = 0; i < 16; i++) {
+            ivec4 d = pal[i] - px[t]; int e = d.x * d.x + d.y * d.y + d.z * d.z + d.w * d.w;
+            if (e < be) { be = e; bi = i; }
+        }
+        idx[t] = bi; total += be;
+    }
+    return total;
+}
+
+uvec4 bits; uint bpos;
+void put(uint v, uint n) {
+    uint wi = bpos >> 5u, s = bpos & 31u;
+    bits[wi] |= v << s;
+    if (s + n > 32u) bits[wi + 1u] |= v >> (32u - s);
+    bpos += n;
+}
+
+void main() {
+    uint bi = gl_GlobalInvocationID.x;
+    if (bi >= pc.blocks_x * pc.blocks_y) return;
+    uint bx = bi % pc.blocks_x, by = bi / pc.blocks_x;
+    vec4 mean = vec4(0.0), mn = vec4(255.0), mx = vec4(0.0);
+    for (uint t = 0u; t < 16u; t++) {
+        uint sx = min(bx * 4u + (t & 3u), pc.w - 1u), sy = min(by * 4u + (t >> 2u), pc.h - 1u);
+        uint c = inw[pc.in_off + sy * pc.w + sx];
+        px[t] = ivec4(c & 0xFFu, (c >> 8u) & 0xFFu, (c >> 16u) & 0xFFu, c >> 24u);
+        vec4 v = vec4(px[t]); mean += v; mn = min(mn, v); mx = max(mx, v);
+    }
+    mean *= 1.0 / 16.0;
+    mat4 cov = mat4(0.0);
+    for (int t = 0; t < 16; t++) { vec4 d = vec4(px[t]) - mean; cov += outerProduct(d, d); }
+    vec4 ax = mx - mn;
+    for (int it = 0; it < 6; it++) {
+        vec4 n = cov * ax;
+        float l = max(max(abs(n.x), abs(n.y)), max(abs(n.z), abs(n.w)));
+        if (l < 1e-6) break;
+        ax = n / l;
+    }
+    float len2 = dot(ax, ax);
+    vec4 e0 = mean, e1 = mean;
+    if (len2 >= 1e-12) {
+        float tmin = 1e30, tmax = -1e30;
+        for (int t = 0; t < 16; t++) { float d = dot(vec4(px[t]) - mean, ax); tmin = min(tmin, d); tmax = max(tmax, d); }
+        e0 = mean + ax * (tmin / len2); e1 = mean + ax * (tmax / len2);
+    }
+    fixa = mn.w == 255.0 ? 1 : mx.w == 0.0 ? 2 : 0;
+    ivec4 qa, qb, ba, bb; int pa, pb, bpa, bpb;
+    quant_ep(e0, qa, pa); quant_ep(e1, qb, pb);
+    int berr = pick(qa, pa, qb, pb);
+    ba = qa; bb = qb; bpa = pa; bpb = pb; for (int t = 0; t < 16; t++) bidx[t] = idx[t];
+    for (int it = 0; it < 2 && berr > 0; it++) {   // least-squares refit of both endpoints to the chosen indices
+        float a = 0.0, b = 0.0, c2 = 0.0; vec4 r0 = vec4(0.0), r1 = vec4(0.0);
+        for (int t = 0; t < 16; t++) {
+            float w = float(W4[idx[t]]) * (1.0 / 64.0), v = 1.0 - w;
+            a += v * v; b += v * w; c2 += w * w;
+            r0 += v * vec4(px[t]); r1 += w * vec4(px[t]);
+        }
+        float det = a * c2 - b * b;
+        if (abs(det) < 1e-6) break;
+        e0 = (c2 * r0 - b * r1) / det; e1 = (a * r1 - b * r0) / det;
+        quant_ep(e0, qa, pa); quant_ep(e1, qb, pb);
+        int err = pick(qa, pa, qb, pb);
+        if (err < berr) { berr = err; ba = qa; bb = qb; bpa = pa; bpb = pb; for (int t = 0; t < 16; t++) bidx[t] = idx[t]; }
+        else break;
+    }
+    if ((bidx[0] & 8) != 0) {   // the anchor index's top bit is implied 0: swap the endpoints, mirror the indices
+        ivec4 tq = ba; ba = bb; bb = tq; int tp = bpa; bpa = bpb; bpb = tp;
+        for (int t = 0; t < 16; t++) bidx[t] = 15 - bidx[t];
+    }
+    bits = uvec4(1u << 6u, 0u, 0u, 0u); bpos = 7u;   // mode 6
+    for (int c = 0; c < 4; c++) { put(uint(ba[c]), 7u); put(uint(bb[c]), 7u); }
+    put(uint(bpa), 1u); put(uint(bpb), 1u);
+    put(uint(bidx[0]), 3u);
+    for (int t = 1; t < 16; t++) put(uint(bidx[t]), 4u);
+    uint o = pc.out_off + bi * 4u;
+    outw[o] = bits.x; outw[o + 1u] = bits.y; outw[o + 2u] = bits.z; outw[o + 3u] = bits.w;
+}

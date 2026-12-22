@@ -1,0 +1,21 @@
+#version 450
+// [fsr4] the game's packed half-resolution motion vectors (cs_motion_vectors_static_prepass, R32 bits: x 0..10, y 11..21,
+// q = round(1023 + 1023 s), s = sign(m) (0.5 sqrt(clamp((|m| - 3) / 77)) + 0.5 clamp(|m| / 3)), m = (current - previous)
+// in UV x (1920, 1080)) -> RG16F UV motion from the current to the previous position, at render resolution
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D mvp;
+layout(binding = 1, rg16f) uniform writeonly image2D outm;
+layout(push_constant) uniform PC { vec2 rsz; vec2 msz; } pc;
+float dec(uint q) {
+    float s = (float(q) - 1023.0) / 1023.0, a = abs(s);
+    float m = a <= 0.5 ? 6.0 * a : 3.0 + 77.0 * (2.0 * a - 1.0) * (2.0 * a - 1.0);
+    return s < 0.0 ? -m : m;
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), s = imageSize(outm);
+    if (p.x >= s.x || p.y >= s.y) return;
+    ivec2 mp = min(ivec2((vec2(p) + 0.5) * pc.msz / pc.rsz), ivec2(pc.msz) - 1);
+    uint v = floatBitsToUint(texelFetch(mvp, mp, 0).r);
+    vec2 m = vec2(dec(v & 2047u), dec((v >> 11) & 2047u)) / vec2(1920.0, 1080.0);
+    imageStore(outm, p, vec4(-m, 0.0, 0.0));
+}

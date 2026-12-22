@@ -1,0 +1,21 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// FSR 1 EASU pass: game frame (render size) -> window size. AMD FidelityFX FSR 1 (MIT, see LICENSE-FidelityFX-FSR.txt).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
+layout(push_constant) uniform PC { uvec4 c0, c1, c2, c3; } pc;
+#define A_GPU 1
+#define A_GLSL 1
+#include "ffx_a.h"
+#define FSR_EASU_F 1
+AF4 FsrEasuRF(AF2 p) { return textureGather(src, p, 0); }
+AF4 FsrEasuGF(AF2 p) { return textureGather(src, p, 1); }
+AF4 FsrEasuBF(AF2 p) { return textureGather(src, p, 2); }
+#include "ffx_fsr1.h"
+void main() {
+    AU2 gxy = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(ivec2(gxy), imageSize(dst)))) return;
+    AF3 c; FsrEasuF(c, gxy, pc.c0, pc.c1, pc.c2, pc.c3);
+    imageStore(dst, ivec2(gxy), AF4(c, 1.0));
+}
