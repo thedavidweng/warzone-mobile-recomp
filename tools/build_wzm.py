@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+"""Unified cross-platform builder for Warzone Mobile static recompilation (macOS, Linux, Windows).
+
+Takes ANY user-supplied official Warzone Mobile .apkm/.apks/.xapk/.apk (or extracted .so folder),
+auto-detects the target build (e.g. 4.5.2.22729281 or 3.10.0.19854920) via tools/target_detect.py,
+disassembles, translates AArch64 -> C, compiles in parallel, links a native executable, and
+prepares a runnable directory with launcher scripts.
+"""
+
+import argparse
+import concurrent.futures as cf
+import glob
+import hashlib
+import io
+import json
+import os
+import platform
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import time
+import zipfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "tools"))
+import target_detect  # noqa: E402
+
+
+def find_tool(name, toolchain=""):
+    win = platform.system() == "Windows"
+    exe = name + (".exe" if win and not name.endswith(".exe") else "")
+    if toolchain:
+        for sub in ("bin", ""):
+            p = os.path.join(toolchain, sub, exe)
+            if os.path.exists(p):
+                return p
+    if platform.system() == "Darwin":
+        for d in ("/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin"):
+            p = os.path.join(d, exe)
+            if os.path.exists(p):
+                return p
+    p = shutil.which(exe) or shutil.which(name)
+    if not p:
+        raise SystemExit(
+            f"Required tool not found: {name}. "
+            "Install LLVM/Clang (macOS: brew install llvm sdl2 molten-vk vulkan-loader; "
+            "Linux: apt/dnf/pacman install clang lld llvm libsdl2-dev; "
+            "Windows: pass --toolchain <llvm-mingw-dir>)."
+        )
+    return p
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def extract_bundle(apk_path, apks_dir, bins_dir):
+    """Extract split APKs and arm64-v8a .so libraries into apks_dir and bins_dir."""
+    os.makedirs(apks_dir, exist_ok=True)
+    os.makedirs(bins_dir, exist_ok=True)
+    extracted_apks = []
+
+    def extract_so_from_zip(zf):
+        for n in zf.namelist():
+            if n.startswith("lib/arm64-v8a/") and n.endswith(".so"):
+                base = os.path.basename(n)
+                dst = os.path.join(bins_dir, base)
+                if not os.path.exists(dst):
+                    with zf.open(n) as src, open(dst, "wb") as out:
+                        shutil.copyfileobj(src, out)
+
+    if os.path.isdir(apk_path):
+        for r, _, fs in os.walk(apk_path):
+            for f in sorted(fs):
+                fp = os.path.join(r, f)
+                if f.endswith(".so"):
+                    dst = os.path.join(bins_dir, f)
+                    if not os.path.exists(dst):
+                        shutil.copy2(fp, dst)
+                elif f.endswith(".apk"):
+                    dst = os.path.join(apks_dir, f)
+                    if not os.path.exists(dst):
+                        shutil.copy2(fp, dst)
+                    extracted_apks.append(dst)
+                    if "arm64" in f:
+                        with zipfile.ZipFile(fp) as z:
+                            extract_so_from_zip(z)
+    elif apk_path.lower().endswith(".so"):
+        d = os.path.dirname(os.path.abspath(apk_path))
+        for f in sorted(os.listdir(d)):
+            if f.endswith(".so"):
+                dst = os.path.join(bins_dir, f)
+                if not os.path.exists(dst):
+                    shutil.copy2(os.path.join(d, f), dst)
+    else:
+        with zipfile.ZipFile(apk_path) as z:
+            names = z.namelist()
+            if any(n.startswith("lib/arm64-v8a/") for n in names):
+                dst = os.path.join(apks_dir, os.path.basename(apk_path))
+                if not os.path.exists(dst):
+                    shutil.copy2(apk_path, dst)
+                extracted_apks.append(dst)
+                extract_so_from_zip(z)
+            else:
+                for n in sorted(names):
+                    if n.endswith(".apk"):
+                        base = os.path.basename(n)
+                        dst = os.path.join(apks_dir, base)
+                        if not os.path.exists(dst):
+                            with z.open(n) as src, open(dst, "wb") as out:
+                                shutil.copyfileobj(src, out)
+                        extracted_apks.append(dst)
+                        if "arm64" in base:
+                            with zipfile.ZipFile(dst) as z2:
+                                extract_so_from_zip(z2)
+
+    # Prefer unmodified clean binary if a modded APK ships liblab.clean.so
+    clean_so = os.path.join(bins_dir, "liblab.clean.so")
+    game_so = os.path.join(bins_dir, "libgame.so")
+    if os.path.exists(clean_so):
+        shutil.copy2(clean_so, game_so)
+    return extracted_apks
+
+
+def apply_code_patches(so_path, patches_path, out_so):
+    if not patches_path or not os.path.exists(patches_path):
+        return so_path
+    lines = [l.split("#", 1)[0].split() for l in open(patches_path, encoding="utf-8")]
+    lines = [l for l in lines if l]
+    if not lines:
+        return so_path
+    d = bytearray(open(so_path, "rb").read())
+    shoff = struct.unpack_from("<Q", d, 0x28)[0]
+    shes, shn = struct.unpack_from("<HH", d, 0x3A)
+    secs = [struct.unpack_from("<IIQQQQ", d, shoff + i * shes) for i in range(shn)]
+
+    def va2off(va):
+        for _, st, _, addr, off, size in secs:
+            if st != 8 and addr and addr <= va < addr + size:
+                return off + va - addr
+        raise SystemExit(f"code_patches.txt: vaddr {va:#x} not in file")
+
+    for va_s, old_s, new_s in lines:
+        va, old, new = int(va_s, 16), bytes.fromhex(old_s), bytes.fromhex(new_s)
+        o = va2off(va)
+        cur = bytes(d[o : o + len(old)])
+        if cur == new:
+            continue
+        if cur != old or len(old) != len(new):
+            raise SystemExit(f"code_patches.txt: unexpected bytes at {va:#x}")
+        d[o : o + len(new)] = new
+    if not os.path.exists(out_so) or open(out_so, "rb").read() != bytes(d):
+        with open(out_so, "wb") as f:
+            f.write(d)
+    return out_so
+
+
+def disassemble_if_needed(objdump, elf_path, dis_path):
+    stamp = dis_path + ".sha256"
+    want = sha256_file(elf_path)
+    if os.path.exists(dis_path) and os.path.getsize(dis_path) > 0 and os.path.exists(stamp):
+        if open(stamp, encoding="utf-8").read().strip() == want:
+            print(f"[disasm] Reusing {os.path.basename(dis_path)}", flush=True)
+            return
+    print(f"[disasm] Disassembling {os.path.basename(elf_path)} -> {os.path.basename(dis_path)}...", flush=True)
+    tmp = dis_path + ".tmp"
+    with open(tmp, "wb") as out:
+        subprocess.check_call([objdump, "-d", "--no-show-raw-insn", "--section=.text", elf_path], stdout=out)
+    os.replace(tmp, dis_path)
+    with open(stamp, "w", encoding="utf-8") as f:
+        f.write(want + "\n")
+
+
+def translate_module(elf_path, dis_path, out_dir, module_id, target_dir, target_cfg, ins_per_file, jobs):
+    os.makedirs(out_dir, exist_ok=True)
+    cmd = [
+        sys.executable,
+        os.path.join(REPO, "recompiler", "arm64rec.py"),
+        elf_path,
+        dis_path,
+        out_dir,
+        "--module", str(module_id),
+        "--ins-per-file", str(ins_per_file),
+        "--jobs", str(jobs),
+    ]
+    hooks = os.path.join(target_dir, target_cfg.get("hooks", "hooks.txt"))
+    if os.path.exists(hooks):
+        cmd += ["--hooks", hooks]
+    if module_id == 0:
+        for key, flag in (
+            ("insn_hooks", "--insn-hooks"),
+            ("known_entries", "--known-entries"),
+            ("sl_access_sites", "--sl-sites"),
+        ):
+            rel = target_cfg.get(key)
+            if rel:
+                p = os.path.join(target_dir, rel)
+                if os.path.exists(p):
+                    cmd += [flag, p]
+        emutls = target_cfg.get("emutls_fn", "0x0")
+        if emutls and int(emutls, 0) != 0:
+            cmd += ["--emutls-fn", emutls]
+    print(f"[translate] Module {module_id} ({os.path.basename(elf_path)})...", flush=True)
+    subprocess.check_call(cmd)
+
+
+def compile_one(args):
+    compiler, flags, src, dst, allow_o0_fallback, dep_mtime = args
+    if (
+        os.path.exists(dst)
+        and os.path.getmtime(dst) >= max(os.path.getmtime(src), dep_mtime)
+        and os.path.getsize(dst) > 0
+    ):
+        return (src, 0, "", "cached")
+    use_flags = list(flags)
+    note = ""
+    base = os.path.basename(src)
+    if base.startswith("m1_rec_"):
+        # Protector VM uses direct-threaded tail calls; -O2 enables sibling tail-call optimization.
+        use_flags = ["-O2" if x in ("-O0", "-O1") else x for x in use_flags]
+    elif allow_o0_fallback and os.path.getsize(src) >= 3_500_000:
+        use_flags = ["-O0" if x in ("-O1", "-O2") else x for x in use_flags]
+        note = "O0(large)"
+    cmd = [compiler] + use_flags + ["-c", src, "-o", dst]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=240)
+        return (src, r.returncode, r.stdout, note)
+    except subprocess.TimeoutExpired:
+        if allow_o0_fallback:
+            use_flags = ["-O0" if x in ("-O1", "-O2") else x for x in use_flags]
+            r = subprocess.run([compiler] + use_flags + ["-c", src, "-o", dst], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
+            return (src, r.returncode, r.stdout, "O0(timeout)")
+        return (src, 124, "compile timed out", "timeout")
+
+
+def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir):
+    os.makedirs(run_dir, exist_ok=True)
+    if apks:
+        with open(os.path.join(run_dir, "apk_paths.txt"), "w", encoding="utf-8") as f:
+            for p in apks:
+                f.write(os.path.abspath(p) + "\n")
+
+    def link_or_copy(src, dst):
+        if os.path.lexists(dst):
+            return
+        try:
+            os.symlink(os.path.abspath(src), dst)
+        except OSError:
+            shutil.copy2(src, dst)
+
+    for so in glob.glob(os.path.join(bins_dir, "*.so")):
+        link_or_copy(so, os.path.join(run_dir, os.path.basename(so)))
+
+    # Protector self-image check opens /data/app/.../split_config.arm64_v8a.apk via lab_original_split.apk.
+    for p in apks:
+        if os.path.basename(p).startswith("split_config.arm64_v8a"):
+            link_or_copy(p, os.path.join(run_dir, "lab_original_split.apk"))
+            break
+
+    if cdn_dir:
+        for sub in ("cdn_cache", "manifest_decoded.json"):
+            src = os.path.join(cdn_dir, sub)
+            if os.path.exists(src):
+                link_or_copy(src, os.path.join(run_dir, sub))
+        shard_src = os.path.join(cdn_dir, "shard_cache")
+        if os.path.exists(shard_src):
+            pkg = target_cfg.get("package", "com.activision.callofduty.warzone")
+            guest_files = os.path.join(run_dir, "fs", "storage", "emulated", "0", "Android", "data", pkg, "files")
+            os.makedirs(guest_files, exist_ok=True)
+            link_or_copy(shard_src, os.path.join(guest_files, "shard_cache"))
+
+    sys_name = platform.system()
+    if sys_name == "Windows":
+        bat = os.path.join(run_dir, "launch.bat")
+        with open(bat, "w", encoding="utf-8") as f:
+            f.write("@echo off\r\n")
+            f.write("set WZM_OFFLINE=1\r\nset WZM_NO_EXIT=1\r\nset WZM_TRUST_SHARDS=1\r\n")
+            f.write("set WZM_UNKNOWN_CALL=skip\r\nset WZM_DEFAULTS=0\r\nset WZM_JNI_QUIET=1\r\n")
+            f.write(f'"{os.path.abspath(exe_path)}" libgame.so %*\r\n')
+    else:
+        sh = os.path.join(run_dir, "launch.sh")
+        with open(sh, "w", encoding="utf-8") as f:
+            f.write("#!/usr/bin/env bash\nset -euo pipefail\n")
+            f.write('cd "$(dirname "$0")"\n')
+            if sys_name == "Darwin":
+                f.write('export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json}"\n')
+                f.write('export DYLD_FALLBACK_LIBRARY_PATH="${DYLD_FALLBACK_LIBRARY_PATH:-/opt/homebrew/lib}"\n')
+                f.write('export MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1\n')
+                f.write('export MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE=1\n')
+            f.write("export WZM_OFFLINE=${WZM_OFFLINE:-1}\n")
+            f.write("export WZM_NO_EXIT=${WZM_NO_EXIT:-1}\n")
+            f.write("export WZM_TRUST_SHARDS=${WZM_TRUST_SHARDS:-1}\n")
+            f.write("export WZM_UNKNOWN_CALL=${WZM_UNKNOWN_CALL:-skip}\n")
+            f.write("export WZM_DEFAULTS=${WZM_DEFAULTS:-0}\n")
+            f.write("export WZM_JNI_QUIET=${WZM_JNI_QUIET:-1}\n")
+            f.write(f'exec "{os.path.abspath(exe_path)}" libgame.so "$@"\n')
+        os.chmod(sh, os.stat(sh).st_mode | stat.S_IEXEC)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Build native Warzone Mobile binary from any official APK/APKS/APKM.")
+    ap.add_argument("--apk", required=True, help="Path to .apkm/.apks/.xapk/.apk, libgame.so, or extracted folder")
+    ap.add_argument("--out", required=True, help="Output/work directory (placed outside the git repo; needs ~10 GB)")
+    ap.add_argument("--cdn-dir", default="", help="Optional local offline CDN backup directory (cdn_cache/, shard_cache/, manifest_decoded.json)")
+    ap.add_argument("--toolchain", default="", help="Optional LLVM / llvm-mingw toolchain directory")
+    ap.add_argument("--jobs", type=int, default=max(1, min(os.cpu_count() or 4, 8)), help="Parallel workers")
+    ap.add_argument("--opt", default="O1", choices=("O0", "O1", "O2", "-O0", "-O1", "-O2"), help="Optimization level for translated C (default: O1)")
+    ap.add_argument("--ins-per-file", type=int, default=15000, help="Instructions per generated C chunk")
+    ap.add_argument("--skip-translate", action="store_true", help="Reuse existing translated C under <out>/translated")
+    a = ap.parse_args()
+
+    out_dir = os.path.abspath(a.out)
+    apks_dir = os.path.join(out_dir, "apks")
+    bins_dir = os.path.join(out_dir, "bins")
+    tr_dir = os.path.join(out_dir, "translated")
+    build_dir = os.path.join(out_dir, "build")
+    obj_dir = os.path.join(build_dir, "obj")
+    run_dir = os.path.join(out_dir, "run")
+    for d in (out_dir, tr_dir, obj_dir):
+        os.makedirs(d, exist_ok=True)
+
+    meta = target_detect.inspect_input(a.apk)
+    tid = meta["matched_target"]
+    if not tid:
+        raise SystemExit(
+            f"Unsupported Warzone Mobile build (sha256={meta['libgame_sha256']}, buildid={meta['libgame_buildid']})."
+        )
+    target_dir = os.path.join(REPO, "targets", tid)
+    with open(os.path.join(target_dir, "target.json"), encoding="utf-8") as f:
+        target_cfg = json.load(f)
+    print(f"[target] Detected Warzone Mobile {target_cfg['version_name']} (target={tid})", flush=True)
+
+    apks = extract_bundle(a.apk, apks_dir, bins_dir)
+    if not apks and os.path.isdir(apks_dir):
+        apks = sorted(glob.glob(os.path.join(apks_dir, "*.apk")))
+
+    sys_name = platform.system()
+    arch = platform.machine().lower()
+    win = sys_name == "Windows"
+    mac = sys_name == "Darwin"
+    cc = find_tool("x86_64-w64-mingw32-clang" if win else "clang", a.toolchain)
+    cxx = find_tool("x86_64-w64-mingw32-clang++" if win else "clang++", a.toolchain)
+    objdump = find_tool("llvm-objdump", a.toolchain)
+
+    game_so = os.path.join(bins_dir, "libgame.so")
+    patched_so = apply_code_patches(
+        game_so,
+        os.path.join(target_dir, target_cfg.get("code_patches", "code_patches.txt")),
+        os.path.join(tr_dir, "libgame.patched.so"),
+    )
+
+    gen0 = os.path.join(tr_dir, "gen")
+    if not a.skip_translate:
+        dis0 = os.path.join(tr_dir, "libgame.dis")
+        disassemble_if_needed(objdump, patched_so, dis0)
+        translate_module(patched_so, dis0, gen0, 0, target_dir, target_cfg, a.ins_per_file, a.jobs)
+        for ex in target_cfg.get("extra_libs", []):
+            ex_so = os.path.join(bins_dir, ex["name"])
+            if not os.path.exists(ex_so):
+                raise SystemExit(f"Missing required library {ex['name']} in {bins_dir}")
+            m = int(ex["module"])
+            ex_dis = os.path.join(tr_dir, f"m{m}.dis")
+            disassemble_if_needed(objdump, ex_so, ex_dis)
+            translate_module(ex_so, ex_dis, os.path.join(tr_dir, f"gen_m{m}"), m, target_dir, target_cfg, a.ins_per_file, a.jobs)
+
+    # Platform compiler & linker flags
+    sdl_cflags, sdl_libs = [], []
+    if not win:
+        sdl_cflags = subprocess.check_output(["pkg-config", "--cflags", "sdl2"], text=True).split()
+        sdl_libs = subprocess.check_output(["pkg-config", "--libs", "sdl2"], text=True).split()
+
+    common_cflags = [
+        "-w", "-DWZM_RELEASE", "-fno-crash-diagnostics", "-ffp-contract=off",
+        "-fno-strict-aliasing", "-fwrapv",
+        "-I", os.path.join(REPO, "runtime"),
+        "-I", os.path.join(REPO, "runtime", "fsr"),
+        "-I", gen0,
+    ]
+    if tid == "4.5.2":
+        common_cflags.append("-DWZM_TARGET_452")
+    opt_flag = a.opt if a.opt.startswith("-") else "-" + a.opt
+    rt_cflags = common_cflags + ["-O2"] + sdl_cflags
+    gen_cflags = common_cflags + [opt_flag]
+
+    is_arm64 = arch in ("arm64", "aarch64")
+    cxxflags = [
+        "-w", "-O2", "-std=c++20", "-DASTCENC_DECOMPRESS_ONLY",
+        f"-DASTCENC_NEON={1 if is_arm64 else 0}",
+        f"-DASTCENC_SSE={0 if is_arm64 else 41}",
+        "-DASTCENC_AVX=0", "-DASTCENC_POPCNT=0", "-DASTCENC_F16C=0",
+        "-I", os.path.join(REPO, "runtime"),
+    ]
+
+    rt_c_files = [
+        "rt.c", "main.c", "shims_libc.c", "shims_core.c", "shims_pthread.c",
+        "shims_libm_str.c", "shims_sys.c", "shims_proc.c", "shims_io.c",
+        "shims_android.c", "shims_audio.c", "shims_misc.c", "shims_vulkan.c",
+        "shims_window.c", "inflate.c", "jni.c", "jni_table.c", "wzmnet.c",
+        "settings.c", "console.c", "gfx_settings.c", "bc7_encode.c", "fsr4.c",
+        os.path.join("fsr", "fsr_cpu.c"),
+    ]
+    if tid != "4.5.2":
+        rt_c_files += ["lab_offline.c", "sl_pool.c"]
+
+    rt_headers = (
+        glob.glob(os.path.join(REPO, "runtime", "*.h"))
+        + glob.glob(os.path.join(REPO, "runtime", "*.inc"))
+        + glob.glob(os.path.join(REPO, "runtime", "fsr", "*.h"))
+    )
+    rt_dep_mtime = max((os.path.getmtime(p) for p in rt_headers), default=0.0)
+
+    jobs, objs = [], []
+    for rel in rt_c_files:
+        src = os.path.join(REPO, "runtime", rel)
+        dst = os.path.join(obj_dir, "rt_" + rel.replace(os.sep, "_") + ".o")
+        jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
+        objs.append(dst)
+
+    if tid == "4.5.2":
+        for rel in ("hooks_452.c", "match_452.c", "stubs_452.c"):
+            src = os.path.join(target_dir, rel)
+            dst = os.path.join(obj_dir, "t452_" + rel + ".o")
+            jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
+            objs.append(dst)
+
+        bridge_c = os.path.join(build_dir, "mod_bridge.c")
+        bridge_cmd = [
+            sys.executable, os.path.join(REPO, "tools", "gen_mod_bridge.py"),
+            "--imports-table", os.path.join(gen0, "imports_table.c"),
+            "--mod", f"{game_so}:0",
+        ]
+        for ex in target_cfg.get("extra_libs", []):
+            m = int(ex["module"])
+            bridge_cmd += [
+                "--imports-table", os.path.join(tr_dir, f"gen_m{m}", f"m{m}_imports_table.c"),
+                "--mod", f"{os.path.join(bins_dir, ex['name'])}:{m}",
+            ]
+        bridge_cmd += ["--out", bridge_c]
+        subprocess.check_call(bridge_cmd)
+        bridge_o = os.path.join(obj_dir, "mod_bridge.c.o")
+        jobs.append((cc, rt_cflags, bridge_c, bridge_o, False, rt_dep_mtime))
+        objs.append(bridge_o)
+
+    rt_cpp_files = [os.path.join(REPO, "runtime", "astc_decode.cpp")] + sorted(
+        glob.glob(os.path.join(REPO, "runtime", "astc", "astcenc_*.cpp"))
+    )
+    for src in rt_cpp_files:
+        dst = os.path.join(obj_dir, "cpp_" + os.path.basename(src) + ".o")
+        jobs.append((cxx, cxxflags, src, dst, False, 0.0))
+        objs.append(dst)
+
+    t0 = time.time()
+    print(f"[build] Compiling {len(jobs)} runtime/target files...", flush=True)
+    with cf.ThreadPoolExecutor(max_workers=a.jobs) as ex:
+        for src, rc, out, _ in ex.map(compile_one, jobs):
+            if rc != 0:
+                print(f"[ERROR] {src}:\n{out[:2000]}", flush=True)
+                return 1
+    print(f"[build] Runtime compiled OK in {time.time() - t0:.1f}s", flush=True)
+
+    gen_srcs = sorted(glob.glob(os.path.join(gen0, "rec_*.c"))) + [
+        os.path.join(gen0, "functable.c"),
+        os.path.join(gen0, "imports_table.c"),
+    ]
+    for ex in target_cfg.get("extra_libs", []):
+        m = int(ex["module"])
+        mdir = os.path.join(tr_dir, f"gen_m{m}")
+        if os.path.isdir(mdir):
+            gen_srcs += sorted(glob.glob(os.path.join(mdir, f"m{m}_rec_*.c"))) + [
+                os.path.join(mdir, f"m{m}_functable.c"),
+                os.path.join(mdir, f"m{m}_imports_table.c"),
+            ]
+
+    gjobs = []
+    for src in gen_srcs:
+        tag = os.path.basename(os.path.dirname(src))
+        dst = os.path.join(obj_dir, f"{tag}_{os.path.basename(src)}.o")
+        gjobs.append((cc, gen_cflags, src, dst, True, 0.0))
+        objs.append(dst)
+
+    t1 = time.time()
+    done, failed = 0, 0
+    print(f"[build] Compiling {len(gjobs)} translated C files ({opt_flag}, {a.jobs} workers)...", flush=True)
+    with cf.ThreadPoolExecutor(max_workers=a.jobs) as ex:
+        futs = [ex.submit(compile_one, j) for j in gjobs]
+        for fut in cf.as_completed(futs):
+            src, rc, out, note = fut.result()
+            done += 1
+            if rc != 0:
+                failed += 1
+                print(f"[ERROR] {src}:\n{out[:1500]}", flush=True)
+                if failed >= 5:
+                    return 1
+            if done % 100 == 0 or done == len(gjobs):
+                print(f"[build] translated {done}/{len(gjobs)} ({time.time() - t1:.1f}s)", flush=True)
+    if failed:
+        return 1
+
+    exe = os.path.join(build_dir, "wzm.exe" if win else "wzm")
+    rsp = os.path.join(build_dir, "objs.rsp")
+    with open(rsp, "w", encoding="utf-8") as f:
+        for o in objs:
+            f.write(f'"{o}"\n')
+
+    if win:
+        link_libs = ["-luser32", "-lgdi32", "-lole32", "-lws2_32", "-lwinmm", "-lbcrypt", "-liphlpapi", "-lshlwapi", "-lxinput"]
+    elif mac:
+        link_libs = ["-lm", "-lpthread", "-lz"] + sdl_libs
+    else:
+        link_libs = ["-lm", "-lpthread", "-lz", "-ldl", "-lX11"] + sdl_libs
+
+    print(f"[build] Linking {exe} ({len(objs)} objects)...", flush=True)
+    t2 = time.time()
+    r = subprocess.run([cxx, f"@{rsp}", "-o", exe] + link_libs, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if r.returncode != 0:
+        print(f"[LINK ERROR]\n{r.stdout[:4000]}", flush=True)
+        return 1
+    print(f"[build] Linked {exe} in {time.time() - t2:.1f}s ({os.path.getsize(exe) / 1e6:.1f} MB)", flush=True)
+
+    setup_run_dir(run_dir, exe, apks, bins_dir, target_cfg, a.cdn_dir)
+    print(f"[done] Ready to run: {os.path.join(run_dir, 'launch.bat' if win else 'launch.sh')}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
