@@ -165,13 +165,36 @@ void     rt_indirect_jump_miss(Ctx *c, uint64_t vaddr, uint64_t target) __attrib
 
 /* ---------------- memory ---------------- */
 #define HP(a) ((void *)(uintptr_t)(a))
+/* Guest scalar loads/stores MUST be volatile so host compilers (-O1/-O2) never hoist
+ * lock-free polling loads out of spinloops (e.g. Havok worker queue `yield; ldrb; cmp; b.ne`)
+ * into an infinite `b .` loop. aligned(1) keeps unaligned accesses UB-free and compiles to
+ * single native ldr/str instructions on ARM64 and x86-64. */
+typedef uint8_t  __attribute__((aligned(1))) rt_u8_u;
+typedef uint16_t __attribute__((aligned(1))) rt_u16_u;
+typedef uint32_t __attribute__((aligned(1))) rt_u32_u;
+typedef uint64_t __attribute__((aligned(1))) rt_u64_u;
+typedef int8_t   __attribute__((aligned(1))) rt_i8_u;
+typedef int16_t  __attribute__((aligned(1))) rt_i16_u;
+typedef int32_t  __attribute__((aligned(1))) rt_i32_u;
+#define DEF_LD_V(n, T, UT) RT_INLINE T n(uint64_t a) { return *(const volatile UT *)HP(a); }
+#define DEF_ST_V(n, T, UT) RT_INLINE void n(uint64_t a, T v) { *(volatile UT *)HP(a) = v; }
 #define DEF_LD(n, T) RT_INLINE T n(uint64_t a) { T v; memcpy(&v, HP(a), sizeof v); return v; }
 #define DEF_ST(n, T) RT_INLINE void n(uint64_t a, T v) { memcpy(HP(a), &v, sizeof v); }
-DEF_LD(ld8, uint8_t)  DEF_LD(ld16, uint16_t) DEF_LD(ld32, uint32_t) DEF_LD(ld64, uint64_t)
-DEF_LD(lds8, int8_t)  DEF_LD(lds16, int16_t) DEF_LD(lds32, int32_t)
+DEF_LD_V(ld8, uint8_t, rt_u8_u)   DEF_LD_V(ld16, uint16_t, rt_u16_u) DEF_LD_V(ld32, uint32_t, rt_u32_u) DEF_LD_V(ld64, uint64_t, rt_u64_u)
+DEF_LD_V(lds8, int8_t, rt_i8_u)   DEF_LD_V(lds16, int16_t, rt_i16_u) DEF_LD_V(lds32, int32_t, rt_i32_u)
 DEF_LD(ld128, V128)
-DEF_ST(st8, uint8_t)  DEF_ST(st16, uint16_t) DEF_ST(st32, uint32_t) DEF_ST(st64, uint64_t)
+DEF_ST_V(st8, uint8_t, rt_u8_u)   DEF_ST_V(st16, uint16_t, rt_u16_u) DEF_ST_V(st32, uint32_t, rt_u32_u) DEF_ST_V(st64, uint64_t, rt_u64_u)
 DEF_ST(st128, V128)
+
+RT_INLINE void rt_yield(void) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    __asm__ volatile("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(_M_X64)
+    __asm__ volatile("pause" ::: "memory");
+#else
+    __asm__ volatile("" ::: "memory");
+#endif
+}
 
 /* ---------------- flags ---------------- */
 typedef struct { uint8_t n, z, c, v; } Flags;

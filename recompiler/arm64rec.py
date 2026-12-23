@@ -530,10 +530,12 @@ class Translator:
 
     # ---------- system / hints ----------
     def nop(self, fc, a, o): return []
-    i_nop = i_bti = i_paciasp = i_autiasp = i_pacibsp = i_autibsp = i_yield = i_hint = nop
+    def i_yield(self, fc, a, o): return ['rt_yield();']
+    i_wfe = i_yield
+    i_nop = i_bti = i_paciasp = i_autiasp = i_pacibsp = i_autibsp = i_hint = nop
     i_paciaz = i_autiaz = i_pacia1716 = i_autia1716 = i_autib1716 = i_xpaclri = nop
     i_prfm = i_prfum = i_csdb = i_esb = i_sb = i_isb = nop
-    i_wfe = i_wfi = i_sev = i_sevl = nop
+    i_wfi = i_sev = i_sevl = nop
     def i_dmb(self, fc, a, o): return ['FENCE();']
     i_dsb = i_dmb
     def i_clrex(self, fc, a, o): return ['c->mon_valid = 0;']
