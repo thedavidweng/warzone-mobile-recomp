@@ -335,6 +335,11 @@ static pthread_mutex_t lx_rdy_mx = PTHREAD_MUTEX_INITIALIZER; static pthread_con
 #ifdef __APPLE__
 static int lx_mac_req, lx_mac_quit;
 static pthread_cond_t lx_mac_cv = PTHREAD_COND_INITIALIZER;
+/* Main-thread surface creation handoff: Cocoa/AppKit requires NSView/CAMetalLayer creation on the main thread. */
+static void *lx_surf_inst;
+static VkSurfaceKHR lx_surf_out;
+static int lx_surf_req, lx_surf_done, lx_surf_ok;
+static pthread_cond_t lx_surf_cv = PTHREAD_COND_INITIALIZER;
 #endif
 static void lx_ready(void) { pthread_mutex_lock(&lx_rdy_mx); lx_rdy = 1; pthread_cond_broadcast(&lx_rdy_cv); pthread_mutex_unlock(&lx_rdy_mx); }
 static void *lx_window_thread(void *arg) {
@@ -364,6 +369,20 @@ static void *lx_window_thread(void *arg) {
     for (;;) {
 #ifdef __APPLE__
         if (__atomic_load_n(&lx_mac_quit, __ATOMIC_ACQUIRE)) break;
+        if (__atomic_load_n(&lx_surf_req, __ATOMIC_ACQUIRE)) {
+            pthread_mutex_lock(&lx_rdy_mx);
+            if (lx_surf_req) {
+                VkSurfaceKHR s = 0;
+                int ok = (lx_win && SDL_Vulkan_CreateSurface(lx_win, (VkInstance)lx_surf_inst, &s)) ? 1 : 0;
+                if (!ok) fprintf(stderr, "[vk] SDL_Vulkan_CreateSurface (main thread) failed: %s\n", SDL_GetError());
+                lx_surf_out = s;
+                lx_surf_ok = ok;
+                lx_surf_req = 0;
+                lx_surf_done = 1;
+                pthread_cond_broadcast(&lx_surf_cv);
+            }
+            pthread_mutex_unlock(&lx_rdy_mx);
+        }
 #endif
         SDL_Event e;
         if (SDL_WaitEventTimeout(&e, 4)) { lx_event(&e); while (SDL_PollEvent(&e)) lx_event(&e); }
@@ -421,7 +440,26 @@ int rt_window_vk_instance_exts(const char **names, int max) {
 }
 int rt_window_vk_surface(void *instance, uint64_t *surface) {
     if (!lx_win) { fprintf(stderr, "[vk] no window for a surface\n"); return 0; }
+#ifdef __APPLE__
+    /* On macOS, SDL_Vulkan_CreateSurface attaches an NSView/CAMetalLayer to the NSWindow,
+     * which AppKit requires on the main thread so WindowServer composites it properly. */
+    pthread_mutex_lock(&lx_rdy_mx);
+    lx_surf_inst = instance;
+    lx_surf_out = 0;
+    lx_surf_ok = 0;
+    lx_surf_done = 0;
+    __atomic_store_n(&lx_surf_req, 1, __ATOMIC_RELEASE);
+    struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 10;
+    while (!lx_surf_done) if (pthread_cond_timedwait(&lx_surf_cv, &lx_rdy_mx, &ts) != 0) break;
+    int ok = lx_surf_ok;
+    VkSurfaceKHR s = lx_surf_out;
+    pthread_mutex_unlock(&lx_rdy_mx);
+    if (!ok) return 0;
+    *surface = (uint64_t)s;
+    return 1;
+#else
     VkSurfaceKHR s = 0;
     if (!SDL_Vulkan_CreateSurface(lx_win, (VkInstance)instance, &s)) { fprintf(stderr, "[vk] SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError()); return 0; }
     *surface = (uint64_t)s; return 1;
+#endif
 }

@@ -1441,7 +1441,12 @@ static void env_defaults(void) {
     const char *e = getenv("WZM_DEFAULTS");
     if (e && *e ? !strcmp(e, "0") : WZM_DEV) return;
     extern const char *rt_setting(const char *, const char *, const char *);
-    const char *d[][2] = { { "WZM_RUN_SECONDS", "100000000" }, { "WZM_ZONE_SURVIVE", "1" }, { "WZM_NET_BLOCK", "codefusion" }, { "WZM_APP_TASKS", "1" },
+    const char *d[][2] = { { "WZM_RUN_SECONDS", "100000000" }, { "WZM_ZONE_SURVIVE", "1" }, { "WZM_NET_BLOCK", "codefusion" },
+#ifdef WZM_TARGET_452
+        { "WZM_APP_TASKS", "0" },
+#else
+        { "WZM_APP_TASKS", "1" },
+#endif
         { "WZM_NO_EXIT", "1" }, { "WZM_UNKNOWN_CALL", "skip" }, { "WZM_DUMP_INDEX", "0" }, { "WZM_OFFLINE", strcmp(rt_setting("launcher", "offline", "1"), "0") ? "1" : "0" } };
     char set[256] = ""; size_t o = 0;
     for (size_t i = 0; i < sizeof d / sizeof d[0]; i++) if (!getenv(d[i][0])) {
@@ -1468,6 +1473,7 @@ int main(int argc, char **argv) {
 #ifdef __APPLE__
     setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
     setenv("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1", 0);
+    setenv("MVK_CONFIG_TEXTURE_1D_AS_2D", "1", 0);
 #endif
     if (argc >= 2 && !strcmp(argv[1], "--oldmap")) { extern int rt_oldmap_tool(int, char **); return rt_oldmap_tool(argc, argv); }
     MacBootArg ba = { argc, argv, 0 };
@@ -1486,6 +1492,7 @@ int main(int argc, char **argv) {
 #ifdef __APPLE__
     setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
     setenv("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1", 0);
+    setenv("MVK_CONFIG_TEXTURE_1D_AS_2D", "1", 0);
 #endif
 #endif
     /* (2026-12-10) CLASSIC MAPS: the launcher builds a converted map from its recipe with "wzm.exe --oldmap <plan> <status>" (oldmap_tool.c) */

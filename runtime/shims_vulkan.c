@@ -914,6 +914,7 @@ static int scale_on(void) { static int on = -1; if (on < 0) { const char *e = ge
 static void h_create_swapchain(Ctx *c) {   /* (device, pCreateInfo, pAllocator, pSwapchain) */
     uint8_t ci[104]; memcpy(ci, P(1), 104);
     uint32_t game_w = ((uint32_t *)ci)[11], game_h = ((uint32_t *)ci)[12], game_usage = ((uint32_t *)ci)[14];
+    uint32_t game_fmt = ((uint32_t *)ci)[9];
     {   /* who decides the size: guest call chain (frame records x29 -> {prev, lr}), for the render-resolution work */
         extern uint64_t rt_img_base; extern uint64_t rt_img_size_get(void); uint64_t rt_img_size = rt_img_size_get(); char chain[300]; int o = 0; uint64_t fp = c->x[29];
         o += snprintf(chain + o, sizeof chain - o, " lr 0x%llx", (unsigned long long)(c->x[30] - rt_img_base));
@@ -967,6 +968,13 @@ static void h_create_swapchain(Ctx *c) {   /* (device, pCreateInfo, pAllocator, 
             uint32_t ca = (caps[11] & 1) ? 1 : (caps[11] & (0u - caps[11]));   /* opaque if possible, else the lowest supported bit */
             fprintf(stderr, "[vk] swapchain: composite alpha %#x -> %#x\n", u[21], ca); u[21] = ca;
         }
+#ifdef __APPLE__
+        /* Force OPAQUE on macOS CAMetalLayer so frames with alpha=0 are never composited as transparent black. */
+        if ((caps[11] & 1) && u[21] != 1) {
+            fprintf(stderr, "[vk] swapchain: composite alpha %#x -> 0x1 (opaque CAMetalLayer)\n", u[21]);
+            u[21] = 1;
+        }
+#endif
         if ((u[14] & ~caps[12]) != 0) { fprintf(stderr, "[vk] swapchain: image usage %#x -> %#x\n", u[14], u[14] & caps[12]); u[14] &= caps[12]; }
         if (scale_on() && (u[11] != game_w || u[12] != game_h) && (caps[12] & 2)) u[14] |= 2;   /* TRANSFER_DST: we blit the game's frame in */
         if (caps[12] & 1) u[14] |= 1;                                                          /* TRANSFER_SRC: frame capture (wzm_shot.flag) */
@@ -989,6 +997,18 @@ static void h_create_swapchain(Ctx *c) {   /* (device, pCreateInfo, pAllocator, 
             uint32_t n = 0; fmts_f(last_phys, surface, &n, NULL);
             uint32_t *f = calloc(n ? n : 1, 8); fmts_f(last_phys, surface, &n, f); int ok = 0;
             for (uint32_t i = 0; i < n; i++) if (f[2 * i] == u[9] && f[2 * i + 1] == u[10]) ok = 1;
+#ifdef __APPLE__
+            if (!ok && (u[9] == 37 || u[9] == 43)) {
+                uint32_t alt = (u[9] == 37) ? 44 : 50; /* BGRA8_UNORM / BGRA8_SRGB */
+                for (uint32_t i = 0; i < n; i++) if (f[2 * i] == alt && f[2 * i + 1] == u[10]) {
+                    fprintf(stderr, "[vk] swapchain: format %u -> %u (virtual RGBA8 -> BGRA8 hardware blit)\n", u[9], alt);
+                    u[9] = alt;
+                    if (caps[12] & 2) u[14] |= 2; /* TRANSFER_DST for hardware swizzle blit */
+                    ok = 1;
+                    break;
+                }
+            }
+#endif
             if (!ok) fprintf(stderr, "[vk] swapchain: format %u / colour space %u is not offered by this window surface\n", u[9], u[10]);
             free(f);
         }
@@ -997,16 +1017,18 @@ static void h_create_swapchain(Ctx *c) {   /* (device, pCreateInfo, pAllocator, 
         uint32_t *u = (uint32_t *)ci;
         if (!u[11] || !u[12]) { extern void rt_display_config(int *, int *); int w = 0, h = 0; rt_display_config(&w, &h);
             if (w > 0 && h > 0) { fprintf(stderr, "[vk] swapchain: size %ux%u -> %dx%d (window size)\n", u[11], u[12], w, h); u[11] = (uint32_t)w; u[12] = (uint32_t)h; } }
+        if (!game_w) game_w = u[11];
+        if (!game_h) game_h = u[12];
     }
     VkResult r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), ci, NULL, P(3));
     fprintf(stderr, "[vk] vkCreateSwapchainKHR %ux%u format %u, %u images -> %d\n", ((uint32_t *)ci)[11], ((uint32_t *)ci)[12], ((uint32_t *)ci)[9], ((uint32_t *)ci)[8], r);
     uint32_t *u2 = (uint32_t *)ci;
+    int need_vswap = scale_on() && (u2[11] != game_w || u2[12] != game_h || u2[9] != game_fmt) && (u2[14] & 2);
     if (r == 0) { extern void rt_vk_set_render_size(uint32_t, uint32_t); rt_vk_set_render_size(game_w, game_h);
         plain_sc = ld64(A(3)); plain_dev = P(0); plain_fmt = u2[9]; plain_w = u2[11]; plain_h = u2[12]; plain_src = (u2[14] & 1) != 0;
-        int scaled = scale_on() && (u2[11] != game_w || u2[12] != game_h) && (u2[14] & 2);
-        pcfg_swapchain_made(scaled ? game_w : u2[11], scaled ? game_h : u2[12], u2[9], u2[22]); }   /* [pcfg] */
-    if (r == 0 && scale_on() && (u2[11] != game_w || u2[12] != game_h) && (u2[14] & 2))
-        sc_setup(P(0), ld64(A(3)), game_w, game_h, u2[11], u2[12], u2[9], game_usage);
+        pcfg_swapchain_made(need_vswap ? game_w : u2[11], need_vswap ? game_h : u2[12], need_vswap ? game_fmt : u2[9], u2[22]); }   /* [pcfg] */
+    if (r == 0 && need_vswap)
+        sc_setup(P(0), ld64(A(3)), game_w, game_h, u2[11], u2[12], game_fmt, game_usage);
     RET(r);
 }
 
@@ -3265,8 +3287,90 @@ static int subgroup_override(void) {
     if (ov == -2) { extern const char *rt_setting(const char *, const char *, const char *); const char *e = getenv("WZM_SUBGROUP_SIZE"); ov = e ? atoi(e) : atoi(rt_setting("graphics", "subgroup_size", "1")); }
     return ov;
 }
+#ifdef __APPLE__
+/* Apple Silicon Metal Tier 2 Argument Buffers support 500,000+ sampled images and buffers, matching
+ * MoltenVK's VkPhysicalDeviceDescriptorIndexingProperties (maxDescriptorSetUpdateAfterBindSampledImages = 1,000,000).
+ * However MoltenVK's legacy VkPhysicalDeviceLimits reports conservative pre-argument-buffer caps
+ * (maxDescriptorSetSampledImages = 1280), which makes the game disable its bindless descriptor set layout
+ * while still binding shaders compiled for the bindless layout (missing bindings -> SPIRV-Cross argument buffer
+ * errors, misaligned descriptor slots, dark/broken UI, and VK_ERROR_DEVICE_LOST). Expose Tier 2 caps when
+ * Metal Argument Buffers are active (WZM_MVK_LIMITS=0 disables). */
+static void mvk_patch_phys_limits(uint8_t *props) {
+    if (!props) return;
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("WZM_MVK_LIMITS"); on = (e && !strcmp(e, "0")) ? 0 : 1; }
+    if (!on) return;
+    /* Offsets in VkPhysicalDeviceProperties (limits starts at +292):
+     * +372 maxPerStageDescriptorStorageBuffers, +376 maxPerStageDescriptorSampledImages,
+     * +380 maxPerStageDescriptorStorageImages,  +388 maxPerStageResources,
+     * +404 maxDescriptorSetStorageBuffers,      +412 maxDescriptorSetSampledImages,
+     * +416 maxDescriptorSetStorageImages */
+    static const size_t offs[] = { 372, 376, 380, 388, 404, 412, 416 };
+    const uint32_t min_lim = 500000u;
+    int raised = 0;
+    uint32_t old_si = *(uint32_t *)(props + 412);
+    for (size_t i = 0; i < sizeof(offs) / sizeof(offs[0]); i++) {
+        uint32_t *p = (uint32_t *)(props + offs[i]);
+        if (*p < min_lim) { *p = min_lim; raised = 1; }
+    }
+    static int logged = 0;
+    if (raised && !logged) {
+        logged = 1;
+        fprintf(stderr, "[vk] Apple Silicon Metal Argument Buffers: raised legacy descriptor limits (maxDescriptorSetSampledImages %u -> %u)\n",
+                old_si, *(uint32_t *)(props + 412));
+        fflush(stderr);
+    }
+}
+static void h_get_phys_props(Ctx *c) {   /* (physicalDevice, VkPhysicalDeviceProperties*) */
+    ((void (*)(void *, void *))ENT()->host)(P(0), P(1));
+    mvk_patch_phys_limits((uint8_t *)P(1));
+}
+/* macOS CAMetalLayer only exposes BGRA8_UNORM (44) / BGRA8_SRGB (50), whereas Android surfaces expose
+ * RGBA8_UNORM (37) / RGBA8_SRGB (43). Advertise RGBA8 formats ahead of BGRA8 so the game renders in its
+ * native RGBA8 channel order, and h_create_swapchain hardware-blits RGBA8 -> BGRA8 at present. */
+static void h_get_surface_formats(Ctx *c) {   /* (physicalDevice, surface, pCount, pSurfaceFormats) */
+    typedef VkResult (*Fn)(void *, uint64_t, uint32_t *, void *);
+    Fn host = (Fn)ENT()->host;
+    uint32_t *pcnt = (uint32_t *)P(2);
+    uint32_t *out = (uint32_t *)P(3);
+    if (!pcnt) { RET(host(P(0), A(1), pcnt, out)); return; }
+    uint32_t hn = 0;
+    VkResult r = host(P(0), A(1), &hn, NULL);
+    if (r < 0) { RET(r); return; }
+    uint32_t *hf = (uint32_t *)calloc(hn ? hn : 1, 8);
+    if (!hf) { RET(host(P(0), A(1), pcnt, out)); return; }
+    if (hn) r = host(P(0), A(1), &hn, hf);
+    if (r < 0) { free(hf); RET(r); return; }
+    int has37 = 0, has44 = 0, has43 = 0, has50 = 0;
+    for (uint32_t i = 0; i < hn; i++) {
+        if (hf[2 * i + 1] != 0) continue;
+        if (hf[2 * i] == 37) has37 = 1;
+        else if (hf[2 * i] == 44) has44 = 1;
+        else if (hf[2 * i] == 43) has43 = 1;
+        else if (hf[2 * i] == 50) has50 = 1;
+    }
+    uint32_t extra_f[2]; uint32_t nextra = 0;
+    if (has44 && !has37) extra_f[nextra++] = 37;
+    if (has50 && !has43) extra_f[nextra++] = 43;
+    uint32_t total = hn + nextra;
+    if (!out) { *pcnt = total; free(hf); RET(0); return; }
+    uint32_t cap = *pcnt, written = 0;
+    for (uint32_t i = 0; i < nextra && written < cap; i++, written++) {
+        out[2 * written] = extra_f[i]; out[2 * written + 1] = 0;
+    }
+    for (uint32_t i = 0; i < hn && written < cap; i++, written++) {
+        out[2 * written] = hf[2 * i]; out[2 * written + 1] = hf[2 * i + 1];
+    }
+    *pcnt = written;
+    free(hf);
+    RET(written < total ? 5 /* VK_INCOMPLETE */ : 0);
+}
+#endif
 static void h_get_phys_props2(Ctx *c) {   /* (physicalDevice, VkPhysicalDeviceProperties2*) */
     ((void (*)(void *, void *))ENT()->host)(P(0), P(1));
+#ifdef __APPLE__
+    if (P(1)) mvk_patch_phys_limits((uint8_t *)P(1) + 16);
+#endif
     int ov = subgroup_override(); static int logged = 0;
     for (uint8_t *s = (uint8_t *)P(1); s; s = *(uint8_t **)(s + 8)) {
         int32_t st = *(int32_t *)s; uint32_t *q = NULL, *z = NULL;
@@ -3356,18 +3460,20 @@ static uint32_t *spv_vertex_highp(const uint32_t *code, size_t words, size_t *ou
 }
 #ifdef __APPLE__
 /* MoltenVK 1.4.x never calls SPIRV-Cross set_argument_buffer_device_address_space(), so any top-level
- * descriptor OpTypeRuntimeArray whose layout binding lacks a fixed count fails SPIR-V -> MSL conversion with
+ * descriptor OpTypeRuntimeArray fails SPIR-V -> MSL conversion with
  * "Runtime sized variables must be in device storage argument buffers."
- * Replace non-struct OpTypeRuntimeArray (descriptor arrays; leaves SSBO flexible array members untouched)
- * with a bounded OpTypeArray of length N (default 208896 to match WZM's bindless image pool; WZM_MVK_RTARRAY_N=0 disables). */
+ * Record large descriptor array counts from vkCreateDescriptorSetLayout (indexed by binding number) and
+ * replace non-struct OpTypeRuntimeArray (descriptor arrays; leaves SSBO flexible array members untouched)
+ * with a bounded OpTypeArray matching the exact descriptorCount declared in the layout (WZM_MVK_RTARRAY_N=0 disables). */
+static uint32_t mvk_bind_cnt[1024];
 static long long rtarr_mods, rtarr_ops;
 static uint32_t *spv_bound_runtime_desc_arrays(const uint32_t *code, size_t words, size_t *outwords) {
-    static int arr_n = -1;
-    if (arr_n < 0) { const char *e = getenv("WZM_MVK_RTARRAY_N"); arr_n = e ? atoi(e) : 208896; }
-    if (arr_n <= 0 || !code || words < 5 || code[0] != 0x07230203u) return NULL;
+    static int env_n = -2;
+    if (env_n == -2) { const char *e = getenv("WZM_MVK_RTARRAY_N"); env_n = e ? atoi(e) : -1; }
+    if (env_n == 0 || !code || words < 5 || code[0] != 0x07230203u) return NULL;
     uint32_t bound = code[3];
     if (bound == 0 || bound > (1u << 22)) return NULL;
-    /* Pass 1: find all OpTypeRuntimeArray IDs and mark any that appear as OpTypeStruct members. */
+    /* Pass 1: find all OpTypeRuntimeArray IDs and OpTypeInt 32 0. */
     uint32_t rt_ids[64]; int nrt = 0; size_t first_rt = 0;
     uint32_t tuint = 0;
     for (size_t i = 5; i < words; ) {
@@ -3380,7 +3486,13 @@ static uint32_t *spv_bound_runtime_desc_arrays(const uint32_t *code, size_t word
         i += n;
     }
     if (!nrt) return NULL;
+    /* Pass 2: mark OpTypeRuntimeArray IDs used inside OpTypeStruct (SSBO flexible arrays) and resolve
+     * OpTypePointer -> OpVariable -> OpDecorate Binding so each runtime array gets its exact layout count. */
     uint8_t in_struct[64]; memset(in_struct, 0, sizeof in_struct);
+    uint32_t ptr_ids[64]; int ptr_rt[64]; int nptr = 0;
+    uint32_t var_ids[64]; int var_rt[64]; int nvar = 0;
+    uint32_t rt_bind[64]; uint32_t rt_len[64];
+    for (int k = 0; k < nrt; k++) { rt_bind[k] = ~0u; rt_len[k] = 0; }
     for (size_t i = 5; i < words; ) {
         uint32_t n = code[i] >> 16, op = code[i] & 0xffff;
         if (op == 30 && n >= 3) { /* OpTypeStruct */
@@ -3388,37 +3500,66 @@ static uint32_t *spv_bound_runtime_desc_arrays(const uint32_t *code, size_t word
                 uint32_t mid = code[i + m];
                 for (int k = 0; k < nrt; k++) if (rt_ids[k] == mid) in_struct[k] = 1;
             }
+        } else if (op == 32 && n == 4) { /* OpTypePointer res sc pointee */
+            for (int k = 0; k < nrt; k++) {
+                if (rt_ids[k] == code[i + 3] && nptr < 64) { ptr_ids[nptr] = code[i + 1]; ptr_rt[nptr++] = k; break; }
+            }
+        } else if (op == 59 && n >= 4) { /* OpVariable ptr_type res sc */
+            for (int p = 0; p < nptr; p++) {
+                if (ptr_ids[p] == code[i + 1] && nvar < 64) { var_ids[nvar] = code[i + 2]; var_rt[nvar++] = ptr_rt[p]; break; }
+            }
         }
         i += n;
     }
+    if (nvar > 0) {
+        for (size_t i = 5; i < words; ) {
+            uint32_t n = code[i] >> 16, op = code[i] & 0xffff;
+            if (op == 71 && n >= 4 && code[i + 2] == 33) { /* OpDecorate var Binding B */
+                uint32_t vid = code[i + 1], b = code[i + 3];
+                for (int v = 0; v < nvar; v++) if (var_ids[v] == vid) rt_bind[var_rt[v]] = b;
+            }
+            i += n;
+        }
+    }
     int nrep = 0;
-    for (int k = 0; k < nrt; k++) if (!in_struct[k]) nrep++;
+    for (int k = 0; k < nrt; k++) {
+        if (in_struct[k]) continue;
+        uint32_t len = 0;
+        if (env_n > 0) len = (uint32_t)env_n;
+        else if (rt_bind[k] < 1024) len = __atomic_load_n(&mvk_bind_cnt[rt_bind[k]], __ATOMIC_RELAXED);
+        if (!len) len = 137216u;
+        rt_len[k] = len;
+        nrep++;
+    }
     if (!nrep) return NULL;
 
-    size_t extra = (tuint ? 0 : 4) + 4 + (size_t)nrep;
+    size_t extra = (tuint ? 0 : 4) + (size_t)nrep * 5;
     uint32_t *out = (uint32_t *)malloc((words + extra) * 4);
     if (!out) return NULL;
     size_t o = 0;
     memcpy(out, code, 5 * 4); o = 5;
     int need_u32 = (tuint == 0);
     if (need_u32) tuint = bound++;
-    uint32_t c_len = bound++;
+    uint32_t c_len[64]; memset(c_len, 0, sizeof c_len);
+    for (int k = 0; k < nrt; k++) if (!in_struct[k]) c_len[k] = bound++;
     int inserted = 0;
     for (size_t i = 5; i < words; ) {
         uint32_t n = code[i] >> 16, op = code[i] & 0xffff;
         if (!inserted && i == first_rt) {
             if (need_u32) { out[o++] = (4u << 16) | 21; out[o++] = tuint; out[o++] = 32; out[o++] = 0; }
-            out[o++] = (4u << 16) | 43; out[o++] = tuint; out[o++] = c_len; out[o++] = (uint32_t)arr_n;
+            for (int k = 0; k < nrt; k++) if (!in_struct[k]) {
+                out[o++] = (4u << 16) | 43; out[o++] = tuint; out[o++] = c_len[k]; out[o++] = rt_len[k];
+            }
             inserted = 1;
         }
         if (op == 29 && n == 3) {
-            int replace = 0;
-            for (int k = 0; k < nrt; k++) if (rt_ids[k] == code[i + 1] && !in_struct[k]) { replace = 1; break; }
-            if (replace) {
+            int k_hit = -1;
+            for (int k = 0; k < nrt; k++) if (rt_ids[k] == code[i + 1] && !in_struct[k]) { k_hit = k; break; }
+            if (k_hit >= 0) {
                 out[o++] = (4u << 16) | 28; /* OpTypeArray */
                 out[o++] = code[i + 1];
                 out[o++] = code[i + 2];
-                out[o++] = c_len;
+                out[o++] = c_len[k_hit];
                 i += n;
                 continue;
             }
@@ -3431,11 +3572,36 @@ static uint32_t *spv_bound_runtime_desc_arrays(const uint32_t *code, size_t word
     long long mc = __atomic_add_fetch(&rtarr_mods, 1, __ATOMIC_RELAXED);
     long long oc = __atomic_add_fetch(&rtarr_ops, nrep, __ATOMIC_RELAXED);
     if (mc == 1 || mc == 100 || (mc % 1000) == 0) {
-        fprintf(stderr, "[vk] MoltenVK bindless fix: bounded OpTypeRuntimeArray -> OpTypeArray[%d] (%lld modules, %lld arrays)\n",
-                arr_n, mc, oc);
+        int k0 = 0; while (k0 < nrt && in_struct[k0]) k0++;
+        fprintf(stderr, "[vk] MoltenVK bindless fix: bounded OpTypeRuntimeArray (b=%u -> OpTypeArray[%u]) (%lld modules, %lld arrays)\n",
+                k0 < nrt ? rt_bind[k0] : 0u, k0 < nrt ? rt_len[k0] : 0u, mc, oc);
         fflush(stderr);
     }
     return out;
+}
+static void h_create_descriptor_set_layout(Ctx *c) {
+    /* VkDescriptorSetLayoutCreateInfo (32 bytes): +0 sType, +8 pNext, +16 flags, +20 bindingCount, +24 pBindings.
+     * VkDescriptorSetLayoutBinding (24 bytes): +0 binding, +4 descriptorType, +8 descriptorCount, +12 stageFlags, +16 pImmutableSamplers. */
+    typedef VkResult (*Fn)(void *, const void *, const void *, void *);
+    Fn host = (Fn)ENT()->host;
+    const uint8_t *in_ci = (const uint8_t *)P(1);
+    uint32_t nb = in_ci ? *(const uint32_t *)(in_ci + 20) : 0;
+    const uint8_t *in_b = (in_ci && nb) ? (const uint8_t *)(uintptr_t)*(const uint64_t *)(in_ci + 24) : NULL;
+    if (in_b) {
+        for (uint32_t i = 0; i < nb; i++) {
+            const uint8_t *b = in_b + (size_t)i * 24;
+            uint32_t bind = *(const uint32_t *)(b + 0);
+            uint32_t cnt = *(const uint32_t *)(b + 8);
+            if (bind < 1024 && cnt >= 1024) {
+                uint32_t prev = __atomic_exchange_n(&mvk_bind_cnt[bind], cnt, __ATOMIC_RELAXED);
+                if (prev != cnt) {
+                    fprintf(stderr, "[vk] descriptor set layout: bindless array binding=%u count=%u (nb=%u)\n", bind, cnt, nb);
+                    fflush(stderr);
+                }
+            }
+        }
+    }
+    RET(host(P(0), in_ci, NULL, P(3)));
 }
 #endif
 static void h_create_shader_module(Ctx *c) {   /* (device, VkShaderModuleCreateInfo*: codeSize 24, pCode 32; pAllocator, pModule) */
@@ -3491,6 +3657,11 @@ static void (*astc_handler(const char *name))(Ctx *) {
         {"vkGetSwapchainImagesKHR", h_get_swapchain_images}, {"vkDestroySwapchainKHR", h_destroy_swapchain},
         {"vkGetDeviceQueue", h_get_device_queue}, {"vkGetDeviceQueue2", h_get_device_queue2}, {"vkQueuePresentKHR", h_queue_present},
         {"vkCreateShaderModule", h_create_shader_module},
+#ifdef __APPLE__
+        {"vkCreateDescriptorSetLayout", h_create_descriptor_set_layout},
+        {"vkGetPhysicalDeviceProperties", h_get_phys_props},
+        {"vkGetPhysicalDeviceSurfaceFormatsKHR", h_get_surface_formats},
+#endif
         {"vkCmdSetViewport", h_set_viewport}, {"vkCmdSetScissor", h_set_scissor}, {"vkCreateFramebuffer", h_create_framebuffer},
         {"vkCmdPipelineBarrier2", h_pipeline_barrier2}, {"vkCmdPipelineBarrier2KHR", h_pipeline_barrier2},
         {"vkGetPhysicalDeviceProperties2", h_get_phys_props2}, {"vkGetPhysicalDeviceProperties2KHR", h_get_phys_props2},
@@ -4217,7 +4388,8 @@ static void h_create_pipelines(Ctx *c) {   /* (device, cache, count, pCreateInfo
     if (r == 0 && npl && dt_sub() && *(const int32_t *)P(3) == 29) for (uint32_t k = 0; k < npl; k++) dt_note_pipe(ld64(A(5) + 8ull * k), *(const char *const *)((const uint8_t *)P(3) + 96ull * k + 56));
     if (r != 0) {
         static int nfail;
-        if (nfail++ < 25) {
+        int fi = __atomic_fetch_add(&nfail, 1, __ATOMIC_RELAXED);
+        if (fi < 25) {
             fprintf(stderr, "[vk] vkCreate%sPipelines(%u) FAILED -> %d\n", gfx ? "Graphics" : "Compute", npl, (int)r);
             fflush(stderr);
         }
