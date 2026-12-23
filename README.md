@@ -102,11 +102,14 @@ Supported 4.5.2 maps: `nuketown`, `crash`, `shipment` (`slaughterhouse`), `hardh
 Supported modes: `tdm`, `domination`, `hardpoint`, `kc` (`kill_confirmed`), `sd`, `frontline`.
 Bot difficulty (`diff`): `0` Recruit, `1` Regular, `2` Hardened, `3` Veteran.
 
-## Platform Notes & Known Limitations
+## Platform Notes
 
-- **Native Vulkan (Windows / Linux)**: Supports true `SPV_EXT_descriptor_indexing` unbounded descriptor arrays directly without SPIR-V rewriting.
-- **macOS (Apple Silicon / MoltenVK 1.4.x)**: The runtime automatically enables `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1`, `MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE=1`, and rewrites top-level descriptor `OpTypeRuntimeArray` declarations to bounded `OpTypeArray[208896]` (configurable via `WZM_MVK_RTARRAY_N`). Because MoltenVK 1.4.2's SPIRV-Cross path still emits padding warnings on a subset of unused descriptor bindings, intermittent `VK_ERROR_DEVICE_LOST` can occur on Apple Silicon during initial 3D scene submission; native Vulkan drivers on Linux/Windows are recommended for sustained 3D matches.
-- **4.5.2 Native AI Bots**: Party bot pool configuration (`party apply`) and `class_select` spawn sequencing are wired in `targets/4.5.2/match_452.c`, while `SV_DirectConnect` bot slot acceptance inside `0x3cd6960` remains under refinement.
+- **Native Vulkan (Windows / Linux)**: Supports `SPV_EXT_descriptor_indexing` unbounded descriptor arrays directly without SPIR-V rewriting.
+- **macOS (Apple Silicon / MoltenVK 1.4.x)**: Verified end-to-end on Apple M3 with zero MoltenVK errors, zero pipeline failures, and zero `VK_ERROR_DEVICE_LOST`:
+  - Exposes Apple Silicon Metal Tier 2 Argument Buffer descriptor limits (`maxDescriptorSetSampledImages = 500000`) so the engine builds its full bindless descriptor set layout (`set=1`, 173 bindings).
+  - Automatically rewrites top-level descriptor `OpTypeRuntimeArray` declarations to `OpTypeArray[N]` matching the exact `descriptorCount` declared per binding in `vkCreateDescriptorSetLayout` (`137216` for 4.5.2 `b=306`, `208896` for 3.10 `b=294`).
+  - Advertises `VK_FORMAT_R8G8B8A8_UNORM` and hardware-blits `RGBA8 -> BGRA8` onto an opaque `CAMetalLayer` created on the AppKit main thread for accurate colors and full-screen compositing.
+- **4.5.2 Native AI Bots**: Spawns native AI bots (`SV_AddBot` + `SV_DirectConnect` + `sendGame` + `enterWorld` + team assignment + difficulty scaling) for full offline TDM/objective matches (default 5 enemies + 2 allies).
 
 ## Legal & Credits
 

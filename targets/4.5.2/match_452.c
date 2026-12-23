@@ -61,6 +61,7 @@ static volatile int g_flow_active;
 static volatile int g_frontend_room;
 static volatile uint32_t g_frontend_sv_frames;
 static volatile int g_from_room;
+static volatile int g_mp_active;
 static volatile int g_room_stopped;
 static volatile int g_pending_match;
 static char g_req_map[64] = "mp_mgl_nuketown";
@@ -403,7 +404,10 @@ static void tick_bots_on_sv_frame(Ctx *c) {
         if (arr && !IsBadReadPtr((void *)(uintptr_t)arr, 24 * 8)) {
             for (int i = 0; i < 24; i++) {
                 uint64_t cl = ld64(arr + (uint64_t)i * 8);
-                if (cl) client_mark_seen(cl);
+                /* Only mark already-active slots (human slot 0); empty slots have non-null preallocated pointers. */
+                if (cl && !IsBadReadPtr((void *)(uintptr_t)cl, 0xb670) &&
+                    (ld8(cl + 8) != 0 || ld32(cl + 0xb668) != 0))
+                    client_mark_seen(cl);
             }
         }
         return;
@@ -446,21 +450,8 @@ static void tick_bots_on_sv_frame(Ctx *c) {
         c->x[0] = (uint64_t)(uintptr_t)g_empty_names[g_ai_done];
         c->x[1] = 0; c->x[2] = 0; c->x[3] = 0; c->x[30] = 0;
         rt_call(c, IMG(0x3cd6960ull));
-        uint64_t create_ret = c->x[0];
         g_in_ai_create = 0;
         uint64_t cl = find_new_client_with_marker(2);
-        static int bot_log;
-        if (bot_log++ < 12) {
-            uint64_t cp = ld64(IMG(0x54cafa8ull)), ar = ld64(IMG(0x54cafb0ull));
-            uint64_t svpp = ld64(IMG(0x54d1118ull)), svp0 = (svpp && !IsBadReadPtr((void *)(uintptr_t)svpp, 8)) ? ld64(svpp) : 0;
-            uint8_t demo = (svp0 && !IsBadReadPtr((void *)(uintptr_t)(svp0 + 0x18), 1)) ? ld8(svp0 + 0x18) : 0xff;
-            uint64_t p54 = (bparty && !IsBadReadPtr((void *)(uintptr_t)(bparty + 0x54), 8)) ? ld64(bparty + 0x54) : 0;
-            fprintf(stderr, "[452-bots] try #%d: create=%#llx cl=%#llx cnt=%d arr=%#llx demo=%u p54=%#llx done=%d/%d\n",
-                    bot_log, (unsigned long long)create_ret, (unsigned long long)cl,
-                    (cp && !IsBadReadPtr((void *)(uintptr_t)cp, 4)) ? (int)ld32(cp) : -1,
-                    (unsigned long long)ar, demo, (unsigned long long)p54, g_ai_done, total_ai);
-            fflush(stderr);
-        }
         if (cl) {
             client_mark_seen(cl);
             c->x[0] = cl; c->x[30] = 0;
@@ -713,6 +704,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 1;
     }
     case 0x3cc990cull: { /* Local FrontEnd server start */
+        if (g_mp_active) {
+            fprintf(stderr, "[452-room] suppressed Local FrontEnd server start while MP match active\n");
+            fflush(stderr);
+            return 1;
+        }
         if (!g_frontend_room) {
             g_frontend_room = 1;
             g_frontend_sv_frames = 0;
@@ -734,6 +730,15 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
     }
     case 0x1617e74ull: { /* Session manager tick — consume pending match request */
         if (g_in_hook_fn) return 0;
+        if (g_mp_active) {
+            /* Keep FrontEndScene disabled while MP match is starting/active so Com_FrontEndScene_Frame
+             * cannot shut down our MP server and re-launch mp_frontend_mgl. */
+            if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc115e60ull), 4) && ld32(IMG(0xc115e60ull)) != 0)
+                st32(IMG(0xc115e60ull), 0);
+            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1) && ld8(fep) != 0)
+                st8(fep, 0);
+        }
         g_room_stopped = 0;
         if (!g_pending_match) return 0;
         /* Wait until Frontend server thread finishes initial spawn and ticks SV_Frame cleanly,
@@ -741,6 +746,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (g_frontend_room && g_frontend_sv_frames < 5) return 0;
         g_pending_match = 0;
         g_frontend_room = 0;
+        g_mp_active = 1;
         g_human_entered = 0;
         g_start_released = 0;
         g_server_to_client = 0;
@@ -802,10 +808,20 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         st8(IMG(0xc115ea8ull), 11);
         st8(IMG(0xc115eb0ull), 11);
 
+        /* Disable FrontEndScene state machine (0xc115e60=0 and master enable byte *0x54d9b10=0)
+         * so Com_FrontEndScene_Frame does not tear down our MP server or restart mp_frontend_mgl. */
+        c->x[30] = 0; rt_call(c, IMG(0x3aadd40ull));
+        {
+            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1)) st8(fep, 0);
+        }
+
         if (g_from_room && !g_room_stopped) {
+            static const char kShutdownMsg[] = "";
             st32(IMG(0xbeb07f4ull), 0);
             c->x[0] = 0; c->x[30] = 0; rt_call(c, IMG(0x134754cull));
-            c->x[30] = 0; rt_call(c, IMG(0x3a545c0ull));
+            c->x[0] = (uint64_t)(uintptr_t)kShutdownMsg; c->x[30] = 0;
+            rt_call(c, IMG(0x3a5462cull)); /* full Com/SV shutdown: clears sv_running & frees 1-slot FrontEnd server */
             c->x[30] = 0; rt_call(c, IMG(0x218fbd4ull));
             c->x[0] = 1; c->x[30] = 0; rt_call(c, IMG(0x138462cull));
             g_room_stopped = 1;
@@ -977,8 +993,8 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 1;
     }
     /* Connect / OOB return overrides */
-    case 0x3ba1518ull: if (!g_in_hook_fn && g_flow_active && lr == 0x3ccd738ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=0; return 1; } return 0;
-    case 0x3f02e0cull: if (!g_in_hook_fn && g_flow_active && lr == 0x3ccf028ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=1; return 1; } return 0;
+    case 0x3ba1518ull: if (!g_in_hook_fn && g_flow_active && lr == 0x3ccd738ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=(g_in_ai_create || g_in_bot_add) ? 1 : 0; return 1; } return 0;
+    case 0x3f02e0cull: if (!g_in_hook_fn && g_flow_active && (lr == 0x3ccf028ull || ((g_in_ai_create || g_in_bot_add) && lr == 0x3ccd198ull))) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=1; return 1; } return 0;
     case 0x3ba22a4ull: if (!g_in_hook_fn && g_flow_active && lr == 0x3ccd860ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=1; return 1; } return 0;
     case 0x3f0a088ull: if (!g_in_hook_fn && g_flow_active && lr == 0x3ccebbcull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=0; return 1; } return 0;
     case 0x3a566d4ull: if (!g_in_hook_fn && g_flow_active && lr == 0x3cf0908ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=1; return 1; } return 0;
@@ -1162,10 +1178,10 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
         }
         return 0;
     case 0x3ccca68ull:
-        if (g_connect_steer_on && (c->x[26] & 0xff) == 0) c->x[26] = 1;
+        if ((g_connect_steer_on || g_in_ai_create || g_in_bot_add) && (c->x[26] & 0xff) == 0) c->x[26] = 1;
         return 0;
     case 0x3ccd18cull:
-        if (g_connect_steer_on) c->x[26] = 0;
+        if (g_connect_steer_on || g_in_ai_create || g_in_bot_add) c->x[26] = 0;
         return 0;
     case 0x3cce530ull:
         if (g_connect_steer_on) c->x[0] = 0;
@@ -1174,6 +1190,8 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
         if (g_connect_steer_on && c->x[22] && !IsBadWritePtr((void *)(uintptr_t)(c->x[22] + 8), 1)) {
             st8(c->x[22] + 8, 5);
             g_gamestate_client = c->x[22];
+        } else if ((g_in_ai_create || g_in_bot_add) && c->x[22] && !IsBadWritePtr((void *)(uintptr_t)(c->x[22] + 8), 1)) {
+            st8(c->x[22] + 8, 5);
         }
         return 0;
     case 0x15e169cull:
