@@ -1,6 +1,7 @@
 [tools]
 hk = "2.16.0"
 ruff = "0.17.8"
+uv = "0.13.15"
 "github:jdx/arbitre" = "3.1.0"
 zizmor = "1.33.1"
 
@@ -40,7 +41,7 @@ for forbidden in CLAUDE.md GEMINI.md .cursorrules .windsurfrules .clinerules; do
   fi
 done
 
-for req in AGENTS.md hk.pkl mise.toml recompiler runtime targets tests/integration tools/build_wzm.py docs/architecture.md docs/runbooks.md; do
+for req in AGENTS.md hk.pkl mise.toml recompiler runtime targets tests/integration tools/build_wzm.py docs/architecture.md docs/runbooks.md docs/targets.md; do
   if [ ! -e "$req" ]; then
     echo "AGENTS.md referenced path missing: $req"
     exit 1
@@ -49,7 +50,15 @@ done
 '''
 
 [tasks.lint-python]
-run = "ruff check tests"
+run = "ruff check tests tools/scrub_log.py tools/gen_target_matrix.py"
+
+[tasks.lint-quality]
+run = """
+uv run --frozen vulture
+uv run --frozen deptry .
+uv run --frozen pylint --disable=all --enable=duplicate-code tests
+python3 tools/gen_target_matrix.py --check
+"""
 
 [tasks.lint-workflows]
 run = """
@@ -58,7 +67,7 @@ zizmor --no-online-audits .github/workflows
 """
 
 [tasks.test]
-run = "python3 -m unittest discover -s tests/integration -p 'test_*.py' -v"
+run = "uv run --frozen pytest -n auto --reruns 1 --reruns-delay 1 --cov=scrub_log --cov=gen_target_matrix --cov-fail-under=50"
 
 [tasks.gate]
-run = ["mise run check-hygiene ::: lint-python ::: lint-workflows ::: test"]
+run = ["mise run check-hygiene ::: lint-python ::: lint-quality ::: lint-workflows ::: test"]

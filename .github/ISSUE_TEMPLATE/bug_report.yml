@@ -27,5 +27,5 @@ body:
     id: logs
     attributes:
       label: Relevant log excerpt
-      description: Paste relevant lines from wzm_log.txt or build output.
+      description: Paste relevant lines from wzm_log.txt or build output (run `python3 tools/scrub_log.py <log>` first to redact local paths, IPs, and tokens).
       render: text

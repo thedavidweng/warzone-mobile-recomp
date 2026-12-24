@@ -21,6 +21,6 @@ Operational checks for common build, Vulkan, and offline runtime failures in `wa
 
 ## 4. Runtime Crash or Hook Triage
 
-1. Collect the tail of `wzm_log.txt` from the external run directory (never commit `wzm_log.txt` or proprietary dumps).
+1. Collect the tail of `wzm_log.txt` from the external run directory and scrub personal paths/IPs/tokens with `python3 tools/scrub_log.py /path/to/wzm_log.txt` before sharing (never commit `wzm_log.txt` or proprietary dumps).
 2. Cross-reference crashing guest addresses against `targets/<version>/hooks.txt` and `targets/<version>/insn_hooks.txt`.
 3. Run `mise run gate` before pushing any fix to verify repo hygiene, workflow security, lint rules, and integration tests.

@@ -4,6 +4,21 @@ version = "0.1.0"
 description = "Open-source, version-decoupled static recompiler and cross-platform native runtime for Call of Duty: Warzone Mobile (Android ARM64)."
 requires-python = ">=3.10"
 
+[project.optional-dependencies]
+crypto = ["cryptography>=42.0"]
+
+[dependency-groups]
+dev = [
+  "deptry>=0.23.0",
+  "pylint>=3.3.0",
+  "pytest>=8.3.0",
+  "pytest-cov>=6.0.0",
+  "pytest-randomly>=3.16.0",
+  "pytest-rerunfailures>=15.0",
+  "pytest-xdist>=3.6.0",
+  "vulture>=2.14",
+]
+
 [tool.ruff]
 target-version = "py310"
 line-length = 120
@@ -32,6 +47,32 @@ strict = true
 warn_unused_configs = true
 exclude = ["^(gen|build|output|work|_toolchain|\\.scratch)/"]
 
+[tool.vulture]
+min_confidence = 80
+paths = [
+  "tests",
+  "tools/decode_cdn.py",
+  "tools/gen_mod_bridge.py",
+  "tools/gen_target_matrix.py",
+  "tools/scrub_log.py",
+  "tools/target_detect.py",
+]
+
+[tool.deptry]
+known_first_party = [
+  "arm64rec",
+  "decode_cdn",
+  "elfmodel",
+  "gen_target_matrix",
+  "scrub_log",
+  "target_detect",
+]
+
+[tool.pylint.similarities]
+min-similarity-lines = 8
+ignore-comments = true
+ignore-imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
@@ -40,7 +81,7 @@ python_functions = ["test_*"]
 addopts = "-v --durations=10"
 
 [tool.coverage.run]
-source = ["tools", "recompiler"]
+source = ["tools/target_detect.py", "tools/decode_cdn.py", "tools/gen_mod_bridge.py", "tools/scrub_log.py", "tools/gen_target_matrix.py"]
 omit = ["tests/*"]
 
 [tool.coverage.report]
