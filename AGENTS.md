@@ -11,6 +11,7 @@
 - Run `mise run gate` before every push (`hk.pkl` enforces this on `pre-push`).
 - Integration tests (no proprietary game files required): `python3 -m unittest discover -s tests/integration -p 'test_*.py' -v` or `pytest`.
 - Native build from an official APK bundle: `python3 tools/build_wzm.py --apk <bundle> --out <external-dir> --jobs 6`.
+- Architecture and troubleshooting docs: `docs/architecture.md` and `docs/runbooks.md`.
 
 ## Naming Conventions
 

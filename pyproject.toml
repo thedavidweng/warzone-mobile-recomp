@@ -10,13 +10,16 @@ line-length = 120
 extend-exclude = ["gen", "build", "output", "work", "_toolchain", ".scratch"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "N", "B", "UP"]
+select = ["E", "F", "W", "I", "N", "B", "UP", "C90", "TD", "FIX"]
 ignore = [
   "E401",  # multiple imports on one line in legacy translator code
   "E501",  # long lines in disassembly tables / generated C templates
   "E701",  # multiple statements on one line (compact decoder branches)
   "E702",  # semicolon-separated statements in compact decoder loops
 ]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
 
 [tool.ruff.format]
 quote-style = "double"
@@ -35,3 +38,11 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --durations=10"
+
+[tool.coverage.run]
+source = ["tools", "recompiler"]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+fail_under = 50
+show_missing = true

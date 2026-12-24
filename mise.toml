@@ -1,5 +1,6 @@
 [tools]
 hk = "2.16.0"
+ruff = "0.17.8"
 "github:jdx/arbitre" = "3.1.0"
 zizmor = "1.33.1"
 
@@ -7,14 +8,48 @@ zizmor = "1.33.1"
 postinstall = "hk install --mise"
 
 [tasks.check-hygiene]
-run = """
-bad=$(git ls-files | grep -E '\\.(apk|apks|apkm|xapk|so|ff|xpak|shard|profdata|profraw)$|^gen/' || true)
+run = '''
+bad=$(git ls-files | grep -E '\.(apk|apks|apkm|xapk|so|ff|xpak|shard|profdata|profraw)$|^gen/' || true)
 if [ -n "$bad" ]; then
   echo "Proprietary or generated files tracked in git:"
   echo "$bad"
   exit 1
 fi
-"""
+
+oversized=$(python3 -c '
+import os, subprocess, sys
+limit = 1024 * 1024
+files = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\x00")
+bad = [f"{p.decode()} ({os.path.getsize(p)} bytes)" for p in files if p and os.path.isfile(p) and os.path.getsize(p) > limit]
+if bad:
+    print("\n".join(bad))
+    sys.exit(1)
+') || { echo "Tracked files exceed 1 MiB limit:"; echo "$oversized"; exit 1; }
+
+boundary=$(git grep -nE 'targets/(4\.5\.2|3\.10)|hooks_452|match_452' -- recompiler/ runtime/ || true)
+if [ -n "$boundary" ]; then
+  echo "Version-specific target reference found in version-agnostic recompiler/ or runtime/:"
+  echo "$boundary"
+  exit 1
+fi
+
+for forbidden in CLAUDE.md GEMINI.md .cursorrules .windsurfrules .clinerules; do
+  if [ -e "$forbidden" ]; then
+    echo "Forbidden duplicate agent entrypoint: $forbidden"
+    exit 1
+  fi
+done
+
+for req in AGENTS.md hk.pkl mise.toml recompiler runtime targets tests/integration tools/build_wzm.py docs/architecture.md docs/runbooks.md; do
+  if [ ! -e "$req" ]; then
+    echo "AGENTS.md referenced path missing: $req"
+    exit 1
+  fi
+done
+'''
+
+[tasks.lint-python]
+run = "ruff check tests"
 
 [tasks.lint-workflows]
 run = """
@@ -26,4 +61,4 @@ zizmor --no-online-audits .github/workflows
 run = "python3 -m unittest discover -s tests/integration -p 'test_*.py' -v"
 
 [tasks.gate]
-run = ["mise run check-hygiene ::: lint-workflows ::: test"]
+run = ["mise run check-hygiene ::: lint-python ::: lint-workflows ::: test"]

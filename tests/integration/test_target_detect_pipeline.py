@@ -1,7 +1,6 @@
 """End-to-end integration tests for tools/target_detect.py and targets/*/target.json."""
 
 import json
-import os
 import struct
 import subprocess
 import sys
