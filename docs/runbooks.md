@@ -19,7 +19,13 @@ Operational checks for common build, Vulkan, and offline runtime failures in `wa
 1. Validate manifest decoding directly with `python3 tools/decode_cdn.py --help` and the integration suite (`mise run test`).
 2. Confirm mirrored shards and `*_cdn.xpak` files are stored in the external run directory, never inside this repository worktree.
 
-## 4. Runtime Crash or Hook Triage
+## 4. FPS Log and Diagnostic Screenshots
+
+1. The runtime log prints `[perf] <fps> fps (...)` every 5 seconds once frames are presented (on Windows the live console prints it).
+2. Build with `--dev` (`tools/build_wzm.py` or `tools/build_452_macos.py`) to compile in the development tools; release builds omit them.
+3. In a 4.5.2 `--dev` build, create `wzm_shot.flag` in the run directory, or set `WZM_DIAG_SHOT=<LUI frame>[,<frame>...]`, to write `shot_<n>.bmp` there.
+
+## 5. Runtime Crash or Hook Triage
 
 1. Collect the tail of `wzm_log.txt` from the external run directory and scrub personal paths/IPs/tokens with `python3 tools/scrub_log.py /path/to/wzm_log.txt` before sharing (never commit `wzm_log.txt` or proprietary dumps).
 2. Cross-reference crashing guest addresses against `targets/<version>/hooks.txt` and `targets/<version>/insn_hooks.txt`.

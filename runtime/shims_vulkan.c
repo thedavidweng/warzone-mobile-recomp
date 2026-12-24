@@ -3982,7 +3982,7 @@ int rt_vk_frame_times(float *out, int n) {
 }
 static long long fr_total, fr_win[3]; static double fr_t0[3], fr_last, fr_max_dt[3], fr_sum_dt[3];
 static double mono(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
-/* frames since this consumer's last call (k = 0 live console, 1 log status line) */
+/* frames since this consumer's last call (k = 0 [perf] line, 1 log status line) */
 void rt_vk_frame_stats(int k, double *fps, double *avg_ms, double *max_ms, long long *total) {
     pthread_mutex_lock(&fr_mu);
     double now = mono(), span = fr_t0[k] ? now - fr_t0[k] : 0;

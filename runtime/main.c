@@ -138,7 +138,7 @@ void rt_crypto_selftest(Ctx *c) {
 #include <mach/mach.h>
 #endif
 #endif
-/* process CPU use since this consumer's last call (k = 0 console, 1 log), in % of one core (400% = four cores busy) */
+/* process CPU use since this consumer's last call (k = 0 [perf] line, 1 log status line), in % of one core (400% = four cores busy) */
 double rt_cpu_percent(int k, int *ncores) {
 #ifdef _WIN32
     static ULONGLONG last_cpu[3], last_wall[3];
@@ -547,6 +547,16 @@ static void stage4(Ctx *c) {
             }
             tos_next = now_s() + 2.0;
         }
+#ifndef _WIN32   /* on Windows the live console owns these stats and prints its own [perf] line (console.c) */
+        static double perf_next = 0;
+        if (now_s() >= perf_next) {
+            extern void rt_vk_frame_stats(int, double *, double *, double *, long long *); double fps, avg, mx; long long tot;
+            rt_vk_frame_stats(0, &fps, &avg, &mx, &tot);
+            int ncores; double cpu = rt_cpu_percent(0, &ncores);
+            if (tot) fprintf(stderr, "[perf] %.1f fps (frame %.1f ms avg, %.0f ms worst) | %lld frames | CPU %.0f%% of %d00%%\n", fps, avg, mx, tot, cpu, ncores);
+            perf_next = now_s() + 5.0;
+        }
+#endif
         if (now_s() >= next) {
             { char mem[200]; rt_mem_line(mem, sizeof mem);
               extern void rt_vk_frame_stats(int, double *, double *, double *, long long *); double fps, avg, mx; long long tot;
