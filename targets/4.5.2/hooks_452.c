@@ -2,6 +2,7 @@
  * Addresses verified against Pixelgamer4k/WZM-4.5.2-offline-source (docs/05_ADDRESSES_4.5.2.md)
  * and local static analysis of libgame.so (sha256 c8f5e9df...b7d7). */
 #include "rt.h"
+#include "rt_dev.h"
 #ifndef _WIN32
 #include "linux_compat.h"
 #endif
@@ -484,7 +485,6 @@ extern int  wzm452_is_flow_active(void);
 extern int  wzm452_is_mp_active(void);
 extern int  wzm452_is_in_match(void);
 extern void rt_kbm_command(const char *key, const char *val);
-extern volatile int rt_shot_request;
 
 static volatile int g_hub_play_ready;
 static volatile int g_ui_play_clicked;
@@ -683,13 +683,15 @@ void wzm452_before_match_lua(Ctx *c) {
     g_in_lua = 0;
 }
 
+#if WZM_DEV
 static void check_auto_shot_452(uint64_t frame) {
+    extern volatile int rt_shot_request;
     static int parsed;
     static uint64_t shots[8];
     static int nshots;
     if (!parsed) {
         parsed = 1;
-        const char *e = getenv("WZM_AUTO_SHOT");
+        const char *e = getenv("WZM_DIAG_SHOT");
         if (e && *e) {
             while (*e && nshots < 8) {
                 char *end = NULL;
@@ -719,6 +721,7 @@ static void check_auto_shot_452(uint64_t frame) {
         }
     }
 }
+#endif
 
 int rt_fn_hook_452(Ctx *c, uint64_t off) {
     switch (off) {
@@ -758,7 +761,9 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
             fprintf(stderr, "[452] first LUI frame reached!\n");
             fflush(stderr);
         }
+#if WZM_DEV
         check_auto_shot_452(g_lui_frames);
+#endif
         wzm452_poll_match_triggers(c);
         int in_match = wzm452_is_in_match();
         if (!g_in_lua && (g_lui_frames == 1 || (g_lui_frames % (in_match ? 20 : 15)) == 0)) {

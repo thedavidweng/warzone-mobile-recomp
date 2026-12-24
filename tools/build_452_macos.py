@@ -77,12 +77,15 @@ def main():
     ap.add_argument("--out", required=True, help="build output directory")
     ap.add_argument("--llvm-bin", default="", help="path to Homebrew LLVM bin directory")
     ap.add_argument("--jobs", type=int, default=6, help="parallel compiler jobs")
+    ap.add_argument("--dev", action="store_true", help="development build: omit -DWZM_RELEASE and compile in diagnostic capture (wzm_shot.flag, WZM_DIAG_SHOT)")
     a = ap.parse_args()
 
     cc = find_llvm_tool(a.llvm_bin, "clang")
     cxx = find_llvm_tool(a.llvm_bin, "clang++")
     obj_dir = os.path.join(a.out, "obj")
-    os.makedirs(obj_dir, exist_ok=True)
+    # runtime/target objects depend on WZM_RELEASE and are cached by mtime; translated C does not use it
+    rt_obj_dir = os.path.join(obj_dir, "dev") if a.dev else obj_dir
+    os.makedirs(rt_obj_dir, exist_ok=True)
 
     sdl_cflags = pkg(["pkg-config", "--cflags", "sdl2"])
     sdl_libs = pkg(["pkg-config", "--libs", "sdl2"])
@@ -91,7 +94,7 @@ def main():
     common_cflags = [
         "-w",
         "-DWZM_TARGET_452",
-        "-DWZM_RELEASE",
+        *([] if a.dev else ["-DWZM_RELEASE"]),
         "-fno-crash-diagnostics",
         "-ffp-contract=off",
         "-fno-strict-aliasing",
@@ -130,13 +133,13 @@ def main():
     objs = []
     for rel in rt_c_files:
         src = os.path.join(REPO, "runtime", rel)
-        dst = os.path.join(obj_dir, "rt_" + rel.replace(os.sep, "_") + ".o")
+        dst = os.path.join(rt_obj_dir, "rt_" + rel.replace(os.sep, "_") + ".o")
         jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
         objs.append(dst)
 
     for rel in ("hooks_452.c", "match_452.c", "stubs_452.c"):
         src = os.path.join(REPO, "targets", "4.5.2", rel)
-        dst = os.path.join(obj_dir, "t452_" + rel + ".o")
+        dst = os.path.join(rt_obj_dir, "t452_" + rel + ".o")
         jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
         objs.append(dst)
 
@@ -156,7 +159,7 @@ def main():
         "--out", bridge_c,
     ]
     subprocess.check_call(bridge_cmd)
-    bridge_o = os.path.join(obj_dir, "mod_bridge.c.o")
+    bridge_o = os.path.join(rt_obj_dir, "mod_bridge.c.o")
     jobs.append((cc, rt_cflags, bridge_c, bridge_o, False, rt_dep_mtime))
     objs.append(bridge_o)
 

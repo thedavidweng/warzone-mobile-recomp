@@ -318,6 +318,7 @@ def main():
     ap.add_argument("--opt", default="O1", choices=("O0", "O1", "O2", "-O0", "-O1", "-O2"), help="Optimization level for translated C (default: O1)")
     ap.add_argument("--ins-per-file", type=int, default=15000, help="Instructions per generated C chunk")
     ap.add_argument("--skip-translate", action="store_true", help="Reuse existing translated C under <out>/translated")
+    ap.add_argument("--dev", action="store_true", help="development build: omit -DWZM_RELEASE and compile in diagnostic capture (wzm_shot.flag, WZM_DIAG_SHOT)")
     a = ap.parse_args()
 
     out_dir = os.path.abspath(a.out)
@@ -327,7 +328,9 @@ def main():
     build_dir = os.path.join(out_dir, "build")
     obj_dir = os.path.join(build_dir, "obj")
     run_dir = os.path.join(out_dir, "run")
-    for d in (out_dir, tr_dir, obj_dir):
+    # runtime/target objects depend on WZM_RELEASE and are cached by mtime; translated C does not use it
+    rt_obj_dir = os.path.join(obj_dir, "dev") if a.dev else obj_dir
+    for d in (out_dir, tr_dir, rt_obj_dir):
         os.makedirs(d, exist_ok=True)
 
     meta = target_detect.inspect_input(a.apk)
@@ -381,8 +384,9 @@ def main():
         sdl_libs = subprocess.check_output(["pkg-config", "--libs", "sdl2"], text=True).split()
 
     common_cflags = [
-        "-w", "-DWZM_RELEASE", "-fno-crash-diagnostics", "-ffp-contract=off",
+        "-w", "-fno-crash-diagnostics", "-ffp-contract=off",
         "-fno-strict-aliasing", "-fwrapv",
+        *([] if a.dev else ["-DWZM_RELEASE"]),
         "-I", os.path.join(REPO, "runtime"),
         "-I", os.path.join(REPO, "runtime", "fsr"),
         "-I", gen0,
@@ -423,14 +427,14 @@ def main():
     jobs, objs = [], []
     for rel in rt_c_files:
         src = os.path.join(REPO, "runtime", rel)
-        dst = os.path.join(obj_dir, "rt_" + rel.replace(os.sep, "_") + ".o")
+        dst = os.path.join(rt_obj_dir, "rt_" + rel.replace(os.sep, "_") + ".o")
         jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
         objs.append(dst)
 
     if tid == "4.5.2":
         for rel in ("hooks_452.c", "match_452.c", "stubs_452.c"):
             src = os.path.join(target_dir, rel)
-            dst = os.path.join(obj_dir, "t452_" + rel + ".o")
+            dst = os.path.join(rt_obj_dir, "t452_" + rel + ".o")
             jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
             objs.append(dst)
 
@@ -448,7 +452,7 @@ def main():
             ]
         bridge_cmd += ["--out", bridge_c]
         subprocess.check_call(bridge_cmd)
-        bridge_o = os.path.join(obj_dir, "mod_bridge.c.o")
+        bridge_o = os.path.join(rt_obj_dir, "mod_bridge.c.o")
         jobs.append((cc, rt_cflags, bridge_c, bridge_o, False, rt_dep_mtime))
         objs.append(bridge_o)
 
