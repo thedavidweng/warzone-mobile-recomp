@@ -20,5 +20,9 @@
 337f800  # null entity guard before bl 0x333af54
 3a564bc  # UI restart gate before bl 0x1397098
 3a5666c  # UI restart gate before bl 0x1397098
-# --- Camera ---
+# --- Camera & Performance ---
 2326aac  # capture local_player_state from x24
+3a5b33c  # frame-rate target override (target int 0x56268c8, w19)
+# --- Room -> Match Havok broadphase unload guard ---
+4d597a0  # LtRemoveBodies: guard unmapped frontend hknpShape* before [x0+0x18]
+4d597ac  # LtRemoveBodies: skip shape vtable call when x0 == 0 (jumps to next body)

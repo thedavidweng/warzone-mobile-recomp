@@ -587,7 +587,14 @@ void wzm452_apply_gfx_dvars(void) {
 
 extern void wzm452_before_match_lua(Ctx *c);
 int wzm452_is_flow_active(void) { return g_flow_active; }
+int wzm452_is_frontend_room(void) { return g_frontend_room; }
 int wzm452_is_mp_active(void)   { return g_mp_active || g_pending_match; }
+int wzm452_is_in_match(void) {
+    return g_mp_active && g_human_entered && !g_frontend_room && wzm452_client0_state() == 8;
+}
+int rt_target_in_frontend(void) {
+    return !wzm452_is_in_match();
+}
 
 /* Check file / env triggers on LUI frame */
 void wzm452_poll_match_triggers(Ctx *c) {
@@ -615,6 +622,23 @@ void wzm452_poll_match_triggers(Ctx *c) {
     }
     /* Send class_select 3 s after cl_state0 == 8 so player spawns cleanly and bot pool unlocks */
     uint32_t cs0 = wzm452_client0_state();
+    /* Detect clean leave-match -> return to frontend menu */
+    {
+        static int saw_in_match;
+        if (wzm452_is_in_match()) saw_in_match = 1;
+        else if (saw_in_match && g_mp_active && !g_pending_match && cs0 < 5) {
+            saw_in_match = 0;
+            g_mp_active = 0;
+            g_human_entered = 0;
+            g_flow_active = 0;
+            g_connect_steer_on = 0;
+            g_class_sent = 0;
+            g_cl_state8_ms = 0;
+            g_bot_stage = 0;
+            fprintf(stderr, "[452-match] match ended / left (clc0=%u) -> returned to frontend\n", cs0);
+            fflush(stderr);
+        }
+    }
     if (cs0 == 8 && !g_class_sent && !g_frontend_room && g_human_entered) {
         double t = now_ms_452();
         if (g_cl_state8_ms == 0) g_cl_state8_ms = t;
@@ -659,7 +683,7 @@ void wzm452_poll_match_triggers(Ctx *c) {
     const char *hmap = (const char *)g_hotkey_map;
     if (hmap) {
         g_hotkey_map = NULL;
-        wzm452_before_match_lua(c);
+        if (!g_frontend_room) wzm452_before_match_lua(c);
         wzm452_capture_lua_assets(c);
         wzm452_queue_match(hmap, "tdm", 5, 2, 2);
     }
@@ -669,7 +693,7 @@ void wzm452_poll_match_triggers(Ctx *c) {
         char map[32] = "nuketown", mode[32] = "tdm";
         int en = 5, al = 2, df = 2;
         if (fscanf(f, "%31s %31s %d %d %d", map, mode, &en, &al, &df) >= 1) {
-            wzm452_before_match_lua(c);
+            if (!g_frontend_room) wzm452_before_match_lua(c);
             wzm452_capture_lua_assets(c);
             wzm452_queue_match(map, mode, en, al, df);
         }
@@ -782,15 +806,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         g_connect_steer_on = 1;
 
         Ctx sv = *c;
-        /* Disable FrontEndScene state machine FIRST (0xc115e60=0 and master enable byte *0x54d9b10=0)
-         * and tear down the running 3D room server BEFORE mutating mode/map/gametype, so the
-         * room server thread shuts down cleanly while mode is still 10 (avoids 0x2678d48). */
-        c->x[30] = 0; rt_call(c, IMG(0x3aadd40ull));
-        {
-            uint64_t fep = ld64(IMG(0x54d9b10ull));
-            if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1)) st8(fep, 0);
-        }
         if (g_from_room && !g_room_stopped) {
+            /* Match pipeline.js line 385 exactly: pause ECS world update counter (*0xbeb07f4=0), then run
+             * prep1(0)=0x134754c, prep2()=0x3a545c0, prep3()=0x218fbd4, worldUnload(1)=0x138462c BEFORE
+             * disabling FrontEndScene or mutating mode/map/gametype (calling 0x3aadd40 before worldUnload
+             * frees frontend physics memory while Havok broadphase still references it!). */
             static const char kShutdownMsg[] = "";
             st32(IMG(0xbeb07f4ull), 0);
             c->x[0] = 0; c->x[30] = 0; rt_call(c, IMG(0x134754cull));
@@ -799,6 +819,14 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             c->x[30] = 0; rt_call(c, IMG(0x218fbd4ull));
             c->x[0] = 1; c->x[30] = 0; rt_call(c, IMG(0x138462cull));
             g_room_stopped = 1;
+            fprintf(stderr, "[452-room] room server stopped cleanly for match switch\n");
+            fflush(stderr);
+        }
+        /* Disable FrontEndScene state machine AFTER room teardown so it cannot re-launch mp_frontend_mgl. */
+        if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc115e60ull), 4)) st32(IMG(0xc115e60ull), 0);
+        {
+            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1)) st8(fep, 0);
         }
         *c = sv;
 
@@ -1130,6 +1158,50 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (cl && !IsBadWritePtr((void *)(uintptr_t)(cl + 0xb668), 4)) st32(cl + 0xb668, 1);
         return 1;
     }
+    case 0x2678d48ull: /* SV_BotSystem_Frame null guard during room -> match switch */
+    case 0x2679648ull: {
+        if (ld64(IMG(0x74a93e0ull)) == 0) return 1;
+        return 0;
+    }
+    case 0x5043c68ull: { /* hkReferencedObject::removeReference guard for unloaded frontend Havok shapes */
+        if (g_from_room && (!c->x[0] || IsBadReadPtr((void *)(uintptr_t)c->x[0], 0x18))) return 1;
+        return 0;
+    }
+    case 0x4058628ull: { /* Null guard after suppressed DEV ERROR 0xAA561EA1 */
+        if (c->x[0] == 0) return 1;
+        return 0;
+    }
+    case 0x3a55cc4ull: { /* Com_Error(code, fmt, ...): log exact error & backtrace */
+        if (lr == 0x13baac0ull && (uint32_t)c->x[2] == 0xaa561ea1u) {
+            static int n_aa;
+            if (n_aa++ < 5) { fprintf(stderr, "[452-room] suppressed missing-asset DEV ERROR 0xAA561EA1 (#%d)\n", n_aa); fflush(stderr); }
+            return 1;
+        }
+        const char *fmt = (c->x[1] && !IsBadReadPtr((void *)(uintptr_t)c->x[1], 1)) ? (const char *)(uintptr_t)c->x[1] : "<null>";
+        fprintf(stderr, "[452-err] Com_Error(code=%u, lr=0x%llx, x2=0x%llx, x3=0x%llx) fmt=\"%.240s\"\n",
+                (unsigned)c->x[0], (unsigned long long)lr, (unsigned long long)c->x[2], (unsigned long long)c->x[3], fmt);
+        fprintf(stderr, "[452-err] bt:");
+        uint64_t fp = c->x[29];
+        for (int i = 0; i < 12 && fp && !(fp & 7) && !IsBadReadPtr((void *)(uintptr_t)fp, 16); i++) {
+            uint64_t prev = ld64(fp), ret = ld64(fp + 8);
+            if (ret >= rt_img_base && ret - rt_img_base < 0x10000000ull)
+                fprintf(stderr, " <- 0x%llx", (unsigned long long)(ret - rt_img_base));
+            else
+                fprintf(stderr, " <- %#llx", (unsigned long long)ret);
+            if (prev <= fp || prev - fp > 0x100000) break;
+            fp = prev;
+        }
+        fprintf(stderr, "\n"); fflush(stderr);
+        return 0;
+    }
+    case 0x3d025e8ull: { /* Guard null [*(IMG+0x54be710)+8] during room->match teardown */
+        uint64_t p = ld64(IMG(0x54be710ull));
+        if (!p || IsBadReadPtr((void *)(uintptr_t)p, 16) || ld64(p + 8) == 0) {
+            c->x[0] = 1;
+            return 1;
+        }
+        return 0;
+    }
     /* Camera & live graphics */
     case 0x1f6e840ull: { /* 3rd-person camera predicate */
         if (g_in_hook_fn || !g_cam3p_enabled) return 0;
@@ -1151,6 +1223,144 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
+    /* Frame-rate target setter (4.5.2 equiv of 3.10 0x209f6f0, caller 0x3a5b340, target int 0x56268c8) */
+    case 0x13d1de4ull: {
+        if (c->x[30] != IMG(0x3a5b340ull)) return 0;
+        extern int rt_gfx_fps_limit(void);
+        int v = rt_gfx_fps_limit();
+        if (v == 0) v = 120; /* Default to smooth 120 FPS target instead of mobile 30 FPS menu cap */
+        static int last_game = -1, last_set = -1;
+        int game = (int)(int32_t)ld32(IMG(0x56268c8ull));
+        if (game != last_game || v != last_set) {
+            fprintf(stderr, "[452-gfx] frame-rate target: game %d -> %d\n", game, v);
+            fflush(stderr);
+            last_game = game;
+            last_set = v;
+        }
+        st32(IMG(0x56268c8ull), (uint32_t)v);
+        c->x[19] = (uint32_t)v;
+        return 0;
+    }
+    /* SwappyVk doQueuePresent bypass: present directly via mpfnQueuePresentKHR (x0+0x370) */
+    case 0x52ca4d0ull:
+    case 0x52ca930ull: {
+        extern int rt_setting_int(const char *, const char *, int);
+        static int sw_checked = 0, sw_keep = 0;
+        if (!sw_checked) {
+            const char *e = getenv("WZM_SWAPPY");
+            sw_keep = e ? !strcmp(e, "1") : (rt_setting_int("graphics", "frame_pacing", 0) == 1);
+            sw_checked = 1;
+            fprintf(stderr, "[452-gfx] present: %s\n", sw_keep ? "through Swappy" : "direct (Swappy frame pacing bypassed)");
+            fflush(stderr);
+        }
+        if (sw_keep) return 0;
+        uint64_t self = c->x[0];
+        if (!self || IsBadReadPtr((void *)(uintptr_t)(self + 0x370), 8)) return 0;
+        uint64_t fn = ld64(self + 0x370);
+        if (!fn) return 0;
+        uint64_t queue = c->x[1], pinfo = c->x[3], save_lr = c->x[30];
+        c->x[0] = queue;
+        c->x[1] = pinfo;
+        rt_call(c, fn);
+        c->x[30] = save_lr;
+        return 1;
+    }
+    /* Direct 1:1 mouse aim (4.5.2 equiv of 3.10 0x20e2924): cl=[[img+0x54bcfd8]][client],
+     * encrypted view angles at cl+0x137dc (pitch), +0x137e0 (yaw), key at cl+0x138d0, step at cl+0x13904. */
+    case 0x15cd90cull: {
+        static __thread int inside_aim = 0;
+        if (inside_aim) return 0;
+        int client = (int)(int32_t)c->x[0];
+        uint64_t cl = 0;
+        if (client >= 0 && client < 4) {
+            uint64_t arr = ld64(IMG(0x54bcfd8ull));
+            if (arr && !IsBadReadPtr((void *)(uintptr_t)(arr + (uint64_t)client * 8), 8))
+                cl = ld64(arr + (uint64_t)client * 8);
+        }
+        uint32_t key0 = (cl && !IsBadReadPtr((void *)(uintptr_t)(cl + 0x138d0), 4)) ? ld32(cl + 0x138d0) : 0;
+        inside_aim = 1;
+        uint64_t sv[31];
+        memcpy(sv, c->x, sizeof sv);
+        uint64_t save_lr = c->x[30];
+        rt_call(c, IMG(0x15cd90cull));
+        memcpy(c->x + 19, sv + 19, (29 - 19) * sizeof(uint64_t));
+        c->x[30] = save_lr;
+        inside_aim = 0;
+        extern void rt_kbm_look_seen(void);
+        extern int rt_kbm_look_take(float *dpitch, float *dyaw);
+        rt_kbm_look_seen();
+        float dp = 0, dy = 0;
+        if (!rt_kbm_look_take(&dp, &dy) || !cl || (!dp && !dy)) return 1;
+        if (IsBadWritePtr((void *)(uintptr_t)(cl + 0x137dc), 12) || IsBadReadPtr((void *)(uintptr_t)(cl + 0x13904), 4)) return 1;
+        uint32_t key = ld32(cl + 0x138d0);
+        if (key == key0 && ld32(cl + 0x13904) != 0) return 1; /* game skipped update (view frozen) */
+        float add[2] = { dp, dy };
+        for (int i = 0; i < 2; i++) {
+            if (!add[i]) continue;
+            uint64_t fa = cl + 0x137dc + 4 * (uint64_t)i;
+            uint32_t t = key ^ (uint32_t)fa, m = t * (t + 2u);
+            uint32_t bits = ld32(fa) ^ m;
+            float f;
+            memcpy(&f, &bits, 4);
+            if (f != f) continue;
+            f += add[i];
+            if (i == 0) {
+                if (f > 85.0f) f = 85.0f;
+                if (f < -85.0f) f = -85.0f;
+            }
+            memcpy(&bits, &f, 4);
+            st32(fa, bits ^ m);
+        }
+        static int aim_log = 0;
+        if (aim_log < 5) {
+            aim_log++;
+            fprintf(stderr, "[452-aim] direct 1:1 mouse aim active (pitch %+.3f, yaw %+.3f deg, client %d)\n", dp, dy, client);
+            fflush(stderr);
+        }
+        return 1;
+    }
+    /* Native look delta / gyro input source (4.5.2 equiv of 3.10 0x28926d0) */
+    case 0x15b6ab8ull: {
+        extern int rt_kbm_gyro_take(float *pitch, float *yaw);
+        float p = 0, y = 0;
+        if (!rt_kbm_gyro_take(&p, &y)) return 0;
+        *(float *)(uintptr_t)c->x[0] = p;
+        *(float *)(uintptr_t)c->x[1] = y;
+        c->x[0] = 1;
+        return 1;
+    }
+    /* KBM HUD key prompt text (4.5.2 equiv of 3.10 0x1f6e05c) */
+    case 0x3abc700ull: {
+        extern const char *rt_kbm_prompt_text(int keynum);
+        const char *t = rt_kbm_prompt_text((int)(c->x[1] & 0xff));
+        if (!t) return 0;
+        c->x[0] = (uint64_t)(uintptr_t)t;
+        return 1;
+    }
+    /* Engine event set / wait (4.5.2 equiv of 3.10 0x1709d34 / 0x1709fa0) */
+    case 0x3ed2c04ull: {
+        extern void rt_guest_event_set(uint64_t ev);
+        static int on = -1;
+        if (on < 0) { const char *e = getenv("WZM_EVENT_SIGNAL"); on = !(e && !strcmp(e, "0")); }
+        if (!on) return 0;
+        rt_guest_event_set(c->x[0]);
+        return 1;
+    }
+    case 0x3ed2ea4ull: {
+        extern void rt_guest_event_wait(Ctx *c, uint64_t ev);
+        extern int rt_event_spin, rt_event_signal_one;
+        extern int rt_setting_int(const char *, const char *, int);
+        static int on = -1;
+        if (on < 0) {
+            const char *e = getenv("WZM_EVENT_SIGNAL");
+            on = !(e && !strcmp(e, "0"));
+            rt_event_spin = rt_setting_int("perf", "event_spin", 1000);
+            rt_event_signal_one = rt_setting_int("perf", "event_signal_one", 0);
+        }
+        if (!on) return 0;
+        rt_guest_event_wait(c, c->x[0]);
+        return 1;
+    }
     default:
         return 0;
     }
@@ -1160,6 +1370,45 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
 int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
     if (mod != 0) return 0;
 
+    if (off == 0x4d597a0ull) {
+        /* Havok LtRemoveBodies: when tearing down mp_frontend_mgl into a match, the frontend fastfile
+         * containing hknpShape* (x0) may already be unmapped. Clear body->m_shape so removeReference
+         * skips it cleanly, then skip the shape vtable query. */
+        if (!c->x[0] || IsBadReadPtr((void *)(uintptr_t)c->x[0], 0x20)) {
+            static int n_guard;
+            if (n_guard++ < 3) {
+                fprintf(stderr, "[452-room] guarded unmapped Havok shape %#llx in LtRemoveBodies\n", (unsigned long long)c->x[0]);
+                fflush(stderr);
+            }
+            uint64_t body = c->x[28] + c->x[19] * c->x[25];
+            if (!IsBadWritePtr((void *)(uintptr_t)(body + 0x78), 8)) st64(body + 0x78, 0);
+            c->x[0] = 0;
+            c->x[9] = 0;
+            return 2;
+        }
+        return 0;
+    }
+    if (off == 0x4d597acull) {
+        if (c->x[0] == 0) return 2;
+        return 0;
+    }
+    if (off == 0x3a5b33cull) {
+        /* Frame-rate target override (4.5.2 equiv of 3.10 0x1449cec, target int 0x56268c8) */
+        extern int rt_gfx_fps_limit(void);
+        int v = rt_gfx_fps_limit();
+        if (v == 0) v = 120; /* Unlock mobile 30 FPS menu cap to smooth 120 FPS (VSync clamps to display Hz) */
+        static int last_game = -1, last_set = -1;
+        int game = (int)(int32_t)ld32(IMG(0x56268c8ull));
+        if (game != last_game || v != last_set) {
+            fprintf(stderr, "[452-gfx] frame-rate target: game %d -> %d\n", game, v);
+            fflush(stderr);
+            last_game = game;
+            last_set = v;
+        }
+        st32(IMG(0x56268c8ull), (uint32_t)v);
+        c->x[19] = (uint32_t)v;
+        return 0;
+    }
     if (off == 0x2326aacull) {
         if (c->x[24]) { g_local_player_state = c->x[24]; g_local_ps_ms = now_ms_452(); }
         return 0;

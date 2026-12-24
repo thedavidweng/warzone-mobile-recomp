@@ -137,6 +137,8 @@ void rt_guest_event_wait(Ctx *c, uint64_t ev) {
     for (int i = rt_event_spin; i > 0 && !__atomic_load_n(sig, __ATOMIC_ACQUIRE); i--) {
 #if defined(__x86_64__) || defined(_M_X64)
         __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        __asm__ volatile("yield" ::: "memory");
 #endif
     }
     pthread_mutex_t *m = host_mutex((void *)(uintptr_t)(ev + 4));

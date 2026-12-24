@@ -52,11 +52,29 @@
 3ccc9b0  # bot netadr guard
 3cd9fc4  # placeholder bot marker=1 tagger
 3cd6960  # genuine AI bot creator tracker
+2678d48  # SV_BotSystem_Frame null guard (IMG+0x74a93e0 == 0 during room->match teardown)
+2679648  # SV_BotSystem_Frame2 null guard (IMG+0x74a93e0 == 0 during room->match teardown)
+5043c68  # hkReferencedObject::removeReference unmapped shape guard during room->match teardown
+3d025e8  # SV snapshot/telemetry null guard (*(IMG+0x54be710)+8 == 0 during room->match teardown)
+3a55cc4  # Com_Error diagnostic log & DEV ERROR 0xAA561EA1 missing-asset survive
+4058628  # Null guard after suppressed DEV ERROR 0xAA561EA1 at 0x13baac8
 
 # --- Camera & Live Graphics ---
 1f6e840  # 3rd-person camera predicate
 2ef61f8  # resolution preset clamp bypass
 2eaf78c  # scene-size fixed resolution override
+13d1de4  # frame-rate target hook (caller 0x3a5b340, target int 0x56268c8)
+52ca4d0  # SwappyVkFallback::doQueuePresent bypass
+52ca930  # SwappyVkGoogleDisplayTiming::doQueuePresent bypass
+
+# --- Keyboard + Mouse Direct Aim, Look Delta & HUD Key Prompts ---
+15cd90c  # gamepad view-angle update (1:1 direct mouse aim + encrypted angles)
+15b6ab8  # look delta / gyro input source (mouse_aim=native)
+3abc700  # HUD key -> prompt text (KBM keybind labels)
+
+# --- Engine Threading / Synchronization ---
+3ed2c04  # engine event set (rt_guest_event_set)
+3ed2ea4  # engine event wait (rt_guest_event_wait)
 
 # --- Demonware bdNet Offline LAN Mode ---
 4222158  # bdNet::setStatus (ONLINE_FAILED -2 -> DONE 2 when offline)

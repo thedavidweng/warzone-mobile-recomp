@@ -88,6 +88,8 @@ int rt_vk_init(void) {
     vk_lib = (void *)LoadLibraryA("vulkan-1.dll");
 #elif defined(__APPLE__)
     setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
+    setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
+    setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 0);
     vk_lib = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!vk_lib) vk_lib = dlopen("/opt/homebrew/opt/vulkan-loader/lib/libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!vk_lib) vk_lib = dlopen("libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
@@ -1735,11 +1737,11 @@ static void wait_idle_timed(uint64_t q) { double a = mono(); ((VkResult (*)(uint
  * counts only while the front end / loading screen is up (frontend scene state != 0) and for [graphics]
  * load_sync_tail seconds (default 20) after the map's world took over (state 0). */
 static int load_sync_phase(double now) {
-    extern uint64_t rt_img_base; static double t0 = -1; static int tail = -1, told;
+    extern uint64_t rt_img_base; extern int rt_in_frontend(void);
+    static double t0 = -1; static int tail = -1, told;
     if (tail < 0) tail = atoi(rt_setting("graphics", "load_sync_tail", "20"));
     if (!rt_img_base) return 1;
-    int sv = *(volatile int32_t *)(uintptr_t)(rt_img_base + 0xba11cb8);   /* frontend scene state: 8/9 menus + load, 0 in a match */
-    if (sv != 0) { t0 = -1; told = 0; return 1; }
+    if (rt_in_frontend()) { t0 = -1; told = 0; return 1; }
     if (t0 < 0) t0 = now;
     if (now - t0 < tail) return 1;
     if (!told) { told = 1; fprintf(stderr, "[vk] loading sync: map is up (%d s), no more waits for upload bursts in this match\n", tail); fflush(stderr); }

@@ -24,6 +24,7 @@ Ctx *rt_new_thread_ctx(void);
 /* ---------------- stage 4 ---------------- */
 extern uint64_t rt_jni_env;
 uint64_t rt_find_native(const char *cls, const char *name);
+const char *rt_find_native_sig(const char *cls, const char *name);
 uint64_t rt_jni_new_string(const char *s);
 uint64_t rt_jni_new_object(const char *cls);
 void *rt_looper_prepare(void);
@@ -131,6 +132,11 @@ void rt_crypto_selftest(Ctx *c) {
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
+#else
+#include <sys/resource.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 #endif
 /* process CPU use since this consumer's last call (k = 0 console, 1 log), in % of one core (400% = four cores busy) */
 double rt_cpu_percent(int k, int *ncores) {
@@ -144,7 +150,19 @@ double rt_cpu_percent(int k, int *ncores) {
     SYSTEM_INFO si; GetSystemInfo(&si); if (ncores) *ncores = (int)si.dwNumberOfProcessors;
     return pct;
 #else
-    if (ncores) *ncores = 1; (void)k; return 0;
+    static double last_cpu[3], last_wall[3];
+    struct rusage ru; struct timespec ts;
+    getrusage(RUSAGE_SELF, &ru);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    double cpu = (double)ru.ru_utime.tv_sec + ru.ru_utime.tv_usec * 1e-6 +
+                 (double)ru.ru_stime.tv_sec + ru.ru_stime.tv_usec * 1e-6;
+    double wall = (double)ts.tv_sec + ts.tv_nsec * 1e-9;
+    int idx = (k >= 0 && k < 3) ? k : 0;
+    double pct = (last_wall[idx] > 0 && wall > last_wall[idx]) ? 100.0 * (cpu - last_cpu[idx]) / (wall - last_wall[idx]) : 0.0;
+    last_cpu[idx] = cpu; last_wall[idx] = wall;
+    long nc = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncores) *ncores = (nc > 0) ? (int)nc : 1;
+    return pct;
 #endif
 }
 void rt_mem_numbers(double *priv_mb, double *ws_mb) {
@@ -152,6 +170,12 @@ void rt_mem_numbers(double *priv_mb, double *ws_mb) {
 #ifdef _WIN32
     PROCESS_MEMORY_COUNTERS_EX pm; memset(&pm, 0, sizeof pm); pm.cb = sizeof pm;
     if (K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm)) { *priv_mb = pm.PrivateUsage / 1048576.0; *ws_mb = pm.WorkingSetSize / 1048576.0; }
+#elif defined(__APPLE__)
+    mach_task_basic_info_data_t info; mach_msg_type_number_t cnt = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &cnt) == KERN_SUCCESS) {
+        *ws_mb = (double)info.resident_size / 1048576.0;
+        *priv_mb = (double)info.resident_size_max / 1048576.0;
+    }
 #endif
 }
 void rt_mem_line(char *b, size_t n) {
@@ -163,6 +187,9 @@ void rt_mem_line(char *b, size_t n) {
         snprintf(b, n, " | mem: private %llu MB, working set %llu MB, system commit %.1f/%.1f GB",
                  (unsigned long long)(pm.PrivateUsage >> 20), (unsigned long long)(pm.WorkingSetSize >> 20),
                  (double)(ms.ullTotalPageFile - ms.ullAvailPageFile) / 1073741824.0, (double)ms.ullTotalPageFile / 1073741824.0);
+#elif defined(__APPLE__)
+    double priv = 0, ws = 0; rt_mem_numbers(&priv, &ws);
+    if (ws > 0) snprintf(b, n, " | mem: rss %.0f MB (peak %.0f MB)", ws, priv);
 #else
     (void)n;
 #endif
@@ -256,11 +283,40 @@ static void stage4(Ctx *c) {
     /* mouse / keyboard -> touchscreen / keys: deliver queued window events (shims_window.c, rt_input.h) as
      * GameActivity.onTouchEventNative / onKeyDownNative / onKeyUpNative with synthetic MotionEvent / KeyEvent (jni.c) */
     uint64_t touch_fn = rt_find_native(GA, "onTouchEventNative");
+    const char *touch_sig = rt_find_native_sig(GA, "onTouchEventNative");
+    int touch_v2 = (touch_sig && strstr(touch_sig, "MotionEvent;IIIII") != NULL);
+    if (touch_v2) fprintf(stderr, "[touch] GameActivity v2 onTouchEventNative ABI detected (%s)\n", touch_sig);
     uint64_t keydn_fn = rt_find_native(GA, "onKeyDownNative"), keyup_fn = rt_find_native(GA, "onKeyUpNative");
     uint64_t motion_ev = rt_jni_new_object("android/view/MotionEvent"), key_ev = rt_jni_new_object("android/view/KeyEvent");
     if (!touch_fn) fprintf(stderr, "[touch] GameActivity.onTouchEventNative is not registered: mouse input disabled\n");
     else fprintf(stderr, "[touch] left mouse button = finger 0, right button = finger 1, wheel = swipe\n");
     if (keydn_fn && keyup_fn) fprintf(stderr, "[key] keyboard -> Android key events (Esc = BACK)\n");
+    /* Helper macro to invoke GameActivity.onTouchEventNative for both v1 (2 Java args) and v2 (17 Java args). */
+    #define CALL_TOUCH_NATIVE(nptrs_, dev_, src_, act_, ev_ms_, dn_ms_, abtn_, btns_) do { \
+        c->x[0] = rt_jni_env; c->x[1] = g_activity; c->x[2] = handle; c->x[3] = motion_ev; c->x[30] = 0; \
+        if (touch_v2) { \
+            uint64_t sv_sp_ = c->sp; \
+            c->sp = (sv_sp_ - 0x60) & ~15ull; \
+            c->x[4] = (uint64_t)(uint32_t)(nptrs_); \
+            c->x[5] = 0; /* historySize */ \
+            c->x[6] = (uint64_t)(uint32_t)(dev_); \
+            c->x[7] = (uint64_t)(uint32_t)(src_); \
+            c->v[0] = vS(1.0f); c->v[1] = vS(1.0f); \
+            st64(c->sp + 0x00, (uint64_t)(uint32_t)(act_)); \
+            st64(c->sp + 0x08, (uint64_t)((int64_t)(ev_ms_) * 1000000ll)); \
+            st64(c->sp + 0x10, (uint64_t)((int64_t)(dn_ms_) * 1000000ll)); \
+            st64(c->sp + 0x18, 0); /* flags */ \
+            st64(c->sp + 0x20, 0); /* metaState */ \
+            st64(c->sp + 0x28, (uint64_t)(uint32_t)(abtn_)); \
+            st64(c->sp + 0x30, (uint64_t)(uint32_t)(btns_)); \
+            st64(c->sp + 0x38, 0); /* classification */ \
+            st64(c->sp + 0x40, 0); /* edgeFlags */ \
+            rt_call(c, touch_fn); \
+            c->sp = sv_sp_; \
+        } else { \
+            rt_call(c, touch_fn); \
+        } \
+    } while (0)
     static int kbm_ready = 0; const int kbm_mouse_dev = 19, kbm_kbd_dev = 3;   /* keyboard + mouse announced (block below) */
     while (now_s() - t0 < run_s) {
         rt_looper_pump(c, 15);
@@ -303,8 +359,7 @@ static void stage4(Ctx *c) {
                     if (e.action == 11) { kdown_at[e.id & 511] = now_s(); kdown_frame[e.id & 511] = rt_vk_frames_total(); rt_mouse.down_ms = now_ms; }
                     rt_mouse.action = e.action; rt_mouse.abtn = e.action == 8 ? 0 : e.scan; rt_mouse.buttons = e.meta;
                     rt_mouse.vs = e.action == 8 ? (float)e.repeat : 0.0f; rt_mouse.hs = 0; rt_mouse.ev_ms = now_ms; rt_mouse.dev = kbm_mouse_dev; rt_mouse.active = 1;
-                    c->x[0] = rt_jni_env; c->x[1] = g_activity; c->x[2] = handle; c->x[3] = motion_ev; c->x[30] = 0;
-                    rt_call(c, touch_fn);
+                    CALL_TOUCH_NATIVE(1, kbm_mouse_dev, 0x2002, rt_mouse.action, rt_mouse.ev_ms, rt_mouse.down_ms, rt_mouse.abtn, rt_mouse.buttons);
                     rt_mouse.active = 0; rt_mouse.vs = 0;
                     if (ntl < 40) { ntl++; fprintf(stderr, "[kbm] mouse %s %d (buttons %#x) -> handled %d\n", e.action == 11 ? "press" : e.action == 12 ? "release" : "wheel",
                         e.action == 8 ? e.repeat : e.scan, e.meta, (int)(c->x[0] & 1)); }
@@ -330,8 +385,7 @@ static void stage4(Ctx *c) {
                 rt_touch.action = act; rt_touch.idx = idx; rt_touch.nptr = nptr;
                 for (int i = 0; i < nptr; i++) { rt_touch.ids[i] = pid[i]; rt_touch.xs[i] = px[i]; rt_touch.ys[i] = py[i]; }
                 rt_touch.down_ms = gesture_down_ms; rt_touch.ev_ms = now_ms;
-                c->x[0] = rt_jni_env; c->x[1] = g_activity; c->x[2] = handle; c->x[3] = motion_ev; c->x[30] = 0;
-                rt_call(c, touch_fn);
+                CALL_TOUCH_NATIVE(nptr, 1, 0x1002, (idx << 8) | act, now_ms, gesture_down_ms, 0, 0);
                 if (ntl < 40 && act != 2) { ntl++; static const char *const an[] = { "down", "up", "move", "cancel", "?", "pointer-down", "pointer-up" };
                     fprintf(stderr, "[touch] %s finger %d at %.0f,%.0f (%d down) -> handled %d\n", an[act], e.id, e.x, e.y, nptr, (int)(c->x[0] & 1)); }
                 if (act == 3) nptr = 0;
@@ -430,8 +484,7 @@ static void stage4(Ctx *c) {
                     int changed = 0; for (int a = 0; a < RT_PAD_AXES; a++) if (fabsf(na[a] - sent_ax[a]) > 0.003f) changed = 1;
                     if (changed) {
                         memcpy(sent_ax, na, sizeof na); memcpy(rt_pad.axis, na, sizeof na); rt_pad.dev = dev; rt_pad.ev_ms = now_ms; rt_pad.active = 1;
-                        c->x[0] = rt_jni_env; c->x[1] = g_activity; c->x[2] = handle; c->x[3] = motion_ev; c->x[30] = 0;
-                        rt_call(c, touch_fn);
+                        CALL_TOUCH_NATIVE(1, dev, 0x01000010, 2, now_ms, now_ms, 0, 0);
                         rt_pad.active = 0;
                         if (nlog < 40) { nlog++; fprintf(stderr, "[pad] axes L %.2f,%.2f R %.2f,%.2f T %.2f/%.2f hat %.0f,%.0f -> handled %d\n", na[0], na[1], na[11], na[14], na[17], na[18], na[15], na[16], (int)(c->x[0] & 1)); }
                     }
@@ -465,8 +518,7 @@ static void stage4(Ctx *c) {
                     rt_mouse.x += dx * scale; rt_mouse.y += dy * scale;
                     rt_mouse.action = rt_mouse.buttons ? 2 : 7; rt_mouse.abtn = 0; rt_mouse.vs = rt_mouse.hs = 0;   /* ACTION_MOVE while a button is held, else HOVER_MOVE */
                     rt_mouse.ev_ms = now_ms; rt_mouse.dev = kbm_mouse_dev; rt_mouse.active = 1;
-                    c->x[0] = rt_jni_env; c->x[1] = g_activity; c->x[2] = handle; c->x[3] = motion_ev; c->x[30] = 0;
-                    rt_call(c, touch_fn);
+                    CALL_TOUCH_NATIVE(1, kbm_mouse_dev, 0x2002, rt_mouse.action, rt_mouse.ev_ms, rt_mouse.down_ms, rt_mouse.abtn, rt_mouse.buttons);
                     rt_mouse.active = 0;
                     if (nml < 20) { nml++; fprintf(stderr, "[kbm] mouse move %+.0f,%+.0f -> %.0f,%.0f -> handled %d\n", dx, dy, rt_mouse.x, rt_mouse.y, (int)(c->x[0] & 1)); }
                 }

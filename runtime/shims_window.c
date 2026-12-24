@@ -603,10 +603,11 @@ int rt_kbm_pad(uint16_t *buttons, float axes[6]) {
             EnterCriticalSection(&gy_cs); gy_y += -dx * k; gy_p += dy * k * sens_y; LeaveCriticalSection(&gy_cs);
             ax[2] = ax[3] = 0; da_last_use = t; da_on = 1;
         } else
-        if (da_mode && dl_hook_live(t)) {   /* direct: the view-angle hook (rt.c, 0x20e2924) turns the view, not the stick */
+        if (da_mode && dl_hook_live(t)) {   /* direct: the view-angle hook turns the view, not the stick */
             ax[2] = ax[3] = 0; da_on = 0;
-        } else
-        if (da_mode && rt_img_base) {   /* fallback (hook not running): mouse counts -> target angles, the stick follows */
+        }
+#ifndef WZM_TARGET_452
+        else if (da_mode && rt_img_base) {   /* fallback (hook not running): mouse counts -> target angles, the stick follows */
             static float ty, tp, yprev, pprev, sx1, sy1, sx2, sy2; static double sat_since;
             float yaw = *(volatile float *)(uintptr_t)(rt_img_base + DA_YAW), pit = *(volatile float *)(uintptr_t)(rt_img_base + DA_PITCH);
             if (yaw == yaw && pit == pit && fabsf(yaw) < 1000 && fabsf(pit) < 100) {
@@ -642,6 +643,7 @@ int rt_kbm_pad(uint16_t *buttons, float axes[6]) {
                 ax[2] = sx; ax[3] = sy;
             }
         }
+#endif
     } else { vx = vy = 0; aim_on = aim_was = 0; da_on = 0; }
     if (tl_down && (!kbm_cap || !touch_look)) { tq_touch_g(1, 3, tl_x, tl_y, 0); tl_down = 0; }
     *buttons = b; memcpy(axes, ax, sizeof ax);
@@ -882,6 +884,8 @@ static HWND pc_hwnd;
  * right stick = scroll (short swipes), B = Back (Esc). [input] pad_cursor_speed = window pixels per second at full tilt. */
 int rt_in_frontend(void) {   /* 0 in a match, 1 in menus / boot. The map dvar keeps saying mp_frontend_mgl in local matches;
                                * the frontend 3D scene state is 8/9 in menus and 0 in a match (client state 2 = past boot) */
+    extern int rt_target_in_frontend(void) __attribute__((weak));
+    if (rt_target_in_frontend) return rt_target_in_frontend();
     extern uint64_t rt_img_base; if (!rt_img_base) return 1;
     int sv = *(volatile int32_t *)(uintptr_t)(rt_img_base + 0xba11cb8);
     uint8_t cl = 0; { uint8_t ci = *(volatile uint8_t *)(uintptr_t)(rt_img_base + 0xba11ca4); uint64_t tab = *(volatile uint64_t *)(uintptr_t)(rt_img_base + 0x565ee38);

@@ -163,13 +163,23 @@ static const char LUA_452_SKIP_FENCES[] =
 "    if a~=nil then\n"
 "     local real=a\n"
 "     a=setmetatable({},{__index=function(_,k2)\n"
-"      if k2=='GetValue' then return function(_,c) local v=real:GetValue(c); if v==nil then return 0 end return v end end\n"
+"      if k2=='GetValue' then return function(_,c) local ok,v=pcall(real.GetValue,real,c); if not ok or v==nil or v==0 then return rawget(_G,'WZM_SAFE_OPS') and 1 or 0 end return v end end\n"
 "      local v=real[k2]; if type(v)=='function' then return function(_,...) return v(real,...) end end; return v\n"
 "     end})\n"
 "    end\n"
 "    return a,b\n"
 "   end\n"
 "   rawset(S,sk,wrapped); rawset(_G,'WZM_SOCIALFIX',wrapped)\n"
+"  end\n"
+"  local ik; for k in pairs(S) do if tostring(k):lower():match('#x0*([0-9a-f]+)$')=='efbef835d8e016b6' then ik=k break end end\n"
+"  local io_=ik and rawget(S,ik)\n"
+"  if type(io_)=='function' and rawget(_G,'WZM_SOCIALIDX')~=io_ then\n"
+"   local widx=function(c,...)\n"
+"    local ok,r=pcall(io_,c,...)\n"
+"    if ok and type(r)=='table' and r[1]~=nil then return r end\n"
+"    return {0}\n"
+"   end\n"
+"   rawset(S,ik,widx); rawset(_G,'WZM_SOCIALIDX',widx)\n"
 "  end\n"
 " end\n"
 " local L=rawget(_G,'Lobby')\n"
@@ -291,13 +301,178 @@ static const char LUA_452_MENU_STATUS[] =
 "local W0=rawget(_G,'_WZM')\n"
 "return 'menus=['..table.concat(s,',')..'] play='..tostring(W0 and W0.play)..' fences='..tostring(W0 and W0.n)\n";
 
-static const char LUA_452_POLL_PLAY[] =
-"local W0=rawget(_G,'_WZM')\n"
-"if W0 and W0.play_req then local r=W0.play_req; W0.play_req=nil; return r end\n"
+static const char LUA_452_FRONTEND_OPS[] =
+"local W=rawget(_G,'WZM_FRONTEND_OPS'); if not W then W={}; rawset(_G,'WZM_FRONTEND_OPS',W) end\n"
+"local function xkey(t,h)\n"
+" h=tostring(h):lower():gsub('^0+','')\n"
+" if type(t)~='table' then return nil,nil end\n"
+" for k,v in pairs(t) do if tostring(k):lower():match('#x0*([0-9a-f]+)$')==h then return v,k end end\n"
+" return nil,nil\n"
+"end\n"
+"local function xval(x) return tostring(x or ''):lower():match('#x0*([0-9a-f]+)$') end\n"
+"local logmsg=''\n"
+"local MU=rawget(_G,'MainMenuMobileUtils')\n"
+"if type(MU)=='table' then\n"
+" local df,dk=xkey(MU,'b612c5d12c41778e')\n"
+" if type(df)=='function' and df~=W.dispWrap then\n"
+"  W.dispOrig=df\n"
+"  W.dispWrap=function(...)\n"
+"   local ok,r1,r2=pcall(W.dispOrig,...)\n"
+"   if not ok then W.lastErr=tostring(r1); return nil end\n"
+"   W.lastOk=(W.lastOk or 0)+1\n"
+"   return r1,r2\n"
+"  end\n"
+"  rawset(MU,dk,W.dispWrap)\n"
+"  rawset(_G,'WZM_SAFE_OPS',true)\n"
+" end\n"
+"end\n"
+"local OP=rawget(_G,'OPERATOR')\n"
+"if type(OP)=='table' then\n"
+" local of,ok_=xkey(OP,'c2ae12921ae10887')\n"
+" if type(of)=='function' and of~=W.opWrap then\n"
+"  W.opOrig=of\n"
+"  W.opWrap=function(ctrl,mds,ldIdx,...)\n"
+"   local ok,res=pcall(W.opOrig,ctrl,mds,ldIdx,...)\n"
+"   if ok and type(res)=='table' and res.bodyModel and res.bodyModel~='' then\n"
+"    W.lastOp='ok body='..tostring(res.bodyModel)..' head='..tostring(res.headModel)..' weap='..tostring(res.primaryWeaponModel)\n"
+"    return res\n"
+"   end\n"
+"   local fb=ok and type(res)=='table' and res or {}\n"
+"   local opRef,dbg\n"
+"   pcall(function()\n"
+"    local getEq=xkey(OP,'986cfa242ed0c24a')\n"
+"    if type(getEq)=='function' then opRef=getEq(ctrl,false) end\n"
+"    if (not fb.bodyModel or fb.bodyModel=='') and opRef then\n"
+"     local getSk=xkey(OP,'c8c32874b5e6a8a2')\n"
+"     if type(getSk)=='function' then\n"
+"      local sk=getSk(ctrl,opRef)\n"
+"      if type(sk)=='table' and sk.bodyModel and sk.bodyModel~='' then\n"
+"       fb.bodyModel=sk.bodyModel; fb.headModel=sk.headModel or fb.headModel\n"
+"      end\n"
+"     end\n"
+"    end\n"
+"    if not fb.bodyModel or fb.bodyModel=='' then\n"
+"     local getSk2=xkey(OP,'3fdddcd9963f2abe')\n"
+"     if type(getSk2)=='function' and opRef then\n"
+"      local sk=getSk2(ctrl,opRef)\n"
+"      if type(sk)=='table' and sk.bodyModel and sk.bodyModel~='' then\n"
+"       fb.bodyModel=sk.bodyModel; fb.headModel=sk.headModel or fb.headModel\n"
+"      end\n"
+"     end\n"
+"    end\n"
+"    local WEAP=rawget(_G,'WEAPON')\n"
+"    if (not fb.primaryWeaponModel or fb.primaryWeaponModel=='' or fb.primaryWeaponModel==(WEAP and WEAP.NoneValue)) and type(WEAP)=='table' then\n"
+"     local lid=WEAP.M4LootID\n"
+"     pcall(function()\n"
+"      local W0=rawget(_G,'_WZM'); local C=rawget(_G,'CoD')\n"
+"      local core=W0 and W0.pdo and xkey(W0.pdo,'08b73907b55c4d71')\n"
+"      if type(core)=='function' and C and C.StatsGroup then\n"
+"       local root=core(ctrl,C.StatsGroup.Ranked)\n"
+"       local ld=root and root.loadouts and root.loadouts[ldIdx or 0]\n"
+"       local id=ld and ld.weaponSetups and ld.weaponSetups[0] and ld.weaponSetups[0].weaponLootID:get()\n"
+"       if id and id>0 then lid=id end\n"
+"      end\n"
+"     end)\n"
+"     local fRef=xkey(WEAP,'d1f52acd9eceb7d8')\n"
+"     local fTbl=xkey(WEAP,'a7b8bf03498e83ef')\n"
+"     local fMod=xkey(WEAP,'f82505c42ee3a76f')\n"
+"     if lid and type(fRef)=='function' and type(fTbl)=='function' and type(fMod)=='function' then\n"
+"      local wr=fRef(lid); local wt=fTbl(ctrl,lid)\n"
+"      if wr and wt then\n"
+"       local wm=fMod(wr,wt,{includeCamos=true,includeAttachments=true,includeStickers=true,controllerIndex=ctrl})\n"
+"       if type(wm)=='string' and wm~='' then fb.primaryWeaponModel=wm end\n"
+"      end\n"
+"     end\n"
+"    end\n"
+"   end)\n"
+"   if not fb.primaryWeaponModel or fb.primaryWeaponModel=='' then fb.primaryWeaponModel=(WEAPON and WEAPON.NoneValue) or 'none' end\n"
+"   if not fb.secondaryWeaponModel or fb.secondaryWeaponModel=='' then fb.secondaryWeaponModel=(WEAPON and WEAPON.NoneValue) or 'none' end\n"
+"   W.lastOp='fb ref='..tostring(opRef)..' body='..tostring(fb.bodyModel)..' head='..tostring(fb.headModel)..' weap='..tostring(fb.primaryWeaponModel)\n"
+"   return fb\n"
+"  end\n"
+"  rawset(OP,ok_,W.opWrap)\n"
+" end\n"
+"end\n"
+"local S=rawget(_G,'SOCIAL')\n"
+"if type(S)=='table' then\n"
+" local cf,ck=xkey(S,'166b1673577a0458')\n"
+" if type(cf)=='function' and cf~=W.countWrap then\n"
+"  W.countOrig=cf\n"
+"  W.countWrap=function(...)\n"
+"   local cnt,lst=W.countOrig(...)\n"
+"   if cnt~=nil then\n"
+"    local real=cnt\n"
+"    cnt=setmetatable({},{__index=function(_,k)\n"
+"     if k=='GetValue' then return function(_,c) local ok,v=pcall(real.GetValue,real,c); if not ok or v==nil or v==0 then return rawget(_G,'WZM_SAFE_OPS') and 1 or 0 end return v end end\n"
+"     local v=real[k]; if type(v)=='function' then return function(_,...) return v(real,...) end end; return v\n"
+"    end})\n"
+"   end\n"
+"   return cnt,lst\n"
+"  end\n"
+"  rawset(S,ck,W.countWrap)\n"
+" end\n"
+" local ix,ik=xkey(S,'efbef835d8e016b6')\n"
+" if type(ix)=='function' and ix~=W.indexWrap then\n"
+"  W.indexOrig=ix\n"
+"  W.indexWrap=function(c,...)\n"
+"   local ok,r=pcall(W.indexOrig,c,...)\n"
+"   if ok and type(r)=='table' and r[1]~=nil then return r end\n"
+"   return {0}\n"
+"  end\n"
+"  rawset(S,ik,W.indexWrap)\n"
+" end\n"
+"end\n"
 "local fm=LUI and LUI.FlowManager\n"
 "local st=fm and ((fm.GetMenuStack and fm.GetMenuStack()) or fm._menuStack or (LUI.primaryRoot and LUI.primaryRoot.flowManager and LUI.primaryRoot.flowManager._menuStack))\n"
-"if W0 and W0.play and type(st)=='table' and #st==1 and tostring(st[1].name or st[1].menuName or st[1].id)=='xhash: #x040a9dff2cbd1b621' then return 'HUB_READY' end\n"
+"local top=type(st)=='table' and st[#st] or nil\n"
+"local menu=top and (top.menu or top) or nil\n"
+"local nh=xval(top and (top.name or top.menuName or top.id))\n"
+"local isMain=(nh=='40a9dff2cbd1b621')\n"
+"local isGear=(nh=='eaba5c1edbc2d4cb')\n"
+"if menu and (isMain or isGear) then\n"
+" local ready=true\n"
+" local ok,v=pcall(function() local ds=DataSources and DataSources.frontEnd and DataSources.frontEnd.frontend3D and DataSources.frontEnd.frontend3D.isSceneRenderable; return ds and ds:GetValue(0) end)\n"
+" if ok and v~=nil then ready=(v==true or (type(v)=='number' and v~=0)) end\n"
+" local id=tostring(menu)..':'..tostring(nh)\n"
+" if ready and W.displayedFor~=id then\n"
+"  local area=xkey(menu,'54c3052c4730330a')\n"
+"  local disp=xkey(MU,'b612c5d12c41778e')\n"
+"  if area and type(disp)=='function' then\n"
+"   local showSquad,ctx,ld=true,'lobby',(LOADOUT and LOADOUT.DEFAULT_LOADOUT_INDEX) or 0\n"
+"   if isGear then\n"
+"    showSquad,ctx=false,'gear_up'\n"
+"    local getcur=xkey(rawget(_G,'LOADOUT'),'408b3a155cd5de84')\n"
+"    if type(getcur)=='function' then local okli,cur=pcall(getcur,0); if okli and type(cur)=='number' then ld=cur end end\n"
+"   end\n"
+"   W.displayedFor=id\n"
+"   local okd,err=pcall(disp,area,0,showSquad,ctx,ld)\n"
+"   logmsg='disp('..ctx..') ok='..tostring(okd)..' err='..tostring(W.lastErr or err)..' op='..tostring(W.lastOp)\n"
+"  end\n"
+" end\n"
+"end\n"
+"if logmsg=='' and W.lastErr and not W.errLogged then W.errLogged=true; logmsg='hookErr='..tostring(W.lastErr)..' op='..tostring(W.lastOp) end\n"
+"if logmsg=='' and W.lastOp and not W.opLogged then W.opLogged=true; logmsg='hookOp='..tostring(W.lastOp)..' okCnt='..tostring(W.lastOk) end\n"
+"return logmsg\n";
+
+static const char LUA_452_POLL_PLAY[] =
+"local W0=rawget(_G,'_WZM')\n"
+"if not W0 then return 'NEED_INIT' end\n"
+"if W0.play_req then local r=W0.play_req; W0.play_req=nil; return r end\n"
+"local fm=LUI and LUI.FlowManager\n"
+"local st=fm and ((fm.GetMenuStack and fm.GetMenuStack()) or fm._menuStack or (LUI.primaryRoot and LUI.primaryRoot.flowManager and LUI.primaryRoot.flowManager._menuStack))\n"
+"if W0.play and type(st)=='table' and #st==1 and tostring(st[1].name or st[1].menuName or st[1].id)=='xhash: #x040a9dff2cbd1b621' then return 'HUB_READY' end\n"
 "return ''\n";
+
+static const char LUA_452_PAUSE_CHECK[] =
+"if rawget(_G,'PreCacheGlyphs') and not rawget(_G,'WZM_PCG_WRAP') then\n"
+" rawset(_G,'WZM_PCG_WRAP',true)\n"
+" local orig=rawget(_G,'PreCacheGlyphs')\n"
+" if type(orig)=='function' then rawset(_G,'PreCacheGlyphs',function(...) return end) end\n"
+"end\n"
+"local fm=LUI and LUI.FlowManager\n"
+"local st=fm and ((fm.GetMenuStack and fm.GetMenuStack()) or fm._menuStack or (LUI.primaryRoot and LUI.primaryRoot.flowManager and LUI.primaryRoot.flowManager._menuStack))\n"
+"if type(st)=='table' and #st>0 then return '1' end\n"
+"return '0'\n";
 
 extern void wzm452_bind_local_profile(Ctx *c);
 extern void wzm452_apply_gfx_dvars(void);
@@ -307,6 +482,8 @@ extern void wzm452_queue_match(const char *map_name, const char *mode_name, int 
 extern int  wzm452_match_fn_hook(Ctx *c, uint64_t off);
 extern int  wzm452_is_flow_active(void);
 extern int  wzm452_is_mp_active(void);
+extern int  wzm452_is_in_match(void);
+extern void rt_kbm_command(const char *key, const char *val);
 extern volatile int rt_shot_request;
 
 static volatile int g_hub_play_ready;
@@ -583,20 +760,61 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         }
         check_auto_shot_452(g_lui_frames);
         wzm452_poll_match_triggers(c);
-        if (!g_in_lua && (g_lui_frames == 1 || (g_lui_frames % 15) == 0)) {
+        int in_match = wzm452_is_in_match();
+        if (!g_in_lua && (g_lui_frames == 1 || (g_lui_frames % (in_match ? 20 : 15)) == 0)) {
             if (g_lui_frames == 60) wzm452_capture_lua_assets(c);
             uint64_t L = get_lua_state_452();
             if (L) {
+                static uint64_t s_init_L;
+                static int s_setup_done, s_pause_open;
                 g_in_lua = 1;
-                run_lua_chunk_452(c, L, LUA_452_SKIP_FENCES, "wzm452_fences");
-                {
+                if (in_match) {
+                    /* In-match: after post-enter UI restart creates a fresh Lua state L, install the offline
+                     * SOCIAL/fence guards once so HUD widgets do not loop-throw Lua errors; otherwise only
+                     * run the tiny pause-menu check so Esc frees/recaptures the mouse cursor. */
+                    static uint64_t s_match_L;
+                    if (L != s_match_L) {
+                        s_match_L = L;
+                        run_lua_chunk_452(c, L, LUA_452_SKIP_FENCES, "wzm452_fences");
+                    }
+                    char po[8] = {0};
+                    run_lua_chunk_452_out(c, L, LUA_452_PAUSE_CHECK, "wzm452_pause", po, sizeof po);
+                    int open = (po[0] == '1');
+                    if (open != s_pause_open) {
+                        s_pause_open = open;
+                        rt_kbm_command("menu_open", open ? "1" : "0");
+                    }
+                    s_init_L = 0;
+                    s_setup_done = 0;
+                } else {
+                    if (s_pause_open) { s_pause_open = 0; rt_kbm_command("menu_open", "0"); }
                     char play_req[128] = {0};
+                    if (L != s_init_L || !s_setup_done) {
+                        run_lua_chunk_452(c, L, LUA_452_SKIP_FENCES, "wzm452_fences");
+                        run_lua_chunk_452(c, L, LUA_452_FRONTEND_OPS, "wzm452_frontend_ops");
+                        wzm452_bind_local_profile(c);
+                        if (!wzm452_is_mp_active()) {
+                            run_lua_chunk_452(c, L, LUA_452_UNLOCKS, "wzm452_unlocks");
+                            run_lua_chunk_452(c, L, LUA_452_SEED_LOADOUTS, "wzm452_loadouts");
+                        }
+                        s_init_L = L;
+                    }
                     run_lua_chunk_452_out(c, L, LUA_452_POLL_PLAY, "wzm452_play_poll", play_req, sizeof play_req);
-                    if (!strcmp(play_req, "HUB_READY")) {
-                        g_hub_play_ready = 1;
+                    if (!strcmp(play_req, "NEED_INIT")) {
+                        s_setup_done = 0;
+                        s_init_L = 0;
                         play_req[0] = 0;
+                    } else if (!strcmp(play_req, "HUB_READY")) {
+                        g_hub_play_ready = 1;
+                        s_setup_done = 1;
+                        play_req[0] = 0;
+                        /* Re-check 3D operator display once per menu instance (cheap early return once displayed). */
+                        run_lua_chunk_452(c, L, LUA_452_FRONTEND_OPS, "wzm452_frontend_ops");
                     } else if (play_req[0] == 0) {
                         g_hub_play_ready = 0;
+                        /* Keep running frontend ops check while on Gear Up / submenus or before hub finishes. */
+                        run_lua_chunk_452(c, L, LUA_452_SKIP_FENCES, "wzm452_fences");
+                        run_lua_chunk_452(c, L, LUA_452_FRONTEND_OPS, "wzm452_frontend_ops");
                     }
                     if (!play_req[0] && g_ui_play_clicked) {
                         g_ui_play_clicked = 0;
@@ -611,25 +829,21 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
                         fprintf(stderr, "[452-ui] PLAY button clicked -> launching %s (%s)\n", map, mode);
                         fflush(stderr);
                         g_in_lua = 0;
-                        wzm452_before_match_lua(c);
+                        extern int wzm452_is_frontend_room(void);
+                        if (!wzm452_is_frontend_room()) wzm452_before_match_lua(c);
                         wzm452_capture_lua_assets(c);
                         wzm452_queue_match(map, mode, en, al, df);
                         g_in_lua = 1;
                     }
-                }
-                wzm452_bind_local_profile(c);
-                if (!wzm452_is_mp_active()) {
-                    run_lua_chunk_452(c, L, LUA_452_UNLOCKS, "wzm452_unlocks");
-                    run_lua_chunk_452(c, L, LUA_452_SEED_LOADOUTS, "wzm452_loadouts");
                 }
                 if (g_lui_frames == 30 || g_lui_frames == 90 || g_lui_frames == 180 || (g_lui_frames % 300) == 0) {
                     run_lua_chunk_452(c, L, LUA_452_MENU_STATUS, "wzm452_status");
                     uint32_t clc0 = 0xffffffffu;
                     uint64_t c0p = ld64(IMG(0x54bb7e8ull));
                     if (c0p && !IsBadReadPtr((void *)(uintptr_t)c0p, 16)) clc0 = ld32(c0p + 8);
-                    fprintf(stderr, "[452-state] frame=%llu level=%d clc0=%u net=%u cls=%u mode=%u\n",
+                    fprintf(stderr, "[452-state] frame=%llu level=%d clc0=%u net=%u cls=%u mode=%u in_match=%d\n",
                             (unsigned long long)g_lui_frames, (int32_t)ld32(IMG(0xc11a688ull)),
-                            clc0, ld32(IMG(0x67efe20ull)), ld32(IMG(0xcdcd768ull)), (unsigned)ld8(IMG(0xc115ea8ull)));
+                            clc0, ld32(IMG(0x67efe20ull)), ld32(IMG(0xcdcd768ull)), (unsigned)ld8(IMG(0xc115ea8ull)), in_match);
                     fflush(stderr);
                 }
                 g_in_lua = 0;

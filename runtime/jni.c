@@ -50,6 +50,10 @@ uint64_t rt_find_native(const char *cls, const char *name) {
     for (int i = 0; i < rt_nnatives; i++) if (!strcmp(rt_natives[i].cls, cls) && !strcmp(rt_natives[i].name, name)) return rt_natives[i].fn;
     return 0;
 }
+const char *rt_find_native_sig(const char *cls, const char *name) {
+    for (int i = 0; i < rt_nnatives; i++) if (!strcmp(rt_natives[i].cls, cls) && !strcmp(rt_natives[i].name, name)) return rt_natives[i].sig;
+    return NULL;
+}
 
 /* ---------------- VM / env memory (guest-visible) ---------------- */
 static uint64_t env_table[233], vm_table[8];
