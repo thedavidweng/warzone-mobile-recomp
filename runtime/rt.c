@@ -3472,6 +3472,7 @@ static __attribute__((noinline)) int rt_fn_hook_slow(Ctx *c, uint64_t off) {   /
 __attribute__((weak)) int rt_mod_fn_hook(Ctx *c, int mod, uint64_t off) { (void)c; (void)mod; (void)off; return 0; }
 __attribute__((weak)) int rt_insn_hook(Ctx *c, int mod, uint64_t off) { (void)c; (void)mod; (void)off; return 0; }
 __attribute__((weak)) int rt_target_hotkey(int vk) { (void)vk; return 0; }
+__attribute__((weak)) void rt_target_boot_status(void) {}
 int rt_fn_hook(Ctx *c, uint64_t off) {
 #ifdef WZM_TARGET_452
     extern int rt_fn_hook_452(Ctx *c, uint64_t off);

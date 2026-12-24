@@ -33,7 +33,7 @@ Open-source, version-decoupled static recompiler and cross-platform native runti
 
 ## Prerequisites
 
-- **macOS**:
+- **macOS** 14.4 or later:
   ```sh
   brew install llvm sdl2 molten-vk vulkan-loader pkg-config python
   ```
