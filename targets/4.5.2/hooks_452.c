@@ -56,6 +56,53 @@ static const char LUA_452_SKIP_FENCES[] =
 "  if status:GetValue(0)~=1 then status:SetValue(0,1); W0.held=(W0.held or 0)+1 end\n"
 "  return frame(...)\n"
 " end\n"
+" local function on_play(self, ev)\n"
+"  if ev and ev.name~='button_action' and ev.name~='touch_button_action' then\n"
+"   local inside = (ev.inside == true)\n"
+"   local px, py = ev.x or ev.unitsX, ev.y or ev.unitsY\n"
+"   if not inside and px and py and type(b.IsPositionInside)=='function' then\n"
+"    local ok,r = pcall(b.IsPositionInside, b, px, py); inside = (ok and r == true)\n"
+"   end\n"
+"   if not inside and px and py and type(b.getCurrentGlobalRect)=='function' then\n"
+"    local ok,l,t,r,bt = pcall(b.getCurrentGlobalRect, b)\n"
+"    if ok and l and t and r and bt and px>=l and px<=r and py>=t and py<=bt then inside=true end\n"
+"   end\n"
+"   if not inside and ev.unitsX and ev.unitsY and type(b.getCurrentGlobalRect)=='function' then\n"
+"    local ok,l,t,r,bt = pcall(b.getCurrentGlobalRect, b)\n"
+"    if ok and l and t and r and bt and ev.unitsX>=l and ev.unitsX<=r and ev.unitsY>=t and ev.unitsY<=bt then inside=true end\n"
+"   end\n"
+"   if not inside then return end\n"
+"  end\n"
+"  if not W0.play_req then W0.play_req = W0.next_match or 'nuketown tdm 5 2 2' end\n"
+"  return true\n"
+" end\n"
+" local function hook_tree(e, d)\n"
+"  if not e or d>8 then return end\n"
+"  pcall(function()\n"
+"   if type(e.registerEventHandler)=='function' then\n"
+"    e:registerEventHandler('button_action', on_play)\n"
+"    e:registerEventHandler('touch_button_action', on_play)\n"
+"   end\n"
+"   if type(e.addEventHandler)=='function' then\n"
+"    e:addEventHandler('touchend', on_play)\n"
+"    e:addEventHandler('leftmouseup', on_play)\n"
+"    e:addEventHandler('touch_up', on_play)\n"
+"   end\n"
+"  end)\n"
+"  local c=e:getFirstChild()\n"
+"  while c do hook_tree(c, d+1); c=c:getNextSibling() end\n"
+" end\n"
+" hook_tree(b, 0)\n"
+" pcall(function()\n"
+"  if LUI.primaryRoot and type(LUI.primaryRoot.addEventHandler)=='function' then\n"
+"   LUI.primaryRoot:addEventHandler('touchend', function(self, ev)\n"
+"    local fm=LUI.FlowManager; local st=fm and ((fm.GetMenuStack and fm.GetMenuStack()) or fm._menuStack)\n"
+"    if type(st)=='table' and #st==1 and tostring(st[1].name or st[1].id)=='xhash: #x040a9dff2cbd1b621' then\n"
+"     return on_play(b, ev)\n"
+"    end\n"
+"   end)\n"
+"  end\n"
+" end)\n"
 " return true\n"
 "end\n"
 "do local W0=rawget(_G,'_WZM')\n"
@@ -106,6 +153,25 @@ static const char LUA_452_SKIP_FENCES[] =
 "end\n"
 "local function fix()\n"
 " missing_helpers()\n"
+" local S=rawget(_G,'SOCIAL')\n"
+" if type(S)=='table' then\n"
+"  local sk; for k in pairs(S) do if tostring(k)=='xhash: #x0166b1673577a0458' then sk=k break end end\n"
+"  local so=sk and rawget(S,sk)\n"
+"  if type(so)=='function' and rawget(_G,'WZM_SOCIALFIX')~=so then\n"
+"   local wrapped=function(...)\n"
+"    local a,b=so(...)\n"
+"    if a~=nil then\n"
+"     local real=a\n"
+"     a=setmetatable({},{__index=function(_,k2)\n"
+"      if k2=='GetValue' then return function(_,c) local v=real:GetValue(c); if v==nil then return 0 end return v end end\n"
+"      local v=real[k2]; if type(v)=='function' then return function(_,...) return v(real,...) end end; return v\n"
+"     end})\n"
+"    end\n"
+"    return a,b\n"
+"   end\n"
+"   rawset(S,sk,wrapped); rawset(_G,'WZM_SOCIALFIX',wrapped)\n"
+"  end\n"
+" end\n"
 " local L=rawget(_G,'Lobby')\n"
 " if type(L)=='table' then\n"
 "  W.lobby=W.lobby or {}\n"
@@ -225,12 +291,59 @@ static const char LUA_452_MENU_STATUS[] =
 "local W0=rawget(_G,'_WZM')\n"
 "return 'menus=['..table.concat(s,',')..'] play='..tostring(W0 and W0.play)..' fences='..tostring(W0 and W0.n)\n";
 
+static const char LUA_452_POLL_PLAY[] =
+"local W0=rawget(_G,'_WZM')\n"
+"if W0 and W0.play_req then local r=W0.play_req; W0.play_req=nil; return r end\n"
+"local fm=LUI and LUI.FlowManager\n"
+"local st=fm and ((fm.GetMenuStack and fm.GetMenuStack()) or fm._menuStack or (LUI.primaryRoot and LUI.primaryRoot.flowManager and LUI.primaryRoot.flowManager._menuStack))\n"
+"if W0 and W0.play and type(st)=='table' and #st==1 and tostring(st[1].name or st[1].menuName or st[1].id)=='xhash: #x040a9dff2cbd1b621' then return 'HUB_READY' end\n"
+"return ''\n";
+
 extern void wzm452_bind_local_profile(Ctx *c);
 extern void wzm452_apply_gfx_dvars(void);
 extern void wzm452_poll_match_triggers(Ctx *c);
+extern void wzm452_capture_lua_assets(Ctx *c);
+extern void wzm452_queue_match(const char *map_name, const char *mode_name, int enemies, int allies, int diff);
 extern int  wzm452_match_fn_hook(Ctx *c, uint64_t off);
 extern int  wzm452_is_flow_active(void);
+extern int  wzm452_is_mp_active(void);
 extern volatile int rt_shot_request;
+
+static volatile int g_hub_play_ready;
+static volatile int g_ui_play_clicked;
+static volatile int g_ui_preset_idx;
+
+typedef struct { const char *map; const char *mode; const char *label; } PlayPreset452;
+static const PlayPreset452 g_presets_452[] = {
+    { "nuketown", "tdm",        "Nuketown (TDM)" },
+    { "crash",    "tdm",        "Crash (TDM)" },
+    { "shipment", "tdm",        "Shipment (TDM)" },
+    { "hardhat",  "tdm",        "Hardhat (TDM)" },
+    { "nuketown", "domination", "Nuketown (Domination)" },
+    { "crash",    "hardpoint",  "Crash (Hardpoint)" },
+};
+
+/* Handle direct mouse/touch clicks on the Main Menu PLAY and GAME MODES tiles. */
+int rt_target_touch(int action, int finger, float nx, float ny) {
+    if (finger != 0 || !g_hub_play_ready || wzm452_is_mp_active()) return 0;
+    /* Red >> PLAY << button occupies bottom-right ~[0.75..0.985, 0.795..0.97] */
+    if (nx >= 0.75f && nx <= 0.985f && ny >= 0.795f && ny <= 0.97f) {
+        if (action == 1) g_ui_play_clicked = 1;
+        return 1; /* swallow so native online matchmaking error dialog does not pop up */
+    }
+    /* GAME MODES tile directly above PLAY ~[0.75..0.985, 0.645..0.785]: cycle offline map/mode */
+    if (nx >= 0.75f && nx <= 0.985f && ny >= 0.645f && ny <= 0.785f) {
+        if (action == 1) {
+            int n = (int)(sizeof(g_presets_452) / sizeof(g_presets_452[0]));
+            int idx = (g_ui_preset_idx + 1) % n;
+            g_ui_preset_idx = idx;
+            fprintf(stderr, "[452-ui] GAME MODES selected: %s\n", g_presets_452[idx].label);
+            fflush(stderr);
+        }
+        return 1;
+    }
+    return 0;
+}
 
 static uint64_t g_lui_frames;
 static __thread int g_in_lua;
@@ -321,7 +434,8 @@ static int hook_log_on(void) {
     return g_hook_log;
 }
 
-static void run_lua_chunk_452(Ctx *c, uint64_t L, const char *src, const char *name) {
+static void run_lua_chunk_452_out(Ctx *c, uint64_t L, const char *src, const char *name, char *out, size_t outsz) {
+    if (out && outsz) out[0] = 0;
     if (!L || IsBadWritePtr((void *)(uintptr_t)L, 0x40)) return;
     uint64_t old_top = ld64(L + 0x28);
     uint64_t limit   = ld64(L + 0x30);
@@ -357,8 +471,8 @@ static void run_lua_chunk_452(Ctx *c, uint64_t L, const char *src, const char *n
     if (sptr && !IsBadReadPtr((void *)(uintptr_t)sptr, 1)) {
         const char *msg = (const char *)(uintptr_t)sptr;
         if (msg[0]) {
-            fprintf(stderr, "[452-lua] %s (load=%d pcall=%d): %.200s\n", name, load_rc, pcall_rc, msg);
-            fflush(stderr);
+            if (out && outsz) snprintf(out, outsz, "%s", msg);
+            else { fprintf(stderr, "[452-lua] %s (load=%d pcall=%d): %.200s\n", name, load_rc, pcall_rc, msg); fflush(stderr); }
         }
     } else if (load_rc != 0 || pcall_rc != 0) {
         fprintf(stderr, "[452-lua] %s failed (load=%d pcall=%d)\n", name, load_rc, pcall_rc);
@@ -369,6 +483,9 @@ static void run_lua_chunk_452(Ctx *c, uint64_t L, const char *src, const char *n
     rt_gfree(gsrc);
     rt_gfree(gname);
     *c = saved;
+}
+static void run_lua_chunk_452(Ctx *c, uint64_t L, const char *src, const char *name) {
+    run_lua_chunk_452_out(c, L, src, name, NULL, 0);
 }
 
 static uint64_t get_lua_state_452(void) {
@@ -467,12 +584,41 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         check_auto_shot_452(g_lui_frames);
         wzm452_poll_match_triggers(c);
         if (!g_in_lua && (g_lui_frames == 1 || (g_lui_frames % 15) == 0)) {
+            if (g_lui_frames == 60) wzm452_capture_lua_assets(c);
             uint64_t L = get_lua_state_452();
             if (L) {
                 g_in_lua = 1;
                 run_lua_chunk_452(c, L, LUA_452_SKIP_FENCES, "wzm452_fences");
+                {
+                    char play_req[128] = {0};
+                    run_lua_chunk_452_out(c, L, LUA_452_POLL_PLAY, "wzm452_play_poll", play_req, sizeof play_req);
+                    if (!strcmp(play_req, "HUB_READY")) {
+                        g_hub_play_ready = 1;
+                        play_req[0] = 0;
+                    } else if (play_req[0] == 0) {
+                        g_hub_play_ready = 0;
+                    }
+                    if (!play_req[0] && g_ui_play_clicked) {
+                        g_ui_play_clicked = 0;
+                        const PlayPreset452 *p = &g_presets_452[g_ui_preset_idx];
+                        snprintf(play_req, sizeof play_req, "%s %s 5 2 2", p->map, p->mode);
+                    }
+                    if (play_req[0]) {
+                        char map[32] = "nuketown", mode[32] = "tdm";
+                        int en = 5, al = 2, df = 2;
+                        sscanf(play_req, "%31s %31s %d %d %d", map, mode, &en, &al, &df);
+                        g_hub_play_ready = 0;
+                        fprintf(stderr, "[452-ui] PLAY button clicked -> launching %s (%s)\n", map, mode);
+                        fflush(stderr);
+                        g_in_lua = 0;
+                        wzm452_before_match_lua(c);
+                        wzm452_capture_lua_assets(c);
+                        wzm452_queue_match(map, mode, en, al, df);
+                        g_in_lua = 1;
+                    }
+                }
                 wzm452_bind_local_profile(c);
-                if (!wzm452_is_flow_active()) {
+                if (!wzm452_is_mp_active()) {
                     run_lua_chunk_452(c, L, LUA_452_UNLOCKS, "wzm452_unlocks");
                     run_lua_chunk_452(c, L, LUA_452_SEED_LOADOUTS, "wzm452_loadouts");
                 }
