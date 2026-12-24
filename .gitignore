@@ -27,8 +27,17 @@ _toolchain/
 *.out
 __pycache__/
 *.pyc
+.pytest_cache/
 .DS_Store
 wzm_settings.ini
 wzm_log.txt
 encrypted_calls.txt
 missing_entries.txt
+# Environment & IDE configs
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+*.swp
+*.swo

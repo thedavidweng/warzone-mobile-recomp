@@ -1,0 +1,29 @@
+[tools]
+hk = "2.16.0"
+"github:jdx/arbitre" = "3.1.0"
+zizmor = "1.33.1"
+
+[hooks]
+postinstall = "hk install --mise"
+
+[tasks.check-hygiene]
+run = """
+bad=$(git ls-files | grep -E '\\.(apk|apks|apkm|xapk|so|ff|xpak|shard|profdata|profraw)$|^gen/' || true)
+if [ -n "$bad" ]; then
+  echo "Proprietary or generated files tracked in git:"
+  echo "$bad"
+  exit 1
+fi
+"""
+
+[tasks.lint-workflows]
+run = """
+arbitre --profile default .github/workflows/*.yml
+zizmor --no-online-audits .github/workflows
+"""
+
+[tasks.test]
+run = "python3 -m unittest discover -s tests/integration -p 'test_*.py' -v"
+
+[tasks.gate]
+run = ["mise run check-hygiene ::: lint-workflows ::: test"]

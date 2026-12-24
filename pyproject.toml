@@ -1,0 +1,37 @@
+[project]
+name = "warzone-mobile-recomp"
+version = "0.1.0"
+description = "Open-source, version-decoupled static recompiler and cross-platform native runtime for Call of Duty: Warzone Mobile (Android ARM64)."
+requires-python = ">=3.10"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+extend-exclude = ["gen", "build", "output", "work", "_toolchain", ".scratch"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "B", "UP"]
+ignore = [
+  "E401",  # multiple imports on one line in legacy translator code
+  "E501",  # long lines in disassembly tables / generated C templates
+  "E701",  # multiple statements on one line (compact decoder branches)
+  "E702",  # semicolon-separated statements in compact decoder loops
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+warn_unused_configs = true
+exclude = ["^(gen|build|output|work|_toolchain|\\.scratch)/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --durations=10"

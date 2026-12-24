@@ -1,0 +1,16 @@
+name: Feature request
+description: Propose a new feature, target version, or runtime improvement
+labels: ["type: feature"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Proposal
+      description: Describe what you want to add and why it is useful.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Affected modules
+      description: Which directories are affected (recompiler/, runtime/, targets/, tools/)?
