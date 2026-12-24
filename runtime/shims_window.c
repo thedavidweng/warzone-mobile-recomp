@@ -155,6 +155,9 @@ static void tq_add(const RtInputEv *ev) {
 static void tq_touch_g(int action, int finger, float x, float y, int64_t due) {   /* x, y in the game's window pixels */
     { static int np = 0; if (np < 20 && action != 2) { np++; fprintf(stderr, "[window] finger %d %s at %.0f,%.0f\n", finger,
           action == 0 ? "down" : action == 1 ? "up" : "cancel", x, y); } }
+    extern int rt_target_touch(int action, int finger, float nx, float ny) __attribute__((weak));
+    if (rt_target_touch && win_w > 0 && win_h > 0 && action != 2 &&
+        rt_target_touch(action, finger, x / (float)win_w, y / (float)win_h)) return;
     RtInputEv e = { 0 }; e.type = RT_IN_TOUCH; e.action = action; e.id = finger; e.x = x; e.y = y; e.t_ms = now_ms_(); e.due_ms = due ? due : e.t_ms;
     tq_add(&e);
 }

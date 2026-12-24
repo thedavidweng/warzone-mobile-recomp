@@ -240,7 +240,16 @@ static void lx_event(const SDL_Event *e) {
     case SDL_WINDOWEVENT:
         switch (e->window.event) {
         case SDL_WINDOWEVENT_CLOSE: lx_close(); break;
-        case SDL_WINDOWEVENT_SIZE_CHANGED: lx_client_size(); break;
+        case SDL_WINDOWEVENT_SIZE_CHANGED:
+        case SDL_WINDOWEVENT_RESIZED: {
+            int pw = cl_w, ph = cl_h;
+            lx_client_size();
+            if (cl_w > 0 && cl_h > 0 && (cl_w != pw || cl_h != ph)) {
+                fs_prev_w = pw; fs_prev_h = ph;
+                win_resize_gen++;
+            }
+            break;
+        }
         case SDL_WINDOWEVENT_FOCUS_LOST: case SDL_WINDOWEVENT_MINIMIZED:
             memset((void *)lx_keys, 0, sizeof lx_keys); lx_touch_cancel(0, 0);
             /* fall through */
@@ -354,9 +363,23 @@ static void *lx_window_thread(void *arg) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
         fprintf(stderr, "[window] SDL_Init failed: %s\n", SDL_GetError()); lx_ready(); return NULL; }
     lx_ev_kbm = SDL_RegisterEvents(2); if (lx_ev_kbm != (Uint32)-1) lx_ev_warp = lx_ev_kbm + 1;
-    Uint32 fl = SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN | (win_borderless ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-    SDL_Window *w = SDL_CreateWindow("Warzone Mobile (recompiled)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, fl);
+    Uint32 fl = SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | (win_borderless ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    int init_w = win_w, init_h = win_h;
+    if (!win_borderless) {
+        SDL_Rect ub;
+        if (SDL_GetDisplayUsableBounds(0, &ub) == 0 && ub.w > 320 && ub.h > 200) {
+            int max_w = ub.w - 32, max_h = ub.h - 48;
+            if (init_w > max_w || init_h > max_h) {
+                double k = (double)max_w / init_w < (double)max_h / init_h ? (double)max_w / init_w : (double)max_h / init_h;
+                init_w = ((int)(init_w * k)) & ~1;
+                init_h = ((int)(init_h * k)) & ~1;
+                fprintf(stderr, "[window] fitting %dx%d into display usable bounds %dx%d -> %dx%d\n", win_w, win_h, ub.w, ub.h, init_w, init_h);
+            }
+        }
+    }
+    SDL_Window *w = SDL_CreateWindow("Warzone Mobile (recompiled)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, init_w, init_h, fl);
     if (!w) { fprintf(stderr, "[window] SDL_CreateWindow failed: %s\n", SDL_GetError()); lx_ready(); return NULL; }
+    SDL_SetWindowMinimumSize(w, 640, 360);
     { int dw = 0, dh = 0; SDL_Vulkan_GetDrawableSize(w, &dw, &dh);
       if (dw > 0 && dh > 0 && (dw != win_w || dh != win_h)) {
           fprintf(stderr, "[window] drawable area is %dx%d (asked %dx%d): the game is told the real size\n", dw, dh, win_w, win_h);

@@ -4168,15 +4168,14 @@ static void h_queue_present(Ctx *c) {   /* (queue, pPresentInfo) */
     static uint64_t pshot_wait;
     if (rt_shot_request && !ncmd) { rt_shot_request = 0; pthread_mutex_lock(&vk_mu); plain_shot(A(0), pi, &pshot_wait); pthread_mutex_unlock(&vk_mu); }
     VkResult pr = ((VkResult (*)(uint64_t, void *))ENT()->host)(A(0), pi);
-    {   /* F11 switched the window: if the driver still takes frames of the old size, report the swapchain out of date
-         * (as most drivers do), so the game makes one for the new size (h_create_swapchain). Only for a swapchain of
-         * the size from before the switch, and at most 60 times per switch. */
-        extern int rt_window_resize_gen(void); extern void rt_window_client_size(int *, int *), rt_window_prev_size(int *, int *);
-        static int seen_gen, forced; int g = rt_window_resize_gen();
-        if (g != seen_gen) { seen_gen = g; forced = 0; }
+    {   /* Window resized or F11 fullscreen toggled: if the swapchain still has the old size, report OUT_OF_DATE
+         * so the game recreates the swapchain and VSwap scales to the new client area. */
+        extern int rt_window_resize_gen(void); extern void rt_window_client_size(int *, int *);
+        static int seen_gen, last_cw, last_ch, forced; int g = rt_window_resize_gen();
+        int cw = 0, ch = 0; rt_window_client_size(&cw, &ch);
+        if (g != seen_gen || cw != last_cw || ch != last_ch) { seen_gen = g; last_cw = cw; last_ch = ch; forced = 0; }
         if (g && (pr == 0 || pr == 1000001003) && rw0 && forced < 60) {
-            int cw, ch, pw, ph; rt_window_client_size(&cw, &ch); rt_window_prev_size(&pw, &ph);
-            if (cw > 0 && ch > 0 && ((int)rw0 != cw || (int)rh0 != ch) && (int)rw0 == pw && (int)rh0 == ph) {
+            if (cw > 0 && ch > 0 && ((int)rw0 != cw || (int)rh0 != ch)) {
                 if (!forced) { fprintf(stderr, "[vk] window now %dx%d, swapchain %ux%u: out of date, the game makes a new one\n", cw, ch, rw0, rh0); fflush(stderr); }
                 forced++; pr = (VkResult)-1000001004;   /* VK_ERROR_OUT_OF_DATE_KHR */
             }
