@@ -3733,8 +3733,8 @@ void rt_vk_scene_size(int *w, int *h) { *w = (int)(scene_rt_w ? scene_rt_w : ren
 void rt_vk_note_scene_rt(uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage) {
     static uint32_t last_w, last_h;
     static int nlog;
-    if ((usage & 0x20u) || (w != last_w || h != last_h)) {
-        if ((uint64_t)w * h >= (uint64_t)scene_rt_w * scene_rt_h || (usage & 0x20u)) {
+    if (w != last_w || h != last_h) {
+        if ((uint64_t)w * h >= (uint64_t)scene_rt_w * scene_rt_h) {
             scene_rt_w = w; scene_rt_h = h;
         }
         if ((w != last_w || h != last_h) && nlog < 24) {

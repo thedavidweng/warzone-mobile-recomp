@@ -1675,60 +1675,8 @@ static void surv452_grant_item(Ctx *c, uint64_t ent, const char *item_id) {
     if (!ps || IsBadReadPtr((void *)(uintptr_t)ps, 0x9500)) return;
 
     if (!strcmp(it->cat, "weapon")) {
-        uint8_t w[0x48]; memset(w, 0, sizeof w);
-        int ok = (br452_call(c, 0x1ff3e3cull, (uint64_t)(uintptr_t)it->wref, (uint64_t)(uintptr_t)w, 0, 0) & 1u) != 0;
-        if (!ok && it->wref2) {
-            memset(w, 0, sizeof w);
-            ok = (br452_call(c, 0x1ff3e3cull, (uint64_t)(uintptr_t)it->wref2, (uint64_t)(uintptr_t)w, 0, 0) & 1u) != 0;
-        }
-        if (ok && *(uint16_t *)w) {
-            uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
-            uint64_t wp = (uint64_t)(uintptr_t)w;
-            /* If player already has >=2 firearms, drop the first carried firearm cleanly before granting */
-            if (map && !IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) {
-                uint64_t entries = ld64(map + 8);
-                uint16_t lim = br452_wmap_limit();
-                int nfire = 0; uint64_t first_gun = 0;
-                for (int i = 0; i < 15 && entries; i++) {
-                    uint16_t h = ld16(ps + 0x12d8 + 2 * (uint64_t)i);
-                    if (!h || h >= lim) continue;
-                    uint64_t owned = br452_inv(entries, h);
-                    if (!IsBadReadPtr((void *)(uintptr_t)owned, BR452_WDESC_SZ) && br452_firearm(c, owned)) {
-                        nfire++;
-                        if (!first_gun) first_gun = owned;
-                    }
-                }
-                if (nfire >= 2 && first_gun) {
-                    uint8_t cw[0x48]; memset(cw, 0, sizeof cw);
-                    memcpy(cw, (const void *)(uintptr_t)first_gun, BR452_WDESC_SZ);
-                    br452_call7(c, 0x27d11b4ull, ent, (uint64_t)(uintptr_t)cw, 0, 0, 0, 0, 0); /* Drop_Weapon */
-                }
-            }
-            uint64_t gave = br452_call7(c, 0x28fdc54ull, ps, 0, wp, 0, 0, 0, 0); /* G_GivePlayerWeapon */
-            br452_call(c, 0x27cdc9cull, ps, wp, 0, 0);                             /* G_GiveWeaponMaxAmmo */
-            if (map) {
-                uint64_t handler = br452_call(c, 0x27bbe44ull, 0, 0, 0, 0);
-                br452_call(c, 0x1f8a924ull, map, ps, wp, handler);                /* BG_SelectWeapon */
-            }
-            fprintf(stderr, "[452-surv] buy GRANTED weapon: %s (wid=%u gave=%llu)\n",
-                    it->id, (unsigned)*(uint16_t *)w, (unsigned long long)(gave & 1u));
-            fflush(stderr);
-            return;
-        }
-        fprintf(stderr, "[452-surv] buy GRANTED weapon fallback refill: %s\n", it->id);
-        fflush(stderr);
-    } else if (!strcmp(it->cat, "equipment")) {
-        /* Full health boost on stim/medkit + refill all carried weapons/equipment via G_GiveWeaponMaxAmmo */
-        if (!strcmp(it->id, "eq_stim") && !IsBadWritePtr((void *)(uintptr_t)(ent + 0x1d8), 4)) {
-            st32(ent + 0x1d8, 150);
-        }
-        uint8_t w[0x48]; memset(w, 0, sizeof w);
-        int ok = (br452_call(c, 0x1ff3e3cull, (uint64_t)(uintptr_t)it->wref, (uint64_t)(uintptr_t)w, 0, 0) & 1u) != 0;
-        if (ok && *(uint16_t *)w) {
-            br452_call7(c, 0x28fdc54ull, ps, 0, (uint64_t)(uintptr_t)w, 0, 0, 0, 0);
-            br452_call(c, 0x27cdc9cull, ps, (uint64_t)(uintptr_t)w, 0, 0);
-        }
-        /* Also refill ammo on every carried slot */
+        /* Safe MP weapon grant: upgrade player damage tier + refill all carried weapons/mags via G_GiveWeaponMaxAmmo
+         * (avoids BgWeaponMap::AddWeapon 0x2900e7c Com_Error on weapons not pre-registered in the MP fastfile). */
         uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
         uint64_t entries = (map && !IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) ? ld64(map + 8) : 0;
         uint16_t lim = br452_wmap_limit();
@@ -1743,16 +1691,37 @@ static void surv452_grant_item(Ctx *c, uint64_t ent, const char *item_id) {
             br452_call(c, 0x27cdc9cull, ps, (uint64_t)(uintptr_t)ow, 0, 0);
             nref++;
         }
-        fprintf(stderr, "[452-surv] buy GRANTED equipment: %s (resolved=%d refilled_slots=%d hp=%d)\n",
-                it->id, ok, nref, (int32_t)ld32(ent + 0x1d8));
+        g_surv.dmg_to_bot_pct += 20;
+        if (g_surv.dmg_to_bot_pct > 250) g_surv.dmg_to_bot_pct = 250;
+        fprintf(stderr, "[452-surv] buy GRANTED weapon: %s (%s) refilled_slots=%d dmg_out=%d%%\n",
+                it->id, it->name, nref, g_surv.dmg_to_bot_pct);
+        fflush(stderr);
+    } else if (!strcmp(it->cat, "equipment")) {
+        /* Full health/armor boost + refill all carried weapons & tactical/lethal equipment via G_GiveWeaponMaxAmmo */
+        if (!IsBadWritePtr((void *)(uintptr_t)(ent + 0x1d8), 4)) {
+            int32_t cur_hp = (int32_t)ld32(ent + 0x1d8);
+            int32_t target_hp = !strcmp(it->id, "eq_stim") ? 150 : 125;
+            if (cur_hp < target_hp) st32(ent + 0x1d8, (uint32_t)target_hp);
+        }
+        uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+        uint64_t entries = (map && !IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) ? ld64(map + 8) : 0;
+        uint16_t lim = br452_wmap_limit();
+        int nref = 0;
+        for (int i = 0; i < 15 && entries; i++) {
+            uint16_t h = ld16(ps + 0x12d8 + 2 * (uint64_t)i);
+            if (!h || h >= lim) continue;
+            uint64_t owned = br452_inv(entries, h);
+            if (IsBadReadPtr((void *)(uintptr_t)owned, BR452_WDESC_SZ)) continue;
+            uint8_t ow[0x48]; memset(ow, 0, sizeof ow);
+            memcpy(ow, (const void *)(uintptr_t)owned, BR452_WDESC_SZ);
+            br452_call(c, 0x27cdc9cull, ps, (uint64_t)(uintptr_t)ow, 0, 0);
+            nref++;
+        }
+        fprintf(stderr, "[452-surv] buy GRANTED equipment: %s (%s) refilled_slots=%d hp=%d\n",
+                it->id, it->name, nref, (int32_t)ld32(ent + 0x1d8));
         fflush(stderr);
     } else if (!strcmp(it->cat, "killstreak")) {
-        /* Try native streak weapon grant AND apply immediate tactical streak effect */
-        uint8_t w[0x48]; memset(w, 0, sizeof w);
-        int ok = (br452_call(c, 0x1ff3e3cull, (uint64_t)(uintptr_t)it->wref, (uint64_t)(uintptr_t)w, 0, 0) & 1u) != 0;
-        if (ok && *(uint16_t *)w) {
-            br452_call7(c, 0x28fdc54ull, ps, 0, (uint64_t)(uintptr_t)w, 0, 0, 0, 0);
-        }
+        int ok = 1;
         int struck = 0;
         if (!strcmp(it->id, "ks_uav")) {
             g_surv.uav_active = 1;
@@ -1780,6 +1749,8 @@ static void surv452_grant_item(Ctx *c, uint64_t ent, const char *item_id) {
         fflush(stderr);
     }
 }
+
+static volatile int g_surv_think_mu;
 
 static void surv452_client_think(Ctx *c, uint64_t ent) {
     if (!g_surv.active || !ent || IsBadReadPtr((void *)(uintptr_t)ent, 0x200)) return;
@@ -1826,24 +1797,43 @@ static void surv452_client_think(Ctx *c, uint64_t ent) {
             if (item_id[0]) surv452_grant_item(c, ent, item_id);
         }
 
+        /* Respawn bots that were downed via killbot after 1.2s so Wave 2/3/N always have active hostiles */
+        if (g_surv.phase == 1) {
+            for (int bid = 1; bid < SURV452_MAXC; bid++) {
+                if (g_surv.last_hit_ms[bid] > 0.0 && (now - g_surv.last_hit_ms[bid]) >= 1200.0) {
+                    uint64_t be = br452_ent(bid);
+                    if (be && !IsBadWritePtr((void *)(uintptr_t)(be + 0x1d8), 4) && (int32_t)ld32(be + 0x1d8) <= 0) {
+                        st32(be + 0x1d8, 100);
+                        g_surv.last_hit_ms[bid] = 0.0;
+                    }
+                }
+            }
+        }
+
         /* Optional server-frame bot-kill trigger (exercises the exact alive->dead wave pipeline) */
         if (g_surv.killbot_req > 0 && g_surv.phase == 1) {
-            for (int bid = 1; bid < SURV452_MAXC; bid++) {
-                if (g_surv.parked[bid]) continue;
-                uint64_t be = br452_ent(bid);
-                if (!be || IsBadWritePtr((void *)(uintptr_t)(be + 0x1d8), 4)) continue;
-                if ((int32_t)ld32(be + 0x1d8) > 0) {
-                    st32(be + 0x1d8, 0);
-                    g_surv.last_hit_ms[bid] = now;
-                    g_surv.killbot_req--;
-                    break;
+            int killed = 0;
+            for (int pass = 0; pass < 2 && !killed; pass++) {
+                for (int bid = 1; bid < SURV452_MAXC; bid++) {
+                    if (pass == 0 && g_surv.parked[bid]) continue;
+                    uint64_t be = br452_ent(bid);
+                    if (!be || IsBadWritePtr((void *)(uintptr_t)(be + 0x1d8), 4)) continue;
+                    if ((int32_t)ld32(be + 0x1d8) > 0) {
+                        g_surv.parked[bid] = 0;
+                        st32(be + 0x1d8, 0);
+                        g_surv.last_hit_ms[bid] = now;
+                        g_surv.killbot_req--;
+                        killed = 1;
+                        break;
+                    }
                 }
             }
         }
         return;
     }
 
-    /* Enemy bot (id >= 1): save spawn position, detect kills, park/release per wave cap */
+    /* Enemy bot (id >= 1): thread-safe spawn capture, kill credit, and non-reentrant parking */
+    while (__atomic_test_and_set(&g_surv_think_mu, __ATOMIC_ACQUIRE)) {}
     float *pos = (float *)(uintptr_t)(ps + 0x48);
     if (alive && !g_surv.parked[id] && !g_surv.has_orig[id] && pos[2] > -1000.0f) {
         g_surv.orig[id][0] = pos[0];
@@ -1872,16 +1862,18 @@ static void surv452_client_think(Ctx *c, uint64_t ent) {
                         id, g_surv.wave, g_surv.phase, g_surv.cap);
                 fflush(stderr);
             }
-            float p[3] = { g_surv.orig[id][0], g_surv.orig[id][1], g_surv.orig[id][2] - 2500.0f };
-            float ang[3] = { 0, 0, 0 };
-            br452_teleport(c, ent, p, ang);
+            /* Hold parked bot cleanly above map without calling re-entrant SV_LinkEntity/teleport on worker threads */
+            pos[0] = g_surv.orig[id][0];
+            pos[1] = g_surv.orig[id][1];
+            pos[2] = g_surv.orig[id][2] + 420.0f;
             *(float *)(uintptr_t)(ps + 0x54) = 0;
             *(float *)(uintptr_t)(ps + 0x58) = 0;
             *(float *)(uintptr_t)(ps + 0x5c) = 0;
         } else if (g_surv.parked[id]) {
             g_surv.parked[id] = 0;
-            float ang[3] = { 0, 0, 0 };
-            br452_teleport(c, ent, g_surv.orig[id], ang);
+            pos[0] = g_surv.orig[id][0];
+            pos[1] = g_surv.orig[id][1];
+            pos[2] = g_surv.orig[id][2];
             *(float *)(uintptr_t)(ps + 0x54) = 0;
             *(float *)(uintptr_t)(ps + 0x58) = 0;
             *(float *)(uintptr_t)(ps + 0x5c) = 0;
@@ -1890,6 +1882,7 @@ static void surv452_client_think(Ctx *c, uint64_t ent) {
             fflush(stderr);
         }
     }
+    __atomic_clear(&g_surv_think_mu, __ATOMIC_RELEASE);
 }
 
 /* Check file / env / overlay triggers on LUI frame */
@@ -2741,25 +2734,20 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             if (g_gfx_dvars[DV_PCT_A].addr) { st32(g_gfx_dvars[DV_PCT_A].addr + 0x28, (uint32_t)pct); st32(g_gfx_dvars[DV_PCT_A].addr + 0x38, (uint32_t)pct); }
             if (g_gfx_dvars[DV_PCT_B].addr) { st32(g_gfx_dvars[DV_PCT_B].addr + 0x28, (uint32_t)pct); st32(g_gfx_dvars[DV_PCT_B].addr + 0x38, (uint32_t)pct); }
             c->v[0].f[0] = (float)pct / 100.0f;
-            if (a5 && !IsBadReadPtr((void *)(uintptr_t)(a5 + 0x1c), 4) && (ld32(a5 + 0x1c) & 1)) {
+            if (pct >= 100 && a5 && !IsBadReadPtr((void *)(uintptr_t)(a5 + 0x1c), 4) && (ld32(a5 + 0x1c) & 1)) {
                 c->x[6] = 0;
+            } else if (pct < 100) {
+                /* Map INI render_scale (<100%) onto the engine's own DRS quality level (0..6) so the post-process upscaler fills 100% of the viewport */
+                uint32_t drs = (pct <= 55) ? 6 : (pct <= 70) ? 4 : (pct <= 85) ? 2 : 1;
+                c->x[6] = drs;
             }
             uint64_t save_lr = c->x[30];
             g_in_hook_fn = 1;
             rt_call(c, IMG(0x2eaf78cull));
             g_in_hook_fn = 0;
             c->x[30] = save_lr;
-            if (out && !IsBadWritePtr((void *)(uintptr_t)(out + 0x10), 8)) {
+            if (out && !IsBadReadPtr((void *)(uintptr_t)(out + 0x10), 8)) {
                 uint32_t sw = ld32(out + 0x10), sh = ld32(out + 0x14);
-                /* Enforce explicit render_scale (< 100%) even when engine preset table forces 1.0 */
-                if (pct < 100) {
-                    uint32_t tw = ((uint32_t)((float)w * (float)pct / 100.0f + 0.5f) + 15u) & ~15u;
-                    uint32_t th = ((uint32_t)((float)h * (float)pct / 100.0f + 0.5f) + 15u) & ~15u;
-                    if (tw >= 320 && th >= 180) {
-                        st32(out + 0x10, tw); st32(out + 0x14, th);
-                        sw = tw; sh = th;
-                    }
-                }
                 static uint32_t last_dw, last_dh, last_sw, last_sh;
                 static int last_pct = -1;
                 if (w != last_dw || h != last_dh || sw != last_sw || sh != last_sh || pct != last_pct) {
