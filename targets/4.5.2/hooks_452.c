@@ -3,6 +3,7 @@
  * and local static analysis of libgame.so (sha256 c8f5e9df...b7d7). */
 #include "rt.h"
 #include "rt_dev.h"
+#include "wzm_surv_lua.h"
 #ifndef _WIN32
 #include "linux_compat.h"
 #endif
@@ -485,6 +486,35 @@ extern int  wzm452_is_flow_active(void);
 extern int  wzm452_is_mp_active(void);
 extern int  wzm452_is_in_match(void);
 extern void rt_kbm_command(const char *key, const char *val);
+extern void rt_gfx_command(const char *cmd);
+extern void wzm452_surv_cmd(const char *cmd);
+extern void wzm452_lan_cmd(const char *cmd);
+extern int  wzm452_surv_state_lua(char *buf, size_t cap);
+extern int  wzm452_wanted_fov(void);
+extern int  wzm452_consume_fov_dirty(void);
+
+/* 4.5.2 Lua result-line channel: parses newline-delimited set:, surv:, lan:, log: directives */
+static void dispatch_lua_lines_452(const char *res) {
+    if (!res || !res[0]) return;
+    char buf[4096];
+    snprintf(buf, sizeof buf, "%s", res);
+    for (char *p = buf; *p; ) {
+        char *nl = strchr(p, '\n');
+        if (nl) *nl = 0;
+        if (*p == '\r') p++;
+        size_t L = strlen(p);
+        while (L > 0 && (p[L - 1] == '\r' || p[L - 1] == ' ')) p[--L] = 0;
+        if (L > 0) {
+            if (!strncmp(p, "set:", 4))       rt_gfx_command(p + 4);
+            else if (!strncmp(p, "surv:", 5)) wzm452_surv_cmd(p + 5);
+            else if (!strncmp(p, "lan:", 4))  wzm452_lan_cmd(p + 4);
+            else if (!strncmp(p, "log:", 4))  { fprintf(stderr, "[452-lua] %s\n", p + 4); fflush(stderr); }
+            /* unknown lines are safely ignored */
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+}
 
 static volatile int g_hub_play_ready;
 static volatile int g_ui_play_clicked;
@@ -785,28 +815,85 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
 #endif
         wzm452_poll_match_triggers(c);
         int in_match = wzm452_is_in_match();
-        if (!g_in_lua && (g_lui_frames == 1 || (g_lui_frames % (in_match ? 20 : 15)) == 0)) {
+        if (!g_in_lua && (g_lui_frames == 1 || (g_lui_frames % (in_match ? 10 : 15)) == 0)) {
             if (g_lui_frames == 60) wzm452_capture_lua_assets(c);
             uint64_t L = get_lua_state_452();
             if (L) {
                 static uint64_t s_init_L;
                 static int s_setup_done, s_pause_open;
                 g_in_lua = 1;
+                /* Optional live Lua directive file trigger (wzm_lua_cmd.flag) for result-line verification */
+                {
+                    FILE *lf = fopen("wzm_lua_cmd.flag", "rb");
+                    if (lf) {
+                        char lsrc[2048];
+                        size_t nr = fread(lsrc, 1, sizeof lsrc - 1, lf);
+                        fclose(lf);
+                        remove("wzm_lua_cmd.flag");
+                        lsrc[nr] = 0;
+                        if (nr > 0) {
+                            char lout[4096] = {0};
+                            run_lua_chunk_452_out(c, L, lsrc, "wzm452_cmd", lout, sizeof lout);
+                            dispatch_lua_lines_452(lout);
+                        }
+                    }
+                }
+                /* Apply INI/Overlay FOV via Lua OPTIONS_DATA_GENERATED.options.FOVMobile whenever dirty */
+                if (wzm452_consume_fov_dirty()) {
+                    char fsrc[512], fout[256] = {0};
+                    int want_fov = wzm452_wanted_fov();
+                    snprintf(fsrc, sizeof fsrc,
+                        "local ok,msg=pcall(function() "
+                        "local O=OPTIONS_DATA_GENERATED and OPTIONS_DATA_GENERATED.options and OPTIONS_DATA_GENERATED.options.FOVMobile "
+                        "if O and OPTIONS and OPTIONS.GetOptionDvarOrProfileDataSetter then "
+                        " local _,raw=debug.getupvalue(OPTIONS.GetOptionDvarOrProfileDataSetter(O),1) "
+                        " if type(raw)=='function' then raw(O,0,%d); return 'log:fov applied='..%d end "
+                        "end "
+                        "if Engine and Engine.SetProfileData then Engine.SetProfileData('TargetHorizontalFoV',%d,0); return 'log:fov profile='..%d end "
+                        "return '' end) return ok and (msg or '') or ''",
+                        want_fov, want_fov, want_fov, want_fov);
+                    run_lua_chunk_452_out(c, L, fsrc, "wzm452_fov", fout, sizeof fout);
+                    dispatch_lua_lines_452(fout);
+                }
                 if (in_match) {
-                    /* In-match: after post-enter UI restart creates a fresh Lua state L, install the offline
-                     * SOCIAL/fence guards once so HUD widgets do not loop-throw Lua errors; otherwise only
-                     * run the tiny pause-menu check so Esc frees/recaptures the mouse cursor. */
                     static uint64_t s_match_L;
                     if (L != s_match_L) {
                         s_match_L = L;
                         run_lua_chunk_452(c, L, LUA_452_SKIP_FENCES, "wzm452_fences");
+                        if (wzm_surv_lua_len > 0) {
+                            char sout[1024] = {0};
+                            run_lua_chunk_452_out(c, L, (const char *)wzm_surv_lua, "wzmSurvival.lua", sout, sizeof sout);
+                            dispatch_lua_lines_452(sout);
+                        }
+                        if (wzm_shop_lua_len > 0) {
+                            char sout[1024] = {0};
+                            run_lua_chunk_452_out(c, L, (const char *)wzm_shop_lua, "wzmShop.lua", sout, sizeof sout);
+                            dispatch_lua_lines_452(sout);
+                        }
+                    }
+                    /* Tick embedded Survival HUD, BO6 Shop, and Console HUD touch-widget filter */
+                    {
+                        char st_tbl[768], tsrc[1024], tout[4096] = {0};
+                        wzm452_surv_state_lua(st_tbl, sizeof st_tbl);
+                        snprintf(tsrc, sizeof tsrc,
+                            "local S=rawget(_G,'WZMSurvival452') "
+                            "if type(S)=='table' and type(S.tick)=='function' then return S.tick(%s) end return ''",
+                            st_tbl);
+                        run_lua_chunk_452_out(c, L, tsrc, "wzm452_surv_tick", tout, sizeof tout);
+                        dispatch_lua_lines_452(tout);
                     }
                     char po[8] = {0};
                     run_lua_chunk_452_out(c, L, LUA_452_PAUSE_CHECK, "wzm452_pause", po, sizeof po);
                     int open = (po[0] == '1');
+                    /* Only release menu_open when pause menu closes if BO6 shop is not currently open */
                     if (open != s_pause_open) {
                         s_pause_open = open;
-                        rt_kbm_command("menu_open", open ? "1" : "0");
+                        if (open) rt_kbm_command("menu_open", "1");
+                        else {
+                            char sop[8] = {0};
+                            run_lua_chunk_452_out(c, L, "local H=rawget(_G,'WZMShop452') return (H and H.open) and '1' or '0'", "wzm452_shop_open", sop, sizeof sop);
+                            if (sop[0] != '1') rt_kbm_command("menu_open", "0");
+                        }
                     }
                     s_init_L = 0;
                     s_setup_done = 0;
