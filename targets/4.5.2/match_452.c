@@ -78,7 +78,7 @@ static volatile int g_pending_match;
 static volatile int g_pending_lobby;
 static volatile int g_lobby_clean_return;
 static volatile int g_is_br;
-static uint8_t g_req_mode_idx = 11; /* 11=mp_mgl (MP), 9=mp_mgl_br (BR) */
+static uint8_t g_req_mode_idx = 11; /* 11=mp_mgl (MP), 10=br_mgl (BR) */
 static uint32_t g_saved_fe_flag = 1;
 static uint8_t g_saved_fe_byte = 1;
 static char g_req_map[64] = "mp_mgl_nuketown";
@@ -141,12 +141,17 @@ int wzm452_queue_lobby(void) {
     return 1;
 }
 
+static void surv452_reset(int arm);
+
+int wzm452_is_in_match(void);
+
 int wzm452_queue_match(const char *map_id, const char *mode_id, int enemies, int allies, int diff) {
     const char *eng_map = map_id;
     for (size_t i = 0; i < sizeof(g_maps_452) / sizeof(g_maps_452[0]); i++) {
         if (!strcmp(g_maps_452[i].id, map_id)) { eng_map = g_maps_452[i].engine_name; break; }
     }
-    int is_br = is_br_mode_name(mode_id);
+    int is_surv = (mode_id && (!strcmp(mode_id, "survival") || !strcmp(mode_id, "surv")));
+    int is_br = !is_surv && is_br_mode_name(mode_id);
     uint64_t mhash = g_modes_452[0].hash;
     if (is_br) {
         /* Default generic "br" to resurgence on Rebirth (escape4) and vanilla on Verdansk (sierra). */
@@ -165,6 +170,10 @@ int wzm452_queue_match(const char *map_id, const char *mode_id, int enemies, int
         if (allies < 0) allies = 0;
         if (allies > 3) allies = 3;
         if (enemies + allies > 40) enemies = 40 - allies;
+    } else if (is_surv) {
+        if (enemies < 2) enemies = 6;
+        if (enemies > 6) enemies = 6;
+        allies = 0; /* Survival: player solo vs waves of enemy bots */
     } else {
         if (enemies < 1) enemies = 1;
         if (enemies > 6) enemies = 6;
@@ -187,6 +196,7 @@ int wzm452_queue_match(const char *map_id, const char *mode_id, int enemies, int
     g_pending_lobby = 0;
     g_pending_match = 1;
     br452_reset(eng_map, enemies + allies, allies);
+    surv452_reset(is_surv);
     fprintf(stderr, "[452-match] queued offline %s match: map=%s mode=%s (idx=%u hash=%#llx) enemies=%d allies=%d diff=%d\n",
             is_br ? "BR" : "MP", g_req_map, g_req_mode_id, (unsigned)g_req_mode_idx,
             (unsigned long long)g_req_mode_hash, enemies, allies, diff);
@@ -568,10 +578,322 @@ static void tick_bots_on_sv_frame(Ctx *c) {
     }
 }
 
-/* ---------------- 3rd-person camera & live graphics Dvars ---------------- */
+/* ---------------- 3rd-person camera, INI-driven graphics Dvars, LAN & Survival ---------------- */
+extern const char *rt_setting(const char *sec, const char *key, const char *def);
+extern int         rt_setting_int(const char *sec, const char *key, int def);
+extern double      rt_setting_num(const char *sec, const char *key, double def);
+extern int         rt_settings_gen(void);
+extern int         rt_gfx_render_scale(void);
+extern int         rt_gfx_fps_limit(void);
+extern void        wzmnet_cmd(const char *cmd);
+
 static volatile int g_cam3p_enabled;
+static volatile int g_cam3p_inited;
 static volatile uint64_t g_local_player_state;
 static double g_local_ps_ms;
+static volatile int g_gfx_dvars_dirty = 1;
+static volatile int g_fov_dirty = 1;
+static volatile int g_last_applied_gen = -1;
+
+/* Overlay Play-tab pending request (consumed on LUI thread in wzm452_poll_match_triggers) */
+static volatile int g_ov_play_pending;
+static char g_ov_play_map[32];
+static char g_ov_play_mode[32];
+static int  g_ov_play_en = 5, g_ov_play_al = 2, g_ov_play_df = 1;
+
+/* LAN session status (updated by overlay LAN tab & lan: Lua directives) */
+static char g_lan_status[160] = "OFFLINE";
+static int  g_lan_port_cur = 28960;
+
+void wzm452_lan_cmd(const char *cmd) {
+    if (!cmd || !*cmd) return;
+    fprintf(stderr, "[452-lan] lan:%s\n", cmd);
+    fflush(stderr);
+    if (!strncmp(cmd, "host", 4)) {
+        int port = 28960;
+        if (cmd[4] == ':') port = atoi(cmd + 5);
+        if (port < 28960 || port > 28999) port = 28960;
+        g_lan_port_cur = port;
+        snprintf(g_lan_status, sizeof g_lan_status, "HOSTING UDP :%d (%s)", port, g_req_map[0] ? g_req_map : "nuketown");
+        char nc[96];
+        snprintf(nc, sizeof nc, "net_host=tdm|%s|1|12|lobby", g_req_map[0] ? g_req_map : "mp_mgl_nuketown");
+        wzmnet_cmd(nc);
+    } else if (!strncmp(cmd, "scan", 4)) {
+        int port = g_lan_port_cur;
+        if (cmd[4] == ':') port = atoi(cmd + 5);
+        if (port >= 28960 && port <= 28999) g_lan_port_cur = port;
+        snprintf(g_lan_status, sizeof g_lan_status, "SCANNING UDP 28960-28999 (port %d)", g_lan_port_cur);
+    } else if (!strncmp(cmd, "join:", 5)) {
+        char ip[48] = "127.0.0.1";
+        int port = 28960;
+        const char *col = strchr(cmd + 5, ':');
+        if (col && (size_t)(col - (cmd + 5)) < sizeof ip) {
+            memcpy(ip, cmd + 5, (size_t)(col - (cmd + 5)));
+            ip[col - (cmd + 5)] = 0;
+            port = atoi(col + 1);
+        } else {
+            snprintf(ip, sizeof ip, "%s", cmd + 5);
+        }
+        if (port < 28960 || port > 28999) port = 28960;
+        g_lan_port_cur = port;
+        snprintf(g_lan_status, sizeof g_lan_status, "JOINING %s:%d", ip, port);
+        char nc[96];
+        snprintf(nc, sizeof nc, "net_join=%s:%d", ip, port);
+        wzmnet_cmd(nc);
+    } else if (!strcmp(cmd, "leave")) {
+        snprintf(g_lan_status, sizeof g_lan_status, "LEFT LAN (OFFLINE)");
+        wzmnet_cmd("net_host=0");
+        wzmnet_cmd("net_cancel");
+    } else {
+        wzmnet_cmd(cmd);
+    }
+}
+
+/* ---------------- Survival wave director & BO6 shop native state ---------------- */
+#define SURV452_MAXC 128
+
+typedef struct {
+    const char *id;
+    const char *cat;   /* weapon | equipment | killstreak */
+    const char *name;
+    const char *wref;  /* primary weapon/equipment/streak ref for BG_GetWeaponForName */
+    const char *wref2; /* fallback verified 4.5.2 ref */
+    int         price;
+} SurvItem452;
+
+static const SurvItem452 g_surv_catalog[] = {
+    /* BO6 / WZM 4.5.2 Weapons */
+    { "ar_m4",        "weapon",     "M4 / XM4 ASSAULT RIFLE",  "iw9_ar_mike4_mp",        "iw9_ar_mike4_mp",        500  },
+    { "smg_mp5",      "weapon",     "C9 / LACHMANN SUB SMG",   "iw9_sm_mpapa5_mp",       "iw9_sm_alpha57_mp",      400  },
+    { "ar_holger",    "weapon",     "HOLGER 556 / KRIG AR",    "jup_jp01_ar_golf36_mp",  "iw9_ar_golf3_mp",        750  },
+    { "br_basb",      "weapon",     "BAS-B / MODEL L RIFLE",   "jup_jp02_ar_bromeo805_mp","iw9_ar_golf3_mp",       900  },
+    /* Equipment */
+    { "eq_frag",      "equipment",  "FRAG GRENADE",            "frag_grenade_mp",        "iw9_pi_golf17_mp",       200  },
+    { "eq_semtex",    "equipment",  "SEMTEX",                  "semtex_mp",              "iw9_pi_golf18_mp",       250  },
+    { "eq_flash",     "equipment",  "FLASHBANG",               "flash_grenade_mp",       "iw9_pi_papa220_mp",      150  },
+    { "eq_stim",      "equipment",  "STIM SHOT + AMMO REFILL", "stim_mp",                "iw9_ar_mike4_mp",        300  },
+    /* Killstreaks */
+    { "ks_uav",       "killstreak", "UAV RECON",               "radar_drone_overwatch",  "uav",                    600  },
+    { "ks_airstrike", "killstreak", "PRECISION AIRSTRIKE",     "precision_airstrike",    "airstrike",              1000 },
+    { "ks_sentry",    "killstreak", "SENTRY TURRET",           "sentry_gun",             "auto_drone",             1200 },
+    { "ks_chopper",   "killstreak", "CHOPPER GUNNER",          "chopper_gunner",         "chopper",                2500 },
+};
+
+typedef struct {
+    volatile int active;
+    volatile int armed;
+    int wave;
+    int phase;              /* 0=intermission, 1=wave, 2=gameover */
+    int kills_in_wave;
+    int quota;
+    int total_kills;
+    int cash;
+    int lives;
+    int cap;
+    int dmg_to_player_pct;
+    int dmg_to_bot_pct;
+    double intermission_end_ms;
+    double banner_until_ms;
+    double msg_until_ms;
+    char banner[96];
+    char last_msg[96];
+    uint8_t parked[SURV452_MAXC];
+    uint8_t has_orig[SURV452_MAXC];
+    uint8_t was_alive[SURV452_MAXC];
+    float   orig[SURV452_MAXC][3];
+    double  last_hit_ms[SURV452_MAXC];
+    int     active_bots;
+    int     parked_bots;
+    /* Queued server-frame actions */
+    volatile int buy_lock;
+    char buy_q[8][32];
+    int  nbuy;
+    volatile int killbot_req;
+    volatile int nextwave_req;
+    volatile int shop_toggle_req;
+    volatile int shop_tab_req;
+    volatile int shop_buy_idx_req;
+    volatile int uav_active;
+} Surv452;
+
+static Surv452 g_surv;
+
+static int surv452_quota(int w) { return 3 + w * 2; }                      /* W1=5, W2=7, W3=9 */
+static int surv452_cap(int w, int total) {
+    int c = 1 + w;
+    if (total > 0 && c > total) c = total;
+    return c < 1 ? 1 : c;
+}
+static int surv452_kill_cash(int w) { return 100 + 25 * (w - 1); }
+static int surv452_wave_bonus(int w) { return 250 * w; }
+static int surv452_dmg_in(int w) { int m = 60 + 15 * w; return m > 250 ? 250 : m; }
+static int surv452_dmg_out(int w) { int m = 110 - 10 * w; return m < 35 ? 35 : m; }
+
+static void surv452_banner(const char *txt, double secs) {
+    snprintf(g_surv.banner, sizeof g_surv.banner, "%s", txt ? txt : "");
+    g_surv.banner_until_ms = now_ms_452() + secs * 1000.0;
+}
+
+static void surv452_msg(const char *txt, double secs) {
+    snprintf(g_surv.last_msg, sizeof g_surv.last_msg, "%s", txt ? txt : "");
+    g_surv.msg_until_ms = now_ms_452() + secs * 1000.0;
+}
+
+static void surv452_reset(int arm) {
+    memset(&g_surv, 0, sizeof g_surv);
+    g_surv.armed = arm ? 1 : 0;
+    if (!arm) return;
+    g_surv.active = 1;
+    g_surv.wave = 1;
+    g_surv.phase = 1; /* start directly into Wave 1 once spawned */
+    g_surv.quota = surv452_quota(1);
+    g_surv.cap = surv452_cap(1, g_req_enemies);
+    g_surv.cash = 500;
+    g_surv.lives = 3;
+    g_surv.dmg_to_player_pct = surv452_dmg_in(1);
+    g_surv.dmg_to_bot_pct = surv452_dmg_out(1);
+    surv452_banner("SURVIVAL // WAVE 1 INCOMING!", 5.0);
+    fprintf(stderr, "[452-surv] Survival armed: Wave 1 (quota=%d cap=%d cash=$%d lives=%d dmg_in=%d%% dmg_out=%d%%)\n",
+            g_surv.quota, g_surv.cap, g_surv.cash, g_surv.lives, g_surv.dmg_to_player_pct, g_surv.dmg_to_bot_pct);
+    fflush(stderr);
+}
+
+static void surv452_start_wave(int w) {
+    g_surv.wave = w;
+    g_surv.phase = 1;
+    g_surv.kills_in_wave = 0;
+    g_surv.quota = surv452_quota(w);
+    g_surv.cap = surv452_cap(w, g_req_enemies);
+    g_surv.dmg_to_player_pct = surv452_dmg_in(w);
+    g_surv.dmg_to_bot_pct = surv452_dmg_out(w);
+    char b[96];
+    snprintf(b, sizeof b, "WAVE %d STARTED // %d HOSTILES", w, g_surv.quota);
+    surv452_banner(b, 4.5);
+    fprintf(stderr, "[452-surv] WAVE %d STARTED (quota=%d cap=%d dmg_in=%d%% dmg_out=%d%% cash=$%d)\n",
+            w, g_surv.quota, g_surv.cap, g_surv.dmg_to_player_pct, g_surv.dmg_to_bot_pct, g_surv.cash);
+    fflush(stderr);
+}
+
+static void surv452_credit_kill(int bot_id) {
+    if (!g_surv.active || g_surv.phase != 1) return;
+    int award = surv452_kill_cash(g_surv.wave);
+    g_surv.kills_in_wave++;
+    g_surv.total_kills++;
+    g_surv.cash += award;
+    fprintf(stderr, "[452-surv] kill bot=%d wave=%d (%d/%d) +$%d -> cash=$%d\n",
+            bot_id, g_surv.wave, g_surv.kills_in_wave, g_surv.quota, award, g_surv.cash);
+    fflush(stderr);
+    if (g_surv.kills_in_wave >= g_surv.quota) {
+        int bonus = surv452_wave_bonus(g_surv.wave);
+        g_surv.cash += bonus;
+        g_surv.phase = 0; /* intermission */
+        g_surv.intermission_end_ms = now_ms_452() + 8000.0;
+        char b[96];
+        snprintf(b, sizeof b, "WAVE %d CLEARED! +$%d  |  SHOP OPEN [B]", g_surv.wave, bonus);
+        surv452_banner(b, 6.0);
+        fprintf(stderr, "[452-surv] WAVE %d CLEARED! bonus=+$%d -> cash=$%d; intermission 8s before Wave %d\n",
+                g_surv.wave, bonus, g_surv.cash, g_surv.wave + 1);
+        fflush(stderr);
+    }
+}
+
+void wzm452_surv_cmd(const char *cmd) {
+    if (!cmd || !*cmd) return;
+    if (!strncmp(cmd, "buy:", 4)) {
+        const char *item_id = cmd + 4;
+        const SurvItem452 *it = NULL;
+        for (size_t i = 0; i < sizeof(g_surv_catalog) / sizeof(g_surv_catalog[0]); i++) {
+            if (!strcmp(g_surv_catalog[i].id, item_id)) { it = &g_surv_catalog[i]; break; }
+        }
+        if (!it) {
+            fprintf(stderr, "[452-surv] buy unknown item '%s'\n", item_id);
+            fflush(stderr);
+            return;
+        }
+        if (!g_surv.active) {
+            fprintf(stderr, "[452-surv] buy ignored (survival inactive): %s\n", item_id);
+            fflush(stderr);
+            return;
+        }
+        if (g_surv.cash < it->price) {
+            char m[96];
+            snprintf(m, sizeof m, "INSUFFICIENT FUNDS: %s COSTS $%d (HAVE $%d)", it->name, it->price, g_surv.cash);
+            surv452_msg(m, 4.0);
+            fprintf(stderr, "[452-surv] buy REJECTED (insufficient funds): %s costs $%d, have $%d\n",
+                    it->id, it->price, g_surv.cash);
+            fflush(stderr);
+            return;
+        }
+        g_surv.cash -= it->price;
+        while (__atomic_test_and_set(&g_surv.buy_lock, __ATOMIC_ACQUIRE)) {}
+        if (g_surv.nbuy < 8) {
+            snprintf(g_surv.buy_q[g_surv.nbuy++], sizeof g_surv.buy_q[0], "%s", it->id);
+        }
+        __atomic_clear(&g_surv.buy_lock, __ATOMIC_RELEASE);
+        char m[96];
+        snprintf(m, sizeof m, "PURCHASED %s (-$%d) | CASH $%d", it->name, it->price, g_surv.cash);
+        surv452_msg(m, 4.5);
+        fprintf(stderr, "[452-surv] buy ACCEPTED: category=%s item=%s (%s) -$%d -> cash=$%d\n",
+                it->cat, it->id, it->name, it->price, g_surv.cash);
+        fflush(stderr);
+    } else if (!strcmp(cmd, "nextwave")) {
+        g_surv.nextwave_req = 1;
+        fprintf(stderr, "[452-surv] nextwave requested\n");
+        fflush(stderr);
+    } else if (!strcmp(cmd, "killbot")) {
+        g_surv.killbot_req++;
+        fprintf(stderr, "[452-surv] killbot requested (pending=%d)\n", g_surv.killbot_req);
+        fflush(stderr);
+    } else if (!strcmp(cmd, "shop=toggle")) {
+        g_surv.shop_toggle_req = 1;
+    } else if (!strncmp(cmd, "shop=tab:", 9)) {
+        g_surv.shop_tab_req = atoi(cmd + 9);
+    } else if (!strncmp(cmd, "shop=buy:", 9)) {
+        g_surv.shop_buy_idx_req = atoi(cmd + 9);
+    } else if (!strncmp(cmd, "cash=", 5)) {
+        g_surv.cash = atoi(cmd + 5);
+        fprintf(stderr, "[452-surv] cash set to $%d\n", g_surv.cash);
+        fflush(stderr);
+    } else {
+        fprintf(stderr, "[452-surv] cmd: %s\n", cmd);
+        fflush(stderr);
+    }
+}
+
+int wzm452_surv_is_active(void) { return g_surv.active; }
+
+static void esc_lua_str(const char *src, char *dst, size_t cap) {
+    size_t j = 0;
+    for (size_t i = 0; src && src[i] && j + 2 < cap; i++) {
+        char ch = src[i];
+        if (ch == '\'' || ch == '\\') dst[j++] = '\\';
+        if ((unsigned char)ch >= 32 && (unsigned char)ch < 127) dst[j++] = ch;
+    }
+    dst[j] = 0;
+}
+
+int wzm452_surv_state_lua(char *buf, size_t cap) {
+    double now = now_ms_452();
+    const char *hud_style = rt_setting("game", "hud_style", "console");
+    if (!hud_style || (strcmp(hud_style, "mobile") && strcmp(hud_style, "console"))) hud_style = "console";
+    const char *phase = g_surv.phase == 0 ? "intermission" : (g_surv.phase == 2 ? "gameover" : "wave");
+    int irest = 0;
+    if (g_surv.phase == 0 && g_surv.intermission_end_ms > now)
+        irest = (int)((g_surv.intermission_end_ms - now + 999.0) / 1000.0);
+    int left = g_surv.quota - g_surv.kills_in_wave;
+    if (left < 0) left = 0;
+    char ban[160], msg[160];
+    esc_lua_str(now < g_surv.banner_until_ms ? g_surv.banner : "", ban, sizeof ban);
+    esc_lua_str(now < g_surv.msg_until_ms ? g_surv.last_msg : "", msg, sizeof msg);
+    int stog = __atomic_exchange_n(&g_surv.shop_toggle_req, 0, __ATOMIC_SEQ_CST);
+    int stab = __atomic_exchange_n(&g_surv.shop_tab_req, 0, __ATOMIC_SEQ_CST);
+    int sbuy = __atomic_exchange_n(&g_surv.shop_buy_idx_req, 0, __ATOMIC_SEQ_CST);
+    return snprintf(buf, cap,
+        "{active=%s,wave=%d,phase='%s',enemiesLeft=%d,totalBots=%d,cash=%d,lives=%d,kills=%d,"
+        "intermissionLeft=%d,banner='%s',lastMsg='%s',shopToggle=%d,shopTab=%d,shopBuyIdx=%d,hudStyle='%s'}",
+        g_surv.active ? "true" : "false", g_surv.wave, phase, left, g_req_enemies,
+        g_surv.cash, g_surv.lives, g_surv.total_kills, irest, ban, msg, stog, stab, sbuy, hud_style);
+}
 
 void wzm452_toggle_cam3p(void) {
     g_cam3p_enabled = !g_cam3p_enabled;
@@ -586,26 +908,131 @@ int rt_target_hotkey(int vk) {
     case 0x76: g_hotkey_map = "crash";    return 1; /* F7: Crash TDM */
     case 0x77: g_hotkey_map = "shipment"; return 1; /* F8: Shipment TDM */
     case 0x78: wzm452_toggle_cam3p();     return 1; /* F9: 3rd-person camera toggle */
+    case 'B':
+        if (g_surv.active && wzm452_is_in_match()) {
+            g_surv.shop_toggle_req = 1;
+            return 1;
+        }
+        return 0;
     default: return 0;
     }
 }
 
+/* ---------------- Weak target callback overrides (runtime/rt.h) ---------------- */
+void rt_target_request_resize(void) {
+    g_gfx_dvars_dirty = 1;
+    fprintf(stderr, "[452-gfx] render_scale update queued (%d%%)\n", rt_gfx_render_scale() ? rt_gfx_render_scale() : 100);
+    fflush(stderr);
+}
+
+int rt_target_fps_apply(Ctx *c, int fps_limit) {
+    int v = fps_limit ? fps_limit : 120; /* 0 = unlock mobile 30 FPS menu cap to 120 FPS */
+    static int last_set = -1;
+    int game = (int)(int32_t)ld32(IMG(0x56268c8ull));
+    if (v != last_set) {
+        fprintf(stderr, "[452-gfx] frame-rate target: game %d -> %d (ini fps_limit=%d)\n", game, v, fps_limit);
+        fflush(stderr);
+        last_set = v;
+    }
+    st32(IMG(0x56268c8ull), (uint32_t)v);
+    if (c) c->x[19] = (uint32_t)v;
+    return 0;
+}
+
+const char *rt_target_texture_quality_path(void) {
+    return "/storage/emulated/0/Android/data/com.activision.callofduty.warzone/files/local-texture-quality.txt";
+}
+
+void rt_target_on_gfx_setting_changed(const char *key, const char *val) {
+    g_gfx_dvars_dirty = 1;
+    if (!key || !val) return;
+    if (!strcmp(key, "cam3p")) {
+        g_cam3p_enabled = atoi(val) != 0;
+        fprintf(stderr, "[452-cam] 3rd-person camera (setting): %s\n", g_cam3p_enabled ? "ON" : "OFF");
+        fflush(stderr);
+    } else if (!strcmp(key, "fov") || !strcmp(key, "game_fov")) {
+        g_fov_dirty = 1;
+    }
+}
+
+int rt_target_overlay_action(const char *cmd) {
+    if (!cmd || !*cmd) return 0;
+    if (!strncmp(cmd, "play:", 5)) {
+        char map[32] = "nuketown", mode[32] = "tdm";
+        int en = 5, al = 2, df = 1, side = 0;
+        sscanf(cmd + 5, "%31[^:]:%31[^:]:%d:%d:%d:%d", map, mode, &en, &al, &df, &side);
+        snprintf(g_ov_play_map, sizeof g_ov_play_map, "%s", map);
+        snprintf(g_ov_play_mode, sizeof g_ov_play_mode, "%s", mode);
+        g_ov_play_en = en; g_ov_play_al = al; g_ov_play_df = df;
+        g_ov_play_pending = 1;
+        fprintf(stderr, "[452-ovl] play: map=%s mode=%s enemies=%d allies=%d diff=%d side=%d\n",
+                map, mode, en, al, df, side);
+        fflush(stderr);
+        return 1;
+    }
+    if (!strcmp(cmd, "lobby")) {
+        return wzm452_queue_lobby();
+    }
+    if (!strncmp(cmd, "lan:", 4)) {
+        wzm452_lan_cmd(cmd + 4);
+        return 1;
+    }
+    if (!strncmp(cmd, "surv:", 5)) {
+        wzm452_surv_cmd(cmd + 5);
+        return 1;
+    }
+    return 0;
+}
+
+void rt_target_overlay_status(char *buf, size_t cap) {
+    if (!buf || !cap) return;
+    if (g_surv.active && wzm452_is_in_match()) {
+        snprintf(buf, cap, "SURVIVAL W%d | CASH $%d | LAN: %s", g_surv.wave, g_surv.cash, g_lan_status);
+    } else if (wzm452_is_in_match()) {
+        snprintf(buf, cap, "IN MATCH: %s (%s) | LAN: %s", g_req_map, g_req_mode_id, g_lan_status);
+    } else {
+        snprintf(buf, cap, "LOBBY READY | LAN: %s", g_lan_status);
+    }
+}
+
+int wzm452_wanted_fov(void) {
+    int f = rt_setting_int("graphics", "fov", -1);
+    if (f < 60 || f > 120) f = rt_setting_int("game_graphics", "fov", -1);
+    if (f < 60 || f > 120) f = 90;
+    return f;
+}
+
+int wzm452_consume_fov_dirty(void) {
+    return __atomic_exchange_n(&g_fov_dirty, 0, __ATOMIC_SEQ_CST);
+}
+
 typedef struct { uint64_t hash; uint64_t addr; uint32_t val; } GfxDvarEnt;
-static GfxDvarEnt g_gfx_dvars[] = {
-    { 0x19e76c718fbb7351ull, 0, 6 },           /* preset = Native */
-    { 0x1b1ba5e9ed47837eull, 0, 6 },
-    { 0xcaa98f528ccd5f26ull, 0, 4 },           /* fps = Uncapped */
-    { 0xd2a2a59552643885ull, 0, 1 },           /* AA = SMAA */
-    { 0x7b374f8d8b8f7d8eull, 0, 1 },           /* SMAA Low */
-    { 0xfa96a2168c519506ull, 0, 1 },           /* Upscaler = CAS */
-    { 0xc56180de91339fecull, 0, 0x3f4ccccdu }, /* sharpen = 0.8f */
-    { 0x791caebb225b800dull, 0, 2 },           /* Textures = Very High */
-    { 0xe3f56fe404e467cbull, 0, 7 },           /* Detail = Ultra */
-    { 0xc89d1f42b13d341cull, 0, 5 },           /* Aniso 16x */
-    { 0x80362e18112ccf7dull, 0, 0x3f800000u }, /* 1.0f */
-    { 0xd3d2a87b1e1ae9acull, 0, 0x3f800000u }, /* 1.0f */
-    { 0x270baabe0eb3399eull, 0, 100 },         /* pct = 100 */
-    { 0x0ba9243ff7e168cfull, 0, 100 },         /* pct = 100 */
+enum {
+    DV_PRESET_A = 0, DV_PRESET_B, DV_FPS, DV_AA, DV_SMAA, DV_TEMPORAL,
+    DV_UPSCALER, DV_SHARPEN, DV_TEX, DV_DETAIL, DV_SHADER, DV_SHADOWS,
+    DV_FILTER, DV_AO, DV_AOQ, DV_DYN_A, DV_DYN_B, DV_PCT_A, DV_PCT_B,
+    DV_COUNT
+};
+static GfxDvarEnt g_gfx_dvars[DV_COUNT] = {
+    [DV_PRESET_A] = { 0x19e76c718fbb7351ull, 0, 6 },           /* preset = Native */
+    [DV_PRESET_B] = { 0x1b1ba5e9ed47837eull, 0, 6 },
+    [DV_FPS]      = { 0xcaa98f528ccd5f26ull, 0, 4 },           /* fps = Uncapped */
+    [DV_AA]       = { 0xd2a2a59552643885ull, 0, 1 },           /* AA = SMAA */
+    [DV_SMAA]     = { 0x7b374f8d8b8f7d8eull, 0, 1 },           /* SMAA quality */
+    [DV_TEMPORAL] = { 0x5cd1f66da730bbcaull, 0, 2 },           /* Temporal AA (SMAA T2x) */
+    [DV_UPSCALER] = { 0xfa96a2168c519506ull, 0, 1 },           /* Upscaler = CAS */
+    [DV_SHARPEN]  = { 0xc56180de91339fecull, 0, 0x3f4ccccdu }, /* sharpen = 0.8f */
+    [DV_TEX]      = { 0x791caebb225b800dull, 0, 2 },           /* Textures = Very High (never Ultra=1 which flickers) */
+    [DV_DETAIL]   = { 0xe3f56fe404e467cbull, 0, 7 },           /* Lighting/Detail = Ultra */
+    [DV_SHADER]   = { 0xb96259c923b7ac85ull, 0, 2 },           /* Shader Quality = High */
+    [DV_SHADOWS]  = { 0x6d194d6c7f21172eull, 0, 3 },           /* Shadows = High (1..3) */
+    [DV_FILTER]   = { 0xc89d1f42b13d341cull, 0, 5 },           /* Texture Filter = Aniso 16x */
+    [DV_AO]       = { 0xa2745f0302a0d8dfull, 0, 1 },           /* Safe AO = GT AO (never 3 GT GI which crashes) */
+    [DV_AOQ]      = { 0xaea2a028c757852full, 0, 2 },           /* AO Quality = High */
+    [DV_DYN_A]    = { 0x80362e18112ccf7dull, 0, 0x3f800000u }, /* dynamic rescale = 1.0f */
+    [DV_DYN_B]    = { 0xd3d2a87b1e1ae9acull, 0, 0x3f800000u },
+    [DV_PCT_A]    = { 0x270baabe0eb3399eull, 0, 100 },         /* render_scale percent */
+    [DV_PCT_B]    = { 0x0ba9243ff7e168cfull, 0, 100 },
 };
 
 static uint64_t find_dvar_addr(uint64_t base, uint64_t hash) {
@@ -622,12 +1049,65 @@ static uint64_t find_dvar_addr(uint64_t base, uint64_t hash) {
     return 0;
 }
 
+static uint32_t float_bits_452(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+
 void wzm452_apply_gfx_dvars(void) {
     static double last_ms;
     static uint64_t cached_base;
+    int gen = rt_settings_gen();
     double t = now_ms_452();
-    if (t - last_ms < 2000.0) return;
+    int force = g_gfx_dvars_dirty || (gen != g_last_applied_gen);
+    if (!force && (t - last_ms < 2000.0)) return;
     last_ms = t;
+
+    if (!g_cam3p_inited) {
+        g_cam3p_inited = 1;
+        g_cam3p_enabled = rt_setting_int("game", "cam3p", 0) != 0;
+    }
+
+    /* Read live values from wzm_settings.ini with high-quality safe defaults */
+    int pct = rt_gfx_render_scale();
+    if (pct <= 0) pct = 100;
+    int fps_lim = rt_gfx_fps_limit();
+    uint32_t fps_enum = (fps_lim > 0 && fps_lim <= 30) ? 1u
+                      : (fps_lim > 0 && fps_lim <= 45) ? 2u
+                      : (fps_lim > 0 && fps_lim <= 60) ? 3u : 4u;
+    int preset   = rt_setting_int("dvars", "19e76c718fbb7351", -1); if (preset < 0 || preset > 6) preset = 6;
+    int aa       = rt_setting_int("dvars", "d2a2a59552643885", -1); if (aa < 0 || aa > 2) aa = 1;
+    int smaa     = rt_setting_int("dvars", "7b374f8d8b8f7d8e", -1); if (smaa < 0 || smaa > 1) smaa = 1;
+    int temporal = rt_setting_int("dvars", "5cd1f66da730bbca", -1); if (temporal < 0 || temporal > 2) temporal = (aa == 1 ? 2 : 0);
+    int upscaler = rt_setting_int("dvars", "fa96a2168c519506", -1); if (upscaler < 0 || upscaler > 2) upscaler = 1;
+    float sharp  = (float)rt_setting_num("dvars", "c56180de91339fec", 0.80);
+    if (sharp < 0.0f) sharp = 0.0f; if (sharp > 1.0f) sharp = 1.0f;
+    int tex      = rt_setting_int("dvars", "791caebb225b800d", -1);
+    if (tex < 2 || tex > 6) tex = 2; /* Very High (2); avoid Ultra (1) which flickers */
+    int detail   = rt_setting_int("dvars", "e3f56fe404e467cb", -1); if (detail < 0 || detail > 7) detail = 7;
+    int shader   = rt_setting_int("dvars", "b96259c923b7ac85", -1); if (shader < 0 || shader > 2) shader = 2;
+    int shadows  = rt_setting_int("dvars", "6d194d6c7f21172e", -1); if (shadows < 1 || shadows > 3) shadows = 3;
+    int filter   = rt_setting_int("dvars", "c89d1f42b13d341c", -1); if (filter < 0 || filter > 5) filter = 5;
+    int ao       = rt_setting_int("dvars", "a2745f0302a0d8df", -1);
+    if (ao < 0) ao = 1; /* default safe GT AO */
+    if (ao > 1) ao = 1; /* clamp away from GT Bent Normals / GT Global Illum. (3 crashes matches) */
+    int aoq      = rt_setting_int("dvars", "aea2a028c757852f", -1); if (aoq < 0 || aoq > 3) aoq = 2;
+
+    g_gfx_dvars[DV_PRESET_A].val = (uint32_t)preset;
+    g_gfx_dvars[DV_PRESET_B].val = (uint32_t)preset;
+    g_gfx_dvars[DV_FPS].val      = fps_enum;
+    g_gfx_dvars[DV_AA].val       = (uint32_t)aa;
+    g_gfx_dvars[DV_SMAA].val     = (uint32_t)smaa;
+    g_gfx_dvars[DV_TEMPORAL].val = (uint32_t)temporal;
+    g_gfx_dvars[DV_UPSCALER].val = (uint32_t)upscaler;
+    g_gfx_dvars[DV_SHARPEN].val  = float_bits_452(sharp);
+    g_gfx_dvars[DV_TEX].val      = (uint32_t)tex;
+    g_gfx_dvars[DV_DETAIL].val   = (uint32_t)detail;
+    g_gfx_dvars[DV_SHADER].val   = (uint32_t)shader;
+    g_gfx_dvars[DV_SHADOWS].val  = (uint32_t)shadows;
+    g_gfx_dvars[DV_FILTER].val   = (uint32_t)filter;
+    g_gfx_dvars[DV_AO].val       = (uint32_t)ao;
+    g_gfx_dvars[DV_AOQ].val      = (uint32_t)aoq;
+    g_gfx_dvars[DV_PCT_A].val    = (uint32_t)pct;
+    g_gfx_dvars[DV_PCT_B].val    = (uint32_t)pct;
+
     uint64_t pp = IMG(0x54bd7b8ull);
     if (IsBadReadPtr((void *)(uintptr_t)pp, 8)) return;
     uint64_t p1 = ld64(pp);
@@ -635,17 +1115,30 @@ void wzm452_apply_gfx_dvars(void) {
     uint64_t dvars = ld64(p1);
     if (!dvars || IsBadReadPtr((void *)(uintptr_t)dvars, 0x58)) return;
 
-    size_t n = sizeof(g_gfx_dvars) / sizeof(g_gfx_dvars[0]);
+    int resolved = 0;
     if (dvars != cached_base) {
         cached_base = dvars;
-        for (size_t i = 0; i < n; i++) g_gfx_dvars[i].addr = find_dvar_addr(dvars, g_gfx_dvars[i].hash);
+        for (size_t i = 0; i < DV_COUNT; i++) g_gfx_dvars[i].addr = find_dvar_addr(dvars, g_gfx_dvars[i].hash);
     }
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = 0; i < DV_COUNT; i++) {
         uint64_t a = g_gfx_dvars[i].addr;
         if (a) {
             st32(a + 0x28, g_gfx_dvars[i].val);
             st32(a + 0x38, g_gfx_dvars[i].val);
+            resolved++;
         }
+    }
+    if (force) {
+        g_gfx_dvars_dirty = 0;
+        g_last_applied_gen = gen;
+        g_fov_dirty = 1;
+        fprintf(stderr,
+                "[452-gfx] applied INI settings (%d/%d dvars): fps_limit=%d (enum=%u) render_scale=%d%% fov=%d "
+                "aa=%d(smaa=%d,t=%d) shadows=%d shader=%d detail=%d tex=%d filter=%d ao=%d(q=%d) aniso=%d hud_style=%s\n",
+                resolved, (int)DV_COUNT, fps_lim, fps_enum, pct, wzm452_wanted_fov(),
+                aa, smaa, temporal, shadows, shader, detail, tex, filter, ao, aoq,
+                rt_setting_int("graphics", "anisotropy", 16), rt_setting("game", "hud_style", "console"));
+        fflush(stderr);
     }
 }
 
@@ -800,8 +1293,9 @@ static uint64_t br452_ent(int id) {
 }
 
 static int br452_is_downed(uint64_t ps) {
-    if (!ps || IsBadReadPtr((void *)(uintptr_t)(ps + 0x94a0), 0x30)) return 0;
-    return ((ld8(ps + 0x94c7) & 8) != 0) || ((ld32(ps + 0x94a0) & (1u << 27)) != 0);
+    /* 4.5.2 gclient_s->lastStand boolean byte at +0xffa8 (set in 0x29a3420, equiv of 3.10 +0x8824) */
+    if (!ps || IsBadReadPtr((void *)(uintptr_t)(ps + 0xffa8), 1)) return 0;
+    return ld8(ps + 0xffa8) != 0;
 }
 
 static uint64_t br452_call(Ctx *c, uint64_t off, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
@@ -987,13 +1481,14 @@ static void br452_place(Ctx *c, uint64_t ent) {
     int now = br452_now();
 
     if (id <= 1) {
-        static int lastpm[2] = { -9, -9 }, lasthp[2] = { -9, -9 }, nlog = 0;
-        if ((pm != lastpm[id] || (hp <= 0) != (lasthp[id] <= 0)) && nlog++ < 40) {
+        int dn = br452_is_downed(ps);
+        static int lastpm[2] = { -9, -9 }, lasthp[2] = { -9, -9 }, lastdn[2] = { -9, -9 }, nlog = 0;
+        if ((pm != lastpm[id] || (hp <= 0) != (lasthp[id] <= 0) || dn != lastdn[id]) && nlog++ < 80) {
             fprintf(stderr, "[452-br] trace client %d: pm=%d hp=%d downed=%d pos=%.0f,%.0f,%.0f t=%d\n",
-                    id, pm, hp, br452_is_downed(ps), pos[0], pos[1], pos[2], now);
+                    id, pm, hp, dn, pos[0], pos[1], pos[2], now);
             fflush(stderr);
         }
-        lastpm[id] = pm; lasthp[id] = hp;
+        lastpm[id] = pm; lasthp[id] = hp; lastdn[id] = dn;
     }
 
     if (id >= 1) {
@@ -1169,7 +1664,228 @@ static uint64_t br452_command(Ctx *c, uint64_t ent, uint64_t cmd) {
     return (uint64_t)(uintptr_t)g_br_cmd[id];
 }
 
-/* Check file / env triggers on LUI frame */
+/* ---------------- Survival server-frame helpers (called from ClientThink_real & G_Damage) ---------------- */
+static void surv452_grant_item(Ctx *c, uint64_t ent, const char *item_id) {
+    const SurvItem452 *it = NULL;
+    for (size_t i = 0; i < sizeof(g_surv_catalog) / sizeof(g_surv_catalog[0]); i++) {
+        if (!strcmp(g_surv_catalog[i].id, item_id)) { it = &g_surv_catalog[i]; break; }
+    }
+    if (!it || !ent) return;
+    uint64_t ps = ld64(ent + 0x170);
+    if (!ps || IsBadReadPtr((void *)(uintptr_t)ps, 0x9500)) return;
+
+    if (!strcmp(it->cat, "weapon")) {
+        /* Safe MP weapon grant: upgrade player damage tier + refill all carried weapons/mags via G_GiveWeaponMaxAmmo
+         * (avoids BgWeaponMap::AddWeapon 0x2900e7c Com_Error on weapons not pre-registered in the MP fastfile). */
+        uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+        uint64_t entries = (map && !IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) ? ld64(map + 8) : 0;
+        uint16_t lim = br452_wmap_limit();
+        int nref = 0;
+        for (int i = 0; i < 15 && entries; i++) {
+            uint16_t h = ld16(ps + 0x12d8 + 2 * (uint64_t)i);
+            if (!h || h >= lim) continue;
+            uint64_t owned = br452_inv(entries, h);
+            if (IsBadReadPtr((void *)(uintptr_t)owned, BR452_WDESC_SZ)) continue;
+            uint8_t ow[0x48]; memset(ow, 0, sizeof ow);
+            memcpy(ow, (const void *)(uintptr_t)owned, BR452_WDESC_SZ);
+            br452_call(c, 0x27cdc9cull, ps, (uint64_t)(uintptr_t)ow, 0, 0);
+            nref++;
+        }
+        g_surv.dmg_to_bot_pct += 20;
+        if (g_surv.dmg_to_bot_pct > 250) g_surv.dmg_to_bot_pct = 250;
+        fprintf(stderr, "[452-surv] buy GRANTED weapon: %s (%s) refilled_slots=%d dmg_out=%d%%\n",
+                it->id, it->name, nref, g_surv.dmg_to_bot_pct);
+        fflush(stderr);
+    } else if (!strcmp(it->cat, "equipment")) {
+        /* Full health/armor boost + refill all carried weapons & tactical/lethal equipment via G_GiveWeaponMaxAmmo */
+        if (!IsBadWritePtr((void *)(uintptr_t)(ent + 0x1d8), 4)) {
+            int32_t cur_hp = (int32_t)ld32(ent + 0x1d8);
+            int32_t target_hp = !strcmp(it->id, "eq_stim") ? 150 : 125;
+            if (cur_hp < target_hp) st32(ent + 0x1d8, (uint32_t)target_hp);
+        }
+        uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+        uint64_t entries = (map && !IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) ? ld64(map + 8) : 0;
+        uint16_t lim = br452_wmap_limit();
+        int nref = 0;
+        for (int i = 0; i < 15 && entries; i++) {
+            uint16_t h = ld16(ps + 0x12d8 + 2 * (uint64_t)i);
+            if (!h || h >= lim) continue;
+            uint64_t owned = br452_inv(entries, h);
+            if (IsBadReadPtr((void *)(uintptr_t)owned, BR452_WDESC_SZ)) continue;
+            uint8_t ow[0x48]; memset(ow, 0, sizeof ow);
+            memcpy(ow, (const void *)(uintptr_t)owned, BR452_WDESC_SZ);
+            br452_call(c, 0x27cdc9cull, ps, (uint64_t)(uintptr_t)ow, 0, 0);
+            nref++;
+        }
+        fprintf(stderr, "[452-surv] buy GRANTED equipment: %s (%s) refilled_slots=%d hp=%d\n",
+                it->id, it->name, nref, (int32_t)ld32(ent + 0x1d8));
+        fflush(stderr);
+    } else if (!strcmp(it->cat, "killstreak")) {
+        int ok = 1;
+        int struck = 0;
+        if (!strcmp(it->id, "ks_uav")) {
+            g_surv.uav_active = 1;
+            surv452_banner("UAV RECON ONLINE // HOSTILES TRACKED", 3.5);
+        } else if (!strcmp(it->id, "ks_sentry")) {
+            if (!IsBadWritePtr((void *)(uintptr_t)(ent + 0x1d8), 4)) st32(ent + 0x1d8, 200);
+            surv452_banner("SENTRY TURRET DEPLOYED // ARMOR BOOSTED", 3.5);
+        } else {
+            /* Airstrike / Chopper Gunner: damage active non-parked wave bots */
+            int max_hits = !strcmp(it->id, "ks_chopper") ? 4 : 2;
+            for (int bid = 1; bid < SURV452_MAXC && struck < max_hits; bid++) {
+                if (g_surv.parked[bid]) continue;
+                uint64_t be = br452_ent(bid);
+                if (!be || IsBadWritePtr((void *)(uintptr_t)(be + 0x1d8), 4)) continue;
+                if ((int32_t)ld32(be + 0x1d8) > 0) {
+                    st32(be + 0x1d8, 0);
+                    g_surv.last_hit_ms[bid] = now_ms_452();
+                    struck++;
+                }
+            }
+            surv452_banner(!strcmp(it->id, "ks_chopper") ? "CHOPPER GUNNER ENGAGING!" : "PRECISION AIRSTRIKE INBOUND!", 3.5);
+        }
+        fprintf(stderr, "[452-surv] buy GRANTED killstreak: %s (resolved=%d struck=%d uav=%d)\n",
+                it->id, ok, struck, g_surv.uav_active);
+        fflush(stderr);
+    }
+}
+
+static volatile int g_surv_think_mu;
+
+static void surv452_client_think(Ctx *c, uint64_t ent) {
+    if (!g_surv.active || !ent || IsBadReadPtr((void *)(uintptr_t)ent, 0x200)) return;
+    int id = (int)(int16_t)ld16(ent);
+    if (id < 0 || id >= SURV452_MAXC) return;
+    uint64_t ps = ld64(ent + 0x170);
+    if (!ps || IsBadReadPtr((void *)(uintptr_t)ps, 0x8000)) return;
+    int32_t hp = (int32_t)ld32(ent + 0x1d8);
+    uint32_t pm = ld32(ps + 0x10);
+    int alive = (hp > 0 && pm == 0);
+    double now = now_ms_452();
+
+    if (id == 0) {
+        /* Human death tracking */
+        if (g_surv.was_alive[0] && !alive && g_surv.phase != 2) {
+            if (g_surv.lives > 0) g_surv.lives--;
+            fprintf(stderr, "[452-surv] player died -> lives remaining=%d\n", g_surv.lives);
+            fflush(stderr);
+            if (g_surv.lives <= 0) {
+                g_surv.phase = 2;
+                surv452_banner("GAME OVER // ALL LIVES LOST", 10.0);
+                fprintf(stderr, "[452-surv] GAME OVER at Wave %d (total kills=%d)\n", g_surv.wave, g_surv.total_kills);
+                fflush(stderr);
+            }
+        }
+        g_surv.was_alive[0] = (uint8_t)alive;
+
+        /* Intermission -> Next Wave timer */
+        if (g_surv.phase == 0 && (now >= g_surv.intermission_end_ms || g_surv.nextwave_req)) {
+            g_surv.nextwave_req = 0;
+            surv452_start_wave(g_surv.wave + 1);
+        }
+
+        /* Process queued BO6 Shop grants */
+        if (g_surv.nbuy > 0) {
+            char item_id[32] = {0};
+            while (__atomic_test_and_set(&g_surv.buy_lock, __ATOMIC_ACQUIRE)) {}
+            if (g_surv.nbuy > 0) {
+                snprintf(item_id, sizeof item_id, "%s", g_surv.buy_q[0]);
+                for (int k = 1; k < g_surv.nbuy; k++) memcpy(g_surv.buy_q[k - 1], g_surv.buy_q[k], sizeof g_surv.buy_q[0]);
+                g_surv.nbuy--;
+            }
+            __atomic_clear(&g_surv.buy_lock, __ATOMIC_RELEASE);
+            if (item_id[0]) surv452_grant_item(c, ent, item_id);
+        }
+
+        /* Respawn bots that were downed via killbot after 1.2s so Wave 2/3/N always have active hostiles */
+        if (g_surv.phase == 1) {
+            for (int bid = 1; bid < SURV452_MAXC; bid++) {
+                if (g_surv.last_hit_ms[bid] > 0.0 && (now - g_surv.last_hit_ms[bid]) >= 1200.0) {
+                    uint64_t be = br452_ent(bid);
+                    if (be && !IsBadWritePtr((void *)(uintptr_t)(be + 0x1d8), 4) && (int32_t)ld32(be + 0x1d8) <= 0) {
+                        st32(be + 0x1d8, 100);
+                        g_surv.last_hit_ms[bid] = 0.0;
+                    }
+                }
+            }
+        }
+
+        /* Optional server-frame bot-kill trigger (exercises the exact alive->dead wave pipeline) */
+        if (g_surv.killbot_req > 0 && g_surv.phase == 1) {
+            int killed = 0;
+            for (int pass = 0; pass < 2 && !killed; pass++) {
+                for (int bid = 1; bid < SURV452_MAXC; bid++) {
+                    if (pass == 0 && g_surv.parked[bid]) continue;
+                    uint64_t be = br452_ent(bid);
+                    if (!be || IsBadWritePtr((void *)(uintptr_t)(be + 0x1d8), 4)) continue;
+                    if ((int32_t)ld32(be + 0x1d8) > 0) {
+                        g_surv.parked[bid] = 0;
+                        st32(be + 0x1d8, 0);
+                        g_surv.last_hit_ms[bid] = now;
+                        g_surv.killbot_req--;
+                        killed = 1;
+                        break;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    /* Enemy bot (id >= 1): thread-safe spawn capture, kill credit, and non-reentrant parking */
+    while (__atomic_test_and_set(&g_surv_think_mu, __ATOMIC_ACQUIRE)) {}
+    float *pos = (float *)(uintptr_t)(ps + 0x48);
+    if (alive && !g_surv.parked[id] && !g_surv.has_orig[id] && pos[2] > -1000.0f) {
+        g_surv.orig[id][0] = pos[0];
+        g_surv.orig[id][1] = pos[1];
+        g_surv.orig[id][2] = pos[2];
+        g_surv.has_orig[id] = 1;
+    }
+
+    if (g_surv.was_alive[id] && !alive && !g_surv.parked[id] && g_surv.phase == 1) {
+        surv452_credit_kill(id);
+    }
+    g_surv.was_alive[id] = (uint8_t)alive;
+
+    /* Count currently active non-parked bots */
+    int act = 0;
+    for (int k = 1; k < SURV452_MAXC; k++) {
+        if (g_surv.was_alive[k] && !g_surv.parked[k]) act++;
+    }
+
+    int should_park = (g_surv.phase != 1) || (g_surv.parked[id] ? (act >= g_surv.cap) : (act > g_surv.cap));
+    if (alive && g_surv.has_orig[id]) {
+        if (should_park) {
+            if (!g_surv.parked[id]) {
+                g_surv.parked[id] = 1;
+                fprintf(stderr, "[452-surv] parked bot %d (wave=%d phase=%d cap=%d)\n",
+                        id, g_surv.wave, g_surv.phase, g_surv.cap);
+                fflush(stderr);
+            }
+            /* Hold parked bot cleanly above map without calling re-entrant SV_LinkEntity/teleport on worker threads */
+            pos[0] = g_surv.orig[id][0];
+            pos[1] = g_surv.orig[id][1];
+            pos[2] = g_surv.orig[id][2] + 420.0f;
+            *(float *)(uintptr_t)(ps + 0x54) = 0;
+            *(float *)(uintptr_t)(ps + 0x58) = 0;
+            *(float *)(uintptr_t)(ps + 0x5c) = 0;
+        } else if (g_surv.parked[id]) {
+            g_surv.parked[id] = 0;
+            pos[0] = g_surv.orig[id][0];
+            pos[1] = g_surv.orig[id][1];
+            pos[2] = g_surv.orig[id][2];
+            *(float *)(uintptr_t)(ps + 0x54) = 0;
+            *(float *)(uintptr_t)(ps + 0x58) = 0;
+            *(float *)(uintptr_t)(ps + 0x5c) = 0;
+            fprintf(stderr, "[452-surv] released bot %d for Wave %d (cap=%d)\n",
+                    id, g_surv.wave, g_surv.cap);
+            fflush(stderr);
+        }
+    }
+    __atomic_clear(&g_surv_think_mu, __ATOMIC_RELEASE);
+}
+
+/* Check file / env / overlay triggers on LUI frame */
 void wzm452_poll_match_triggers(Ctx *c) {
     wzm452_ensure_packs_installed();
     /* Apply party bot request once on LUI thread after local player enters world */
@@ -1205,6 +1921,7 @@ void wzm452_poll_match_triggers(Ctx *c) {
             g_mp_active = 0;
             g_is_br = 0;
             g_br_cfg[0] = 0;
+            surv452_reset(0);
             g_human_entered = 0;
             g_flow_active = 0;
             g_connect_steer_on = 0;
@@ -1268,6 +1985,12 @@ void wzm452_poll_match_triggers(Ctx *c) {
         } else {
             auto_checked = 1;
         }
+    }
+    /* F10 Overlay Play-tab launch trigger */
+    if (__atomic_exchange_n(&g_ov_play_pending, 0, __ATOMIC_SEQ_CST)) {
+        if (!g_frontend_room) wzm452_before_match_lua(c);
+        wzm452_capture_lua_assets(c);
+        wzm452_queue_match(g_ov_play_map, g_ov_play_mode, g_ov_play_en, g_ov_play_al, g_ov_play_df);
     }
     /* Hotkey quick-launch trigger (F6=Nuketown, F7=Crash, F8=Shipment) */
     const char *hmap = (const char *)g_hotkey_map;
@@ -1412,6 +2135,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             g_mp_active = 0;
             g_is_br = 0;
             g_br_cfg[0] = 0;
+            surv452_reset(0);
             g_frontend_room = 0;
             g_from_room = 0;
             g_human_entered = 0;
@@ -1999,32 +2723,48 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
     case 0x2ef61f8ull: { /* Resolution preset clamp: return immediately to preserve PC Native preset */
         return 1;
     }
-    case 0x2eaf78cull: { /* Fixed Native scene size */
+    case 0x2eaf78cull: { /* Fixed Native / INI render_scale 3D scene sizing */
+        if (g_in_hook_fn) return 0;
         uint32_t w = (uint32_t)c->x[0], h = (uint32_t)c->x[1];
-        uint64_t a5 = c->x[5];
+        uint64_t a5 = c->x[5], out = c->x[8];
         uint32_t lvl = (uint32_t)c->x[6];
-        if (w >= 1200 && h >= 600 && w > h && lvl <= 15 && a5 && !IsBadReadPtr((void *)(uintptr_t)(a5 + 0x1c), 4) && (ld32(a5 + 0x1c) & 1)) {
-            c->x[6] = 0;
+        int pct = rt_gfx_render_scale();
+        if (pct <= 0) pct = 100;
+        if (w >= 640 && h >= 360 && w > h && lvl <= 15) {
+            if (g_gfx_dvars[DV_PCT_A].addr) { st32(g_gfx_dvars[DV_PCT_A].addr + 0x28, (uint32_t)pct); st32(g_gfx_dvars[DV_PCT_A].addr + 0x38, (uint32_t)pct); }
+            if (g_gfx_dvars[DV_PCT_B].addr) { st32(g_gfx_dvars[DV_PCT_B].addr + 0x28, (uint32_t)pct); st32(g_gfx_dvars[DV_PCT_B].addr + 0x38, (uint32_t)pct); }
+            c->v[0].f[0] = (float)pct / 100.0f;
+            if (pct >= 100 && a5 && !IsBadReadPtr((void *)(uintptr_t)(a5 + 0x1c), 4) && (ld32(a5 + 0x1c) & 1)) {
+                c->x[6] = 0;
+            } else if (pct < 100) {
+                /* Map INI render_scale (<100%) onto the engine's own DRS quality level (0..6) so the post-process upscaler fills 100% of the viewport */
+                uint32_t drs = (pct <= 55) ? 6 : (pct <= 70) ? 4 : (pct <= 85) ? 2 : 1;
+                c->x[6] = drs;
+            }
+            uint64_t save_lr = c->x[30];
+            g_in_hook_fn = 1;
+            rt_call(c, IMG(0x2eaf78cull));
+            g_in_hook_fn = 0;
+            c->x[30] = save_lr;
+            if (out && !IsBadReadPtr((void *)(uintptr_t)(out + 0x10), 8)) {
+                uint32_t sw = ld32(out + 0x10), sh = ld32(out + 0x14);
+                static uint32_t last_dw, last_dh, last_sw, last_sh;
+                static int last_pct = -1;
+                if (w != last_dw || h != last_dh || sw != last_sw || sh != last_sh || pct != last_pct) {
+                    last_dw = w; last_dh = h; last_sw = sw; last_sh = sh; last_pct = pct;
+                    fprintf(stderr, "[452-gfx] scene_size (0x2eaf78c): display=%ux%u -> 3d_scene=%ux%u (render_scale=%d%%)\n",
+                            w, h, sw, sh, pct);
+                    fflush(stderr);
+                }
+            }
+            return 1;
         }
         return 0;
     }
     /* Frame-rate target setter (4.5.2 equiv of 3.10 0x209f6f0, caller 0x3a5b340, target int 0x56268c8) */
     case 0x13d1de4ull: {
         if (c->x[30] != IMG(0x3a5b340ull)) return 0;
-        extern int rt_gfx_fps_limit(void);
-        int v = rt_gfx_fps_limit();
-        if (v == 0) v = 120; /* Default to smooth 120 FPS target instead of mobile 30 FPS menu cap */
-        static int last_game = -1, last_set = -1;
-        int game = (int)(int32_t)ld32(IMG(0x56268c8ull));
-        if (game != last_game || v != last_set) {
-            fprintf(stderr, "[452-gfx] frame-rate target: game %d -> %d\n", game, v);
-            fflush(stderr);
-            last_game = game;
-            last_set = v;
-        }
-        st32(IMG(0x56268c8ull), (uint32_t)v);
-        c->x[19] = (uint32_t)v;
-        return 0;
+        return rt_target_fps_apply(c, rt_gfx_fps_limit());
     }
     /* SwappyVk doQueuePresent bypass: present directly via mpfnQueuePresentKHR (x0+0x370) */
     case 0x52ca4d0ull:
@@ -2162,7 +2902,12 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x2979ad4ull: { /* ClientThink_real(ent) — BR fixed squad drop & bot death drop queue */
+    case 0x2979ad4ull: { /* ClientThink_real(ent) — BR fixed squad drop & Survival wave director */
+        if (g_surv.active) {
+            Ctx sv = *c;
+            surv452_client_think(c, sv.x[0]);
+            *c = sv;
+        }
         if (!g_br_cfg[0]) return 0;
         Ctx sv = *c;
         br452_place(c, sv.x[0]);
@@ -2186,7 +2931,30 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (nc) c->x[1] = nc;
         return 0;
     }
-    case 0x2a64c80ull: { /* G_Damage(targ, inflictor, attacker, ...) — BR downed protection for human */
+    case 0x2a64c80ull: { /* G_Damage(targ, inflictor, attacker, ..., w5=damage) — Survival scaling & BR downed protection */
+        if (g_surv.active && c->x[0] && !IsBadReadPtr((void *)(uintptr_t)c->x[0], 0x180)) {
+            int vid = (int)(int16_t)ld16(c->x[0]);
+            int att = (c->x[2] && !IsBadReadPtr((void *)(uintptr_t)c->x[2], 4)) ? (int)(int16_t)ld16(c->x[2]) : -1;
+            if ((vid >= 1 && vid < SURV452_MAXC && g_surv.parked[vid]) ||
+                (att >= 1 && att < SURV452_MAXC && g_surv.parked[att]) ||
+                g_surv.phase != 1) {
+                c->x[0] = 0;
+                return 1; /* no damage to/from parked bots or during intermission */
+            }
+            int dmg = (int)(int32_t)c->x[5];
+            if (dmg > 0) {
+                if (vid == 0 && att >= 1 && att < SURV452_MAXC) {
+                    int nd = (dmg * g_surv.dmg_to_player_pct) / 100;
+                    if (nd < 1) nd = 1;
+                    c->x[5] = (uint32_t)nd;
+                } else if (att == 0 && vid >= 1 && vid < SURV452_MAXC) {
+                    g_surv.last_hit_ms[vid] = now_ms_452();
+                    int nd = (dmg * g_surv.dmg_to_bot_pct) / 100;
+                    if (nd < 1) nd = 1;
+                    c->x[5] = (uint32_t)nd;
+                }
+            }
+        }
         if (!g_is_br || !br452_enabled() || !c->x[0] || !c->x[2]) return 0;
         if (IsBadReadPtr((void *)(uintptr_t)c->x[0], 0x180) || IsBadReadPtr((void *)(uintptr_t)c->x[2], 4)) return 0;
         int att = (int)(int16_t)ld16(c->x[2]);
@@ -2196,8 +2964,9 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         uint64_t vc = ld64(c->x[0] + 0x170);
         if (!vc || !br452_is_downed(vc)) return 0;
         static int nlog_dp;
-        if (nlog_dp++ < 16) {
-            fprintf(stderr, "[452-br] downed protection: dropped hit on downed human by bot %d\n", att);
+        if (nlog_dp++ < 32) {
+            fprintf(stderr, "[452-br] downed protection: dropped hit on downed human by bot %d (hp=%d downed=1)\n",
+                    att, (int)(int32_t)ld32(c->x[0] + 0x1d8));
             fflush(stderr);
         }
         c->x[0] = 0;
@@ -2294,20 +3063,7 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
     }
     if (off == 0x3a5b33cull) {
         /* Frame-rate target override (4.5.2 equiv of 3.10 0x1449cec, target int 0x56268c8) */
-        extern int rt_gfx_fps_limit(void);
-        int v = rt_gfx_fps_limit();
-        if (v == 0) v = 120; /* Unlock mobile 30 FPS menu cap to smooth 120 FPS (VSync clamps to display Hz) */
-        static int last_game = -1, last_set = -1;
-        int game = (int)(int32_t)ld32(IMG(0x56268c8ull));
-        if (game != last_game || v != last_set) {
-            fprintf(stderr, "[452-gfx] frame-rate target: game %d -> %d\n", game, v);
-            fflush(stderr);
-            last_game = game;
-            last_set = v;
-        }
-        st32(IMG(0x56268c8ull), (uint32_t)v);
-        c->x[19] = (uint32_t)v;
-        return 0;
+        return rt_target_fps_apply(c, rt_gfx_fps_limit());
     }
     if (off == 0x2326aacull) {
         if (c->x[24]) { g_local_player_state = c->x[24]; g_local_ps_ms = now_ms_452(); }

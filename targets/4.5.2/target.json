@@ -61,6 +61,7 @@
     "db_load_xassets": "0x1aafb68",
     "manifest_decode": "0x12fa95c"
   },
+  "lua_dir": "lua",
   "hooks": "hooks.txt",
   "insn_hooks": "insn_hooks.txt",
   "code_patches": "code_patches.txt",

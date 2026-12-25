@@ -2592,7 +2592,12 @@ static __attribute__((noinline)) int rt_fn_hook_slow(Ctx *c, uint64_t off) {   /
         if (rt_guest_mutex_trylock(m) == 0) { rt_guest_mutex_unlock(m); break; }
         static int n = 0; if (n < 5) { n++; hook_line("gfx", "video-restart check skipped on the Backend thread: the Lua lock is held elsewhere"); }
         return 1; }
-    case 0x489594c: { extern int rt_gfx_swappy_hook(Ctx *c); if (rt_gfx_swappy_hook(c)) return 1; break; }   /* SwappyVk_queuePresent (gfx_settings.c) */
+    case 0x489594c: { extern int rt_gfx_swappy_bypass_wanted(void);
+        if (rt_gfx_swappy_bypass_wanted()) {
+            uint64_t fn = ld64(IMG(0xdd61460));
+            if (fn) { uint64_t lr = c->x[30]; rt_call(c, fn); c->x[30] = lr; return 1; }
+        }
+        break; }   /* SwappyVk_queuePresent */
     case 0x209f6f0: { extern int rt_gfx_fps_hook(Ctx *c); extern void lab_side_keep_frame(Ctx *c);
         if (c->x[30] == IMG(0x1449cec)) lab_side_keep_frame(c);   /* [side] keep our lobby slot on the picked side (lab_offline.c) */
         if (rt_gfx_fps_hook(c)) return 1; break; }   /* frame-rate limit (gfx_settings.c) */
@@ -3473,6 +3478,43 @@ __attribute__((weak)) int rt_mod_fn_hook(Ctx *c, int mod, uint64_t off) { (void)
 __attribute__((weak)) int rt_insn_hook(Ctx *c, int mod, uint64_t off) { (void)c; (void)mod; (void)off; return 0; }
 __attribute__((weak)) int rt_target_hotkey(int vk) { (void)vk; return 0; }
 __attribute__((weak)) void rt_target_boot_status(void) {}
+__attribute__((weak)) void rt_target_request_resize(void) {
+#ifndef WZM_TARGET_452
+    extern int rt_gfx_render_scale(void);
+    uint64_t p = ld64(IMG(0x5657488));
+    if (!p) return;
+    __atomic_fetch_or((uint32_t *)HP(p + 0xe550), 0x40u, __ATOMIC_SEQ_CST);
+    fprintf(stderr, "[gfx] render resolution change requested (%d%%)
+", rt_gfx_render_scale());
+#endif
+}
+__attribute__((weak)) int rt_target_fps_apply(Ctx *c, int fps_limit) {
+#ifndef WZM_TARGET_452
+    if (c->x[30] != IMG(0x1449cec)) return 0;
+    static int last_game = -1, last_set = -1;
+    int game = (int)(int32_t)ld32(IMG(0x567e3e4));
+    if (game != last_game || fps_limit != last_set) {
+        fprintf(stderr, "[gfx] frame-rate target: game %d -> %s%d
+", game, fps_limit ? "" : "unchanged ", fps_limit ? fps_limit : game);
+        fflush(stderr);
+        last_game = game; last_set = fps_limit;
+    }
+    if (fps_limit) { st32(IMG(0x567e3e4), (uint32_t)fps_limit); c->x[19] = (uint32_t)fps_limit; }
+#else
+    (void)c; (void)fps_limit;
+#endif
+    return 0;
+}
+__attribute__((weak)) const char *rt_target_texture_quality_path(void) {
+#ifndef WZM_TARGET_452
+    return "/storage/emulated/0/Android/data/com.activision.callofduty.wzm310x/files/local-texture-quality.txt";
+#else
+    return NULL;
+#endif
+}
+__attribute__((weak)) void rt_target_on_gfx_setting_changed(const char *key, const char *val) { (void)key; (void)val; }
+__attribute__((weak)) int rt_target_overlay_action(const char *cmd) { (void)cmd; return 0; }
+__attribute__((weak)) void rt_target_overlay_status(char *buf, size_t cap) { if (buf && cap) buf[0] = 0; }
 int rt_fn_hook(Ctx *c, uint64_t off) {
 #ifdef WZM_TARGET_452
     extern int rt_fn_hook_452(Ctx *c, uint64_t off);

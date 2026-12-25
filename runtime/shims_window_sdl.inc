@@ -14,9 +14,30 @@ static void lx_post_kbm_update(void) {
     if (!lx_win || lx_ev_kbm == (Uint32)-1) return;
     SDL_Event e; SDL_zero(e); e.type = lx_ev_kbm; SDL_PushEvent(&e);
 }
+static void lx_win_to_drawable(float *x, float *y) {
+    if (!lx_win) return;
+    int lw = 0, lh = 0;
+    SDL_GetWindowSize(lx_win, &lw, &lh);
+    if (lw > 0 && lh > 0 && cl_w > 0 && cl_h > 0) {
+        *x = (*x) * ((float)cl_w / (float)lw);
+        *y = (*y) * ((float)cl_h / (float)lh);
+    }
+}
+static void lx_drawable_to_win(int *x, int *y) {
+    if (!lx_win) return;
+    int lw = 0, lh = 0;
+    SDL_GetWindowSize(lx_win, &lw, &lh);
+    if (lw > 0 && lh > 0 && cl_w > 0 && cl_h > 0) {
+        *x = (int)((float)(*x) * ((float)lw / (float)cl_w) + 0.5f);
+        *y = (int)((float)(*y) * ((float)lh / (float)cl_h) + 0.5f);
+    }
+}
 static int lx_mouse_follow(float *cx, float *cy, float W, float H) {   /* main thread: did the real mouse move? */
     if (!lx_win || SDL_GetMouseFocus() != lx_win) return 0;
-    int x, y; SDL_GetMouseState(&x, &y);
+    int rx, ry; SDL_GetMouseState(&rx, &ry);
+    float fx = (float)rx, fy = (float)ry;
+    lx_win_to_drawable(&fx, &fy);
+    int x = (int)(fx + 0.5f), y = (int)(fy + 0.5f);
     if (abs(x - lx_last_wx) <= 2 && abs(y - lx_last_wy) <= 2) return 0;
     lx_last_wx = x; lx_last_wy = y;
     if (x >= 0 && y >= 0 && x < W && y < H) { *cx = (float)x; *cy = (float)y; }
@@ -30,7 +51,7 @@ static void lx_pointer_to(float cx, float cy) {
     SDL_Event e; SDL_zero(e); e.type = lx_ev_warp; e.user.code = 0; e.user.data1 = (void *)(intptr_t)x; e.user.data2 = (void *)(intptr_t)y;
     SDL_PushEvent(&e);
 }
-void rt_overlay_enable(int on) { (void)on; }   /* no overlay on Linux (MangoHud works with the Vulkan build) */
+void rt_overlay_enable(int on) { rt_overlay_vk_set_perf(on); }
 
 /* ---------------- keys ---------------- */
 static int lx_sc_to_vk(SDL_Scancode s) {
@@ -235,7 +256,11 @@ static void lx_fullscreen_toggle(void) {
 static void lx_event(const SDL_Event *e) {
     if (e->type == lx_ev_kbm) { lx_kbm_update(); return; }
     if (e->type == lx_ev_warp) {
-        if (!kbm_cap && (SDL_GetWindowFlags(lx_win) & SDL_WINDOW_INPUT_FOCUS)) SDL_WarpMouseInWindow(lx_win, (int)(intptr_t)e->user.data1, (int)(intptr_t)e->user.data2);
+        if (!kbm_cap && (SDL_GetWindowFlags(lx_win) & SDL_WINDOW_INPUT_FOCUS)) {
+            int wx = (int)(intptr_t)e->user.data1, wy = (int)(intptr_t)e->user.data2;
+            lx_drawable_to_win(&wx, &wy);
+            SDL_WarpMouseInWindow(lx_win, wx, wy);
+        }
         return;
     }
     switch (e->type) {
@@ -264,7 +289,14 @@ static void lx_event(const SDL_Event *e) {
         int down = e->type == SDL_MOUSEBUTTONDOWN, b = e->button.button, cc = lx_mouse_code(b);
         static const int vkb[6] = { 0, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2 };
         if (b >= 1 && b <= 5) lx_keys[vkb[b]] = (unsigned char)down;
-        float mx = clampf_((float)e->button.x, cl_W() - 1), my = clampf_((float)e->button.y, cl_H() - 1);
+        float fx = (float)e->button.x, fy = (float)e->button.y;
+        lx_win_to_drawable(&fx, &fy);
+        float mx = clampf_(fx, cl_W() - 1), my = clampf_(fy, cl_H() - 1);
+        if (rt_overlay_vk_menu_open()) {
+            rt_overlay_vk_mouse_button(b, down, (int)mx, (int)my);
+            if (!rt_overlay_vk_menu_open()) lx_kbm_update();
+            break;
+        }
         if (kbm_cap) {   /* captured: buttons are mouse buttons of the virtual controller */
             if (down && cc && kbm_try_capture(cc)) break;
             static const int bit[6] = { 0, 1, 4, 2, 8, 16 };
@@ -288,21 +320,32 @@ static void lx_event(const SDL_Event *e) {
         }
         break; }
     case SDL_MOUSEMOTION:
+        if (rt_overlay_vk_menu_open()) {
+            float fx = (float)e->motion.x, fy = (float)e->motion.y;
+            lx_win_to_drawable(&fx, &fy);
+            rt_overlay_vk_mouse_move((int)clampf_(fx, cl_W() - 1), (int)clampf_(fy, cl_H() - 1));
+            break;
+        }
         if (kbm_cap) { if (e->motion.xrel || e->motion.yrel) md_add((float)e->motion.xrel, (float)e->motion.yrel); break; }
-        { float mx = clampf_((float)e->motion.x, cl_W() - 1), my = clampf_((float)e->motion.y, cl_H() - 1);
+        { float fx = (float)e->motion.x, fy = (float)e->motion.y;
+          lx_win_to_drawable(&fx, &fy);
+          float mx = clampf_(fx, cl_W() - 1), my = clampf_(fy, cl_H() - 1);
           if (btn_down[0] && (e->motion.state & SDL_BUTTON_LMASK)) tq_touch(2, 0, mx, my, 0);
           if (btn_down[1] && (e->motion.state & SDL_BUTTON_RMASK)) tq_touch(2, 1, mx, my, 0); }
         break;
     case SDL_MOUSEWHEEL: {
         int n = e->wheel.y; if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) n = -n;
         if (!n) break;
+        if (rt_overlay_vk_menu_open()) { rt_overlay_vk_mouse_wheel(n); break; }
         if (kbm_cap) { if (kbm_try_capture(n > 0 ? KC_WHEEL_UP : KC_WHEEL_DOWN)) break; mouse_wheel_(n); break; }
         if (kbm_capreq >= 0 && kbm_try_capture(n > 0 ? KC_WHEEL_UP : KC_WHEEL_DOWN)) break;
         if (btn_down[0] || btn_down[1]) break;
         if (wheel_nav_on && pad_nav_on) { int nn = n > 3 ? 3 : n < -3 ? -3 : n;
             for (; nn > 0; nn--) pad_nav_push('w'); for (; nn < 0; nn++) pad_nav_push('W'); break; }
         int px0, py0; SDL_GetMouseState(&px0, &py0);   /* one notch = a short swipe at the cursor */
-        float x = clampf_((float)px0, cl_W() - 1), y0 = clampf_((float)py0, cl_H() - 1);
+        float fx0 = (float)px0, fy0 = (float)py0;
+        lx_win_to_drawable(&fx0, &fy0);
+        float x = clampf_(fx0, cl_W() - 1), y0 = clampf_(fy0, cl_H() - 1);
         static int px = -1; if (px < 0) { const char *ev = getenv("WZM_WHEEL_PX"); px = ev && atoi(ev) > 0 ? atoi(ev) : 90; }
         float d = (float)(n * px), y1 = clampf_(y0 + d, cl_H() - 1);
         int64_t t = now_ms_();
@@ -318,11 +361,19 @@ static void lx_event(const SDL_Event *e) {
                                      vk == VK_RCONTROL ? VK_LCONTROL : vk == VK_LMENU ? VK_RMENU : VK_LMENU;
                          if (!down && lx_keys[other]) lx_keys[gvk] = 1; }
         LPARAM l = 1 | ((LPARAM)(e->key.keysym.scancode & 0xff) << 16) | (rpt ? (1u << 30) : 0) | (down ? 0 : (1u << 31));
-        int shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
+        int shift = ((SDL_GetModState() & KMOD_SHIFT) || (e->key.keysym.mod & KMOD_SHIFT) ||
+                     lx_keys[VK_SHIFT] || lx_keys[VK_LSHIFT] || lx_keys[VK_RSHIFT]) != 0;
         if (down) {
             if (kbm_capreq >= 0 && !rpt && gvk != VK_F10 && gvk != VK_F11 && gvk != VK_F12 && kbm_try_capture(gvk)) break;
-            if (gvk == VK_F12 && shift) break;                                                     /* (overlay: Windows only) */
-            if (gvk == VK_F10) { if (!rpt) { extern volatile int rt_gfx_toggle_request; rt_gfx_toggle_request = 1; } break; }   /* ADVANCED GRAPHICS menu */
+            if (gvk == VK_F12 && shift) { if (!rpt) rt_overlay_vk_toggle_perf(); break; }          /* Shift+F12: Vulkan Perf HUD */
+            if (gvk == VK_F10) { if (!rpt) { rt_overlay_vk_toggle_menu(); lx_kbm_update(); } break; } /* F10: Interactive Vulkan Menu */
+            if (rt_overlay_vk_menu_open()) {
+                if (!rpt || gvk == VK_UP || gvk == VK_DOWN || gvk == VK_LEFT || gvk == VK_RIGHT || gvk == VK_BACK) {
+                    rt_overlay_vk_key(gvk, 1, lx_key_char(vk));
+                    if (!rt_overlay_vk_menu_open()) lx_kbm_update();
+                }
+                break;
+            }
             if (!rpt && rt_target_hotkey(gvk)) break;
             if (gvk == VK_F11 && !shift) { if (!rpt) lx_fullscreen_toggle(); break; }               /* F11: fullscreen on / off */
             if (gvk == VK_F11 && shift) { if (!rpt) { extern int rt_vk_touch_mode_cycle(void); int m = rt_vk_touch_mode_cycle();
@@ -334,6 +385,7 @@ static void lx_event(const SDL_Event *e) {
         } else {
             if (gvk == VK_F12 && shift) break;
             if (gvk == VK_F10 || gvk == VK_F11) break;
+            if (rt_overlay_vk_menu_open()) { rt_overlay_vk_key(gvk, 0, 0); break; }
             kbm_keys[gvk & 255] = lx_keys[gvk];
             key_event(0, (WPARAM)vk, l);
             if (gvk == VK_MENU) lx_kbm_update();
@@ -366,7 +418,7 @@ static void *lx_window_thread(void *arg) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
         fprintf(stderr, "[window] SDL_Init failed: %s\n", SDL_GetError()); lx_ready(); return NULL; }
     lx_ev_kbm = SDL_RegisterEvents(2); if (lx_ev_kbm != (Uint32)-1) lx_ev_warp = lx_ev_kbm + 1;
-    Uint32 fl = SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | (win_borderless ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    Uint32 fl = SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | (win_borderless ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
     int init_w = win_w, init_h = win_h;
     if (!win_borderless) {
         SDL_Rect ub;
@@ -386,10 +438,14 @@ static void *lx_window_thread(void *arg) {
      * Typed characters are made from the key codes (lx_key_char), so no text events are needed. */
     SDL_StopTextInput();
     SDL_SetWindowMinimumSize(w, 640, 360);
-    { int dw = 0, dh = 0; SDL_Vulkan_GetDrawableSize(w, &dw, &dh);
-      if (dw > 0 && dh > 0 && (dw != win_w || dh != win_h)) {
-          fprintf(stderr, "[window] drawable area is %dx%d (asked %dx%d): the game is told the real size\n", dw, dh, win_w, win_h);
-          win_w = dw; win_h = dh; } }
+    { int dw = 0, dh = 0, lw = 0, lh = 0;
+      SDL_GetWindowSize(w, &lw, &lh);
+      SDL_Vulkan_GetDrawableSize(w, &dw, &dh);
+      if (dw > 0 && dh > 0) {
+          float dpi = (lw > 0) ? ((float)dw / (float)lw) : 1.0f;
+          fprintf(stderr, "[window] HiDPI logical %dx%d -> drawable %dx%d (scale %.2fx, requested %dx%d)\n", lw, lh, dw, dh, dpi, win_w, win_h);
+          win_w = dw; win_h = dh;
+      } }
     fprintf(stderr, "[window] SDL %d.%d.%d, video driver %s\n", SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_PATCHLEVEL, SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?");
     lx_win = w; win_hwnd = w;
     { int dw = 0, dh = 0; SDL_Vulkan_GetDrawableSize(w, &dw, &dh); if (dw > 0 && dh > 0) { cl_w = dw; cl_h = dh; } }
