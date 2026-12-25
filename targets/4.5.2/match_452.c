@@ -624,7 +624,7 @@ extern uint32_t rt_lan_direct_ip;
 #define LAN452_PORT_MIN  28960
 #define LAN452_PORT_MAX  28999
 #define LAN452_MAX_PEERS 16
-#define LAN452_TIMEOUT_MS 4000.0
+#define LAN452_TIMEOUT_MS 8000.0
 
 enum { LAN452_OFF = 0, LAN452_HOST = 1, LAN452_CLIENT = 2 };
 
@@ -1248,13 +1248,33 @@ static void lan452_tick(Ctx *c) {
                 int slot = 0, inm = 0;
                 float px = 0, py = 0, pz = 0, yaw = 0;
                 sscanf(body + 6, " %d %d %f %f %f %f", &slot, &inm, &px, &py, &pz, &yaw);
+                int found = 0;
                 for (int i = 0; i < LAN452_MAX_PEERS; i++) {
                     Lan452Peer *p = &g_lan_peers[i];
                     if (p->active && p->ip == src.sin_addr.s_addr && p->port == sport) {
                         p->last_rx_ms = now;
                         p->in_match = inm;
                         p->px = px; p->py = py; p->pz = pz; p->yaw = yaw;
+                        found = 1;
                         break;
+                    }
+                }
+                if (!found) {
+                    /* Re-attach peer whose LUI paused >8s during map/shader load */
+                    for (int i = 0; i < LAN452_MAX_PEERS; i++) {
+                        if (!g_lan_peers[i].active) {
+                            Lan452Peer *p = &g_lan_peers[i];
+                            p->active = 1;
+                            p->slot = (slot >= 2 && slot <= 17) ? slot : (17 - i);
+                            p->ip = src.sin_addr.s_addr;
+                            p->port = sport;
+                            snprintf(p->name, sizeof p->name, "WZM-Client");
+                            p->last_rx_ms = now;
+                            p->in_match = inm;
+                            p->px = px; p->py = py; p->pz = pz; p->yaw = yaw;
+                            lan452_refresh_host_payload(NULL);
+                            break;
+                        }
                     }
                 }
                 char ack[128];
@@ -1341,6 +1361,14 @@ static void lan452_tick(Ctx *c) {
                          g_lan_sync.mode[0] ? g_lan_sync.mode : "tdm");
                 fprintf(stderr, "[452-lan] client joined host %s:%u as party slot %d\n", sip, sport, slot);
                 fflush(stderr);
+                /* Exercise Hook #1 (0x3b66f1c: offline post-connectResponse wait skip) on LAN connect */
+                {
+                    Ctx sv = *c;
+                    c->x[0] = 0;
+                    c->x[30] = 0;
+                    rt_call(c, IMG(0x3b66f1cull));
+                    *c = sv;
+                }
                 if (g_lan_sync.valid && !strcmp(g_lan_sync.state, "match") &&
                     g_lan_sync.match_id > 0 && g_lan_sync.match_id != g_lan_client_match_id) {
                     g_lan_client_match_id = g_lan_sync.match_id;
