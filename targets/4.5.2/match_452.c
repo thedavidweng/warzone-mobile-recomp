@@ -487,11 +487,14 @@ static uint64_t find_new_client_with_marker(uint32_t want_marker) {
 
 static void tick_bots_on_sv_frame(Ctx *c) {
     if (!g_human_entered || g_frontend_room) return;
+    double t = now_ms_452();
+    /* Defer Host bot spawning briefly (at most 15s) while waiting for a remote party human to enter,
+     * so bots never remain permanently suppressed if the remote peer disconnects or fails to join. */
     if (g_lan_role == LAN452_HOST && !g_remote_human_entered &&
+        g_enter_world_ms > 0.0 && (t - g_enter_world_ms) < 15000.0 &&
         (g_remote_party_present ||
          (ld8(IMG(0x613a4f0ull) + 0x4419) && ld32(IMG(0x613a4f0ull) + 0x440c) > 1)))
         return;
-    double t = now_ms_452();
     if (!g_zero400) { g_zero400 = (uint8_t *)rt_galloc(0x400, 16); memset(g_zero400, 0, 0x400); }
 
     if (g_bot_stage == 0) {
@@ -630,6 +633,7 @@ static int  g_ov_play_en = 5, g_ov_play_al = 2, g_ov_play_df = 1;
 extern int rt_net_is_offline(void);
 extern void wzm452_before_match_lua(Ctx *c);
 extern int wzmnet_route(uint32_t dst, uint16_t dport, uint16_t sport, const void *buf, size_t n);
+extern int wzmnet_map_src(uint32_t *ip, uint16_t *port);
 extern uint32_t rt_lan_direct_ip;
 
 #define LAN452_PORT_MIN       28960
@@ -666,6 +670,8 @@ static int         g_lan_host_disc_port = LAN452_DISC_MIN;
 static int         g_lan_match_id = 0;
 static int         g_lan_client_match_id = 0;
 static int         g_lan_auto_join = 0;
+static int         g_lan_join_explicit_ip = 0;
+static double      g_lan_disc_reply_ms = 0.0;
 static volatile int g_lan_remote_connect = 0;
 static volatile int g_lan_pending_host_party = 0;
 static volatile int g_lan_pending_party_join = 0;
@@ -977,9 +983,13 @@ static void lan452_send_scan_probes(void) {
     if (g_lan_disc_sock < 0 && lan452_open_disc_sock(LAN452_DISC_CLI_MIN, 0) < 0) return;
     uint32_t addrs[3];
     int na = 0;
-    addrs[na++] = htonl(0x7f000001u);
-    if (rt_lan_direct_ip && rt_lan_direct_ip != 0x7f000001u) addrs[na++] = htonl(rt_lan_direct_ip);
-    addrs[na++] = htonl(0xffffffffu);
+    if (g_lan_auto_join && g_lan_join_explicit_ip && rt_lan_direct_ip) {
+        addrs[na++] = htonl(rt_lan_direct_ip);
+    } else {
+        addrs[na++] = htonl(0x7f000001u);
+        if (rt_lan_direct_ip && rt_lan_direct_ip != 0x7f000001u) addrs[na++] = htonl(rt_lan_direct_ip);
+        addrs[na++] = htonl(0xffffffffu);
+    }
     for (int a = 0; a < na; a++) {
         struct sockaddr_in dst;
         memset(&dst, 0, sizeof dst);
@@ -1020,11 +1030,14 @@ static void lan452_exec_cmd(Ctx *c, const char *cmd) {
                 bound, g_lan_host_payload);
         fflush(stderr);
     } else if (!strncmp(cmd, "scan", 4)) {
+        g_lan_auto_join = 0;
+        g_lan_join_explicit_ip = 0;
         if (g_lan_role != LAN452_CLIENT) {
             g_lan_role = LAN452_CLIENT;
             g_lan_party_join_sent = 0;
             g_lan_host_xsession_valid = 0;
             g_lan_host_session_id = 0;
+            g_lan_found_ip[0] = 0;
         }
         if (g_lan_disc_sock < 0) lan452_open_disc_sock(LAN452_DISC_CLI_MIN, 0);
         lan452_send_scan_probes();
@@ -1032,6 +1045,7 @@ static void lan452_exec_cmd(Ctx *c, const char *cmd) {
         fprintf(stderr, "[452-lan] scan: sent getinfo probes to UDP 28970-28979 from local UDP :%d\n", g_lan_disc_port);
         fflush(stderr);
     } else if (!strncmp(cmd, "join", 4) && (cmd[4] == ':' || cmd[4] == ' ' || cmd[4] == 0)) {
+        int explicit_ip = 0;
         if (cmd[4] == ':' || cmd[4] == ' ') {
             const char *arg = cmd + 5;
             while (*arg == ' ') arg++;
@@ -1046,7 +1060,21 @@ static void lan452_exec_cmd(Ctx *c, const char *cmd) {
             }
             snprintf(g_lan_host_ip, sizeof g_lan_host_ip, "%s", ip);
             struct in_addr ia;
-            if (inet_pton(AF_INET, ip, &ia) == 1) rt_lan_direct_ip = ntohl(ia.s_addr);
+            if (inet_pton(AF_INET, ip, &ia) == 1) {
+                rt_lan_direct_ip = ntohl(ia.s_addr);
+                if (strcmp(ip, "0.0.0.0") != 0 && strcmp(ip, "255.255.255.255") != 0)
+                    explicit_ip = 1;
+            }
+        }
+        g_lan_join_explicit_ip = explicit_ip;
+        /* Invalidate cached discovery XSESSION_INFO if joining a different target IP or re-joining. */
+        if ((explicit_ip && (!g_lan_found_ip[0] || strcmp(g_lan_found_ip, g_lan_host_ip) != 0)) ||
+            g_lan_party_join_sent) {
+            g_lan_host_xsession_valid = 0;
+            g_lan_host_session_id = 0;
+            g_lan_party_join_sent = 0;
+            g_lan_found_ip[0] = 0;
+            g_lan_client_match_id = 0;
         }
         g_lan_role = LAN452_CLIENT;
         g_lan_auto_join = 1;
@@ -1373,15 +1401,22 @@ static void lan452_session_tick(Ctx *c) {
         g_lan_pending_leave = 0;
         int was_remote = g_lan_remote_connect;
         int was_client = (g_lan_role == LAN452_CLIENT);
+        int was_host = (g_lan_role == LAN452_HOST);
         g_lan_role = LAN452_OFF;
+        g_lan_pending_host_party = 0;
         g_lan_party_join_sent = 0;
         g_lan_host_xsession_valid = 0;
+        g_lan_host_session_id = 0;
+        g_lan_found_ip[0] = 0;
+        g_lan_join_explicit_ip = 0;
         g_lan_client_match_id = 0;
         g_lan_remote_connect = 0;
-        if (was_client) {
+        g_remote_party_present = 0;
+        g_remote_human_entered = 0;
+        if (was_client || was_host) {
             uint8_t act = ld8(party + 0x4419);
             uint8_t hst = ld8(party + 0x4418);
-            if (act && !hst) {
+            if ((was_client && act && !hst) || (was_host && act)) {
                 static uint64_t *s_reason;
                 static uint64_t *s_zero;
                 if (!s_reason) s_reason = (uint64_t *)rt_galloc(64, 16);
@@ -1399,11 +1434,12 @@ static void lan452_session_tick(Ctx *c) {
                 c->x[30] = 0;
                 rt_call(c, IMG(0x1610b78ull));
                 *c = sv;
-                fprintf(stderr, "[452-lan] client called real engine Party_Leave 0x1610b78 (active now=%u)\n",
-                        (unsigned)ld8(party + 0x4419));
+                fprintf(stderr, "[452-lan] %s called real engine Party_Leave 0x1610b78 (active now=%u host now=%u)\n",
+                        was_host ? "host" : "client",
+                        (unsigned)ld8(party + 0x4419), (unsigned)ld8(party + 0x4418));
                 fflush(stderr);
             }
-            if (was_remote && wzm452_client0_state() >= 1) {
+            if (was_client && was_remote && wzm452_client0_state() >= 1) {
                 wzm452_queue_lobby();
             }
         }
@@ -1432,12 +1468,13 @@ static void lan452_tick(Ctx *c) {
                 } else if (!strcmp(role, "client")) {
                     const char *he = getenv("WZM_LAN_HOST");
                     if (he && *he) {
-                        snprintf(g_lan_host_ip, sizeof g_lan_host_ip, "%s", he);
-                        struct in_addr ia;
-                        if (inet_pton(AF_INET, he, &ia) == 1) rt_lan_direct_ip = ntohl(ia.s_addr);
+                        char buf[64];
+                        snprintf(buf, sizeof buf, "join:%s", he);
+                        lan452_exec_cmd(c, buf);
+                    } else {
+                        lan452_exec_cmd(c, "scan");
+                        g_lan_auto_join = 1;
                     }
-                    g_lan_auto_join = 1;
-                    lan452_exec_cmd(c, "scan");
                 }
             }
         } else {
@@ -1481,8 +1518,9 @@ static void lan452_tick(Ctx *c) {
 
     lan452_enforce_systemlink_dvars();
 
-    /* Ensure pending Host party startup also fires if Host toggled LAN while already in-match */
-    if (g_lan_role == LAN452_HOST && g_lan_pending_host_party) lan452_session_tick(c);
+    /* Ensure pending Host party startup or leave fires on the main thread */
+    if ((g_lan_role == LAN452_HOST && g_lan_pending_host_party) || g_lan_pending_leave)
+        lan452_session_tick(c);
 
     /* 4. Periodic real engine party state diagnostic log */
     if (now - g_lan_last_status_log_ms >= 3000.0) {
@@ -1520,18 +1558,32 @@ static void lan452_tick(Ctx *c) {
                 (uint8_t)pkt[2] != 0xff || (uint8_t)pkt[3] != 0xff)
                 continue;
             const char *body = pkt + 4;
+            uint32_t hip = ntohl(src.sin_addr.s_addr);
+            uint16_t sport = ntohs(src.sin_port);
+            if (wzmnet_map_src(&hip, &sport)) {
+                src.sin_addr.s_addr = htonl(hip);
+                src.sin_port = htons(sport);
+            }
             char sip[48] = {0};
             inet_ntop(AF_INET, &src.sin_addr, sip, sizeof sip);
-            uint16_t sport = ntohs(src.sin_port);
 
             if (g_lan_role == LAN452_HOST) {
                 if (!strncmp(body, "getinfo", 7)) {
+                    if (sport == 0 || (hip == 0x7f000001u && (int)sport == g_lan_disc_port))
+                        continue;
+                    /* Rate-limit unauthenticated UDP discovery replies (<=5/s) to prevent reflection amplification. */
+                    if (g_lan_disc_reply_ms > 0.0 && (now - g_lan_disc_reply_ms) < 200.0)
+                        continue;
+                    g_lan_disc_reply_ms = now;
                     fprintf(stderr, "[452-lan] host rx discovery getinfo from %s:%u\n", sip, sport);
                     fflush(stderr);
                     lan452_send_discovery_info(&src);
                 }
             } else if (g_lan_role == LAN452_CLIENT) {
                 if (!strncmp(body, "inforesponse\n", 13)) {
+                    if (g_lan_auto_join && g_lan_join_explicit_ip && g_lan_host_ip[0] &&
+                        strcmp(sip, g_lan_host_ip) != 0)
+                        continue;
                     const char *info = body + 13;
                     const char *wzm = NULL;
                     size_t wlen = lan452_info_val(info, "wzm", &wzm);
@@ -3100,6 +3152,8 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             g_frontend_room = 0;
             g_from_room = 0;
             g_human_entered = 0;
+            g_remote_human_entered = 0;
+            g_remote_party_present = 0;
             g_start_released = 0;
             g_server_to_client = 0;
             g_world_byte = 0;
@@ -3171,6 +3225,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         g_frontend_room = 0;
         g_mp_active = 1;
         g_human_entered = 0;
+        g_remote_human_entered = 0;
         g_start_released = 0;
         g_server_to_client = 0;
         g_world_byte = 0;
@@ -3522,9 +3577,15 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                     cur = ld64(cur);
                 }
             }
-            if (lr != 0x1610cf4ull || nodes > 0 || fixed > 0 || (int)(int32_t)c->x[1] == 0) {
+            int slot = (int)(int32_t)c->x[1];
+            if (g_lan_role == LAN452_HOST && party == IMG(0x613a4f0ull) && slot > 0 &&
+                !IsBadReadPtr((void *)(uintptr_t)(party + 0x4410), 4) && ld32(party + 0x440c) <= 2) {
+                g_remote_party_present = 0;
+                g_remote_human_entered = 0;
+            }
+            if (lr != 0x1610cf4ull || nodes > 0 || fixed > 0 || slot == 0) {
                 fprintf(stderr, "[452-lan] hook 0x16140c8: party member removal (party=%#llx slot=%d lr=%#llx): xuid map %d node(s), %d null link(s) repaired\n",
-                        (unsigned long long)party, (int)(int32_t)c->x[1], (unsigned long long)lr, nodes, fixed);
+                        (unsigned long long)party, slot, (unsigned long long)lr, nodes, fixed);
                 fflush(stderr);
             }
         }
@@ -3778,14 +3839,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 0;
     }
     case 0x3cf10e0ull: { /* SV_Frame: one-shot gamestate + server-thread AI bot queue */
-        if (g_lan_role == LAN452_HOST) {
-            lan452_session_tick(c);
-            if (g_human_entered) {
-                Ctx sv = *c;
-                c->x[30] = 0;
-                rt_call(c, IMG(0x1397098ull));
-                *c = sv;
-            }
+        if (g_lan_role == LAN452_HOST && g_human_entered) {
+            Ctx sv = *c;
+            c->x[30] = 0;
+            rt_call(c, IMG(0x1397098ull));
+            *c = sv;
         }
         if (g_frontend_room) g_frontend_sv_frames++;
         if (g_gamestate_armed && g_gamestate_client) {
