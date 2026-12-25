@@ -383,12 +383,27 @@ def main():
         sdl_cflags = subprocess.check_output(["pkg-config", "--cflags", "sdl2"], text=True).split()
         sdl_libs = subprocess.check_output(["pkg-config", "--libs", "sdl2"], text=True).split()
 
+    lua_inc_flags = []
+    lua_hdrs = []
+    lua_rel = target_cfg.get("lua_dir")
+    if lua_rel:
+        lua_src_dir = os.path.join(target_dir, lua_rel)
+        lua_out_dir = os.path.join(build_dir, "lua_gen")
+        subprocess.check_call([
+            sys.executable,
+            os.path.join(REPO, "recompiler", "gen_lab_lua.py"),
+            "--lua-dir", lua_src_dir,
+            "--out", lua_out_dir,
+        ])
+        lua_inc_flags = ["-I", lua_out_dir]
+        lua_hdrs = glob.glob(os.path.join(lua_out_dir, "*.h"))
     common_cflags = [
         "-w", "-fno-crash-diagnostics", "-ffp-contract=off",
         "-fno-strict-aliasing", "-fwrapv",
         *([] if a.dev else ["-DWZM_RELEASE"]),
         "-I", os.path.join(REPO, "runtime"),
         "-I", os.path.join(REPO, "runtime", "fsr"),
+        *lua_inc_flags,
         "-I", gen0,
     ]
     if tid == "4.5.2":
@@ -411,7 +426,7 @@ def main():
         "shims_libm_str.c", "shims_sys.c", "shims_proc.c", "shims_io.c",
         "shims_android.c", "shims_audio.c", "shims_misc.c", "shims_vulkan.c",
         "shims_window.c", "inflate.c", "jni.c", "jni_table.c", "wzmnet.c",
-        "settings.c", "console.c", "gfx_settings.c", "bc7_encode.c", "fsr4.c",
+        "settings.c", "console.c", "gfx_settings.c", "overlay_vk.c", "bc7_encode.c", "fsr4.c",
         os.path.join("fsr", "fsr_cpu.c"),
     ]
     if tid != "4.5.2":
@@ -421,6 +436,7 @@ def main():
         glob.glob(os.path.join(REPO, "runtime", "*.h"))
         + glob.glob(os.path.join(REPO, "runtime", "*.inc"))
         + glob.glob(os.path.join(REPO, "runtime", "fsr", "*.h"))
+        + lua_hdrs
     )
     rt_dep_mtime = max((os.path.getmtime(p) for p in rt_headers), default=0.0)
 
