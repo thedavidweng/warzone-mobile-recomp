@@ -78,6 +78,7 @@
 2979ad4  # ClientThink_real (BR fixed squad drop / POI placement & bot death drop queue)
 2972f8c  # BotThink (BR bot starter weapon equip & queued death weapon drop spawner)
 29731d4  # BotUserCmd (BR bot fists->gun fallback)
+265d564  # Bot_BuildUserCmd (4.5.2 Human-like Bots aim/movement/combat layer)
 2a64c80  # G_Damage (BR downed protection for human players against bot attacks)
 3bf06f8  # Stop engine thread 0x35 and wait (bounded 3 s wait for clean BR exit)
 
