@@ -73,6 +73,14 @@
 15b6ab8  # look delta / gyro input source (mouse_aim=native)
 3abc700  # HUD key -> prompt text (KBM keybind labels)
 
+# --- Battle Royale (4.5.2 Parity: Fixed Drop, Bot Weapons & Drops, Downed Protection, Clean Exit) ---
+2064cc8  # GWeaponMap_Limit (allow full BR weapon handle count instead of 255 cap)
+2979ad4  # ClientThink_real (BR fixed squad drop / POI placement & bot death drop queue)
+2972f8c  # BotThink (BR bot starter weapon equip & queued death weapon drop spawner)
+29731d4  # BotUserCmd (BR bot fists->gun fallback)
+2a64c80  # G_Damage (BR downed protection for human players against bot attacks)
+3bf06f8  # Stop engine thread 0x35 and wait (bounded 3 s wait for clean BR exit)
+
 # --- Engine Threading / Synchronization ---
 3ed2c04  # engine event set (rt_guest_event_set)
 3ed2ea4  # engine event wait (rt_guest_event_wait)
