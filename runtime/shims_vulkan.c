@@ -20,6 +20,7 @@
 #include "linux_compat.h"   /* the few Win32 calls used outside the _WIN32 blocks (native Linux build) */
 #endif
 #include "rt_dev.h"
+#include "overlay_vk.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -743,9 +744,11 @@ static int dev_aniso_ok;     /* samplerAnisotropy enabled on the device */
  * (linear minification, normalized coordinates, no depth compare), keeping a higher value the game set itself.
  * VkSamplerCreateInfo: minFilter 24, anisotropyEnable 48, maxAnisotropy 52, compareEnable 56, unnormalizedCoordinates 76. */
 static void h_create_sampler(Ctx *c) {   /* (device, pCreateInfo, pAllocator, pSampler) */
-    static int af = -1; static long long nset, nall;
-    if (af < 0) { extern int rt_setting_int(const char *, const char *, int); const char *e = getenv("WZM_ANISOTROPY");
-                  af = e ? atoi(e) : rt_setting_int("graphics", "anisotropy", 0); if (af > 16) af = 16; if (af < 2) af = 0; }
+    static int af = -1, af_gen = -1; static long long nset, nall;
+    extern int rt_settings_gen(void);
+    int g = rt_settings_gen();
+    if (af < 0 || g != af_gen) { extern int rt_setting_int(const char *, const char *, int); const char *e = getenv("WZM_ANISOTROPY");
+                  af = e ? atoi(e) : rt_setting_int("graphics", "anisotropy", 16); if (af > 16) af = 16; if (af < 2) af = 0; af_gen = g; }
     uint8_t si[80]; memcpy(si, P(1), 80);
     nall++;
     if (*(uint32_t *)(si + 56)) {   /* comparison sampler: compareOp 60 */
@@ -911,7 +914,7 @@ static void h_android_surface(Ctx *c) {   /* (instance, pCreateInfo, pAllocator,
  * VkSurfaceCapabilitiesKHR: minImageCount 0, maxImageCount 4, currentExtent 8, minImageExtent 16, maxImageExtent 24,
  * maxImageArrayLayers 32, supportedTransforms 36, currentTransform 40, supportedCompositeAlpha 44, supportedUsageFlags 48
  * Android settings a desktop surface may not offer are replaced by supported ones (each change is logged). */
-static void sc_setup(void *dev, uint64_t sc, uint32_t gw, uint32_t gh, uint32_t ww, uint32_t wh, uint32_t fmt, uint32_t usage);
+static void sc_setup(void *dev, uint64_t sc, uint32_t gw, uint32_t gh, uint32_t ww, uint32_t wh, uint32_t fmt, uint32_t real_fmt, uint32_t usage);
 static int scale_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("WZM_SCALE"); on = !(e && !strcmp(e, "0")); } return on; }
 static void h_create_swapchain(Ctx *c) {   /* (device, pCreateInfo, pAllocator, pSwapchain) */
     uint8_t ci[104]; memcpy(ci, P(1), 104);
@@ -1030,7 +1033,7 @@ static void h_create_swapchain(Ctx *c) {   /* (device, pCreateInfo, pAllocator, 
         plain_sc = ld64(A(3)); plain_dev = P(0); plain_fmt = u2[9]; plain_w = u2[11]; plain_h = u2[12]; plain_src = (u2[14] & 1) != 0;
         pcfg_swapchain_made(need_vswap ? game_w : u2[11], need_vswap ? game_h : u2[12], need_vswap ? game_fmt : u2[9], u2[22]); }   /* [pcfg] */
     if (r == 0 && need_vswap)
-        sc_setup(P(0), ld64(A(3)), game_w, game_h, u2[11], u2[12], game_fmt, game_usage);
+        sc_setup(P(0), ld64(A(3)), game_w, game_h, u2[11], u2[12], game_fmt, u2[9], game_usage);
     RET(r);
 }
 
@@ -1395,6 +1398,13 @@ static void h_create_image(Ctx *c) {   /* (device, pCreateInfo, pAllocator, pIma
     uint32_t fmt = *(uint32_t *)(ci + 24), w = *(uint32_t *)(ci + 28), hgt = *(uint32_t *)(ci + 32);
     if (fmt >= 124 && fmt <= 130) {   /* depth formats in use (D16 124, X8_D24 125, D32F 126, S8 127, D16_S8 128, D24_S8 129, D32F_S8 130) */
         static long long seen[7]; if (seen[fmt - 124]++ < 2) fprintf(stderr, "[vk] depth image format %u, %ux%u, samples %u, usage %#x\n", fmt, w, hgt, *(uint32_t *)(ci + 48), *(uint32_t *)(ci + 56));
+    }
+    {   /* Audit 3D scene color/depth render-target vkCreateImage dimensions */
+        uint32_t uflags = *(uint32_t *)(ci + 56);
+        if ((uflags & 0x30u) && w >= 512 && hgt >= 256 && w > hgt && *(uint32_t *)(ci + 40) <= 2) {
+            extern void rt_vk_note_scene_rt(uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage);
+            rt_vk_note_scene_rt(w, hgt, fmt, uflags);
+        }
     }
     int conv = astc_enabled() && is_astc(fmt) && !gpu_samples(fmt);
     *(uint32_t *)(ci + 24) = d24_fmt(fmt);
@@ -3685,7 +3695,7 @@ static void (*astc_handler(const char *name))(Ctx *) {
  * WZM_SCALE=0 turns this off. vkQueuePresentKHR also counts frames for the FPS display (rt_vk_frame_stats). */
 #define SC_MAX 8
 typedef struct {
-    uint64_t sc; void *dev; uint32_t gw, gh, ww, wh, fmt, n;
+    uint64_t sc; void *dev; uint32_t gw, gh, ww, wh, fmt, real_fmt, n;
     uint64_t real[SC_MAX], virt[SC_MAX], vmem[SC_MAX];
     uint64_t pool; void *cmd[SC_MAX]; uint64_t sem[SC_MAX], fence[SC_MAX]; uint32_t family; int ready;
     /* FSR 1 upscaling (EASU + RCAS compute passes) instead of the linear blit */
@@ -3717,7 +3727,23 @@ void rt_vk_touch_scale(float *sx, float *sy) {
     else { *sx = touch_sx; *sy = touch_sy; }
 }
 static volatile uint32_t render_w, render_h;
+static volatile uint32_t scene_rt_w, scene_rt_h;
 void rt_vk_render_size(int *w, int *h) { *w = (int)render_w; *h = (int)render_h; }
+void rt_vk_scene_size(int *w, int *h) { *w = (int)(scene_rt_w ? scene_rt_w : render_w); *h = (int)(scene_rt_h ? scene_rt_h : render_h); }
+void rt_vk_note_scene_rt(uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage) {
+    static uint32_t last_w, last_h;
+    static int nlog;
+    if ((usage & 0x20u) || (w != last_w || h != last_h)) {
+        if ((uint64_t)w * h >= (uint64_t)scene_rt_w * scene_rt_h || (usage & 0x20u)) {
+            scene_rt_w = w; scene_rt_h = h;
+        }
+        if ((w != last_w || h != last_h) && nlog < 24) {
+            last_w = w; last_h = h; nlog++;
+            fprintf(stderr, "[vk] 3d scene render target image: %ux%u fmt=%u usage=%#x\n", w, h, fmt, usage);
+            fflush(stderr);
+        }
+    }
+}
 static VSwap *vswap_find(uint64_t sc) { for (int i = 0; i < nvswaps; i++) if (vswaps[i] && vswaps[i]->sc == sc) return vswaps[i]; return NULL; }
 /* F11 fullscreen (shims_window.c): the game keeps the window size it was told at start. Its frame goes into the real
  * window at that shape, centred (black bars when the shapes differ); shims_window.c maps touches back the same way.
@@ -3870,10 +3896,10 @@ static void fsr_record(VSwap *v, void *cmd, uint32_t i) {
     barrier(cmd, v->virt[i], 0x20, 0, 5, 1000001002, 0x800, 0x2000);              /* game frame back to PRESENT_SRC for the game */
     barrier(cmd, v->real[i], 0x1000, 0, 7, 1000001002, 0x1000, 0x2000);           /* TRANSFER_DST -> PRESENT_SRC */
 }
-static void sc_setup(void *dev, uint64_t sc, uint32_t gw, uint32_t gh, uint32_t ww, uint32_t wh, uint32_t fmt, uint32_t usage) {
+static void sc_setup(void *dev, uint64_t sc, uint32_t gw, uint32_t gh, uint32_t ww, uint32_t wh, uint32_t fmt, uint32_t real_fmt, uint32_t usage) {
     if (!ww || !wh || !gw || !gh) return;              /* minimised window: nothing to scale */
     VSwap *v = calloc(1, sizeof *v);
-    v->sc = sc; v->dev = dev; v->gw = gw; v->gh = gh; v->ww = ww; v->wh = wh; v->fmt = fmt;
+    v->sc = sc; v->dev = dev; v->gw = gw; v->gh = gh; v->ww = ww; v->wh = wh; v->fmt = fmt; v->real_fmt = real_fmt;
     typedef VkResult (*PFN_GSI)(void *, uint64_t, uint32_t *, uint64_t *);
     uint32_t n = SC_MAX; if (((PFN_GSI)VKF("vkGetSwapchainImagesKHR"))(dev, sc, &n, v->real) < 0 || !n) { free(v); return; }
     v->n = n;
@@ -3926,7 +3952,9 @@ static void h_get_swapchain_images(Ctx *c) {   /* (device, swapchain, pCount, pI
     st32(A(2), k); RET(k < v->n ? 5 /* VK_INCOMPLETE */ : 0);
 }
 static void h_destroy_swapchain(Ctx *c) {   /* (device, swapchain, pAllocator) */
-    pthread_mutex_lock(&vk_mu); VSwap *v = NULL;
+    pthread_mutex_lock(&vk_mu);
+    rt_overlay_vk_destroy();
+    VSwap *v = NULL;
     for (int i = 0; i < nvswaps; i++) if (vswaps[i] && vswaps[i]->sc == A(1)) { v = vswaps[i]; vswaps[i] = NULL; }
     pthread_mutex_unlock(&vk_mu);
     if (v) sc_destroy(v);
@@ -4148,6 +4176,10 @@ static void h_queue_present(Ctx *c) {   /* (queue, pPresentInfo) */
         barrier(cmd, v->virt[i], 0x800, 0, 6, 1000001002, 0x1000, 0x2000);         /* back to PRESENT_SRC for the game */
         barrier(cmd, v->real[i], 0x1000, 0, 7, 1000001002, 0x1000, 0x2000);        /* TRANSFER_DST -> PRESENT_SRC */
     recorded:
+        if (s == 0 && rt_overlay_vk_visible()) {
+            OvVkFns ovf = { get_export, mem_type };
+            rt_overlay_vk_record(&ovf, dev, v->sc, v->real, v->n, i, v->ww, v->wh, v->real_fmt ? v->real_fmt : v->fmt, cmd);
+        }
         ((VkResult (*)(void *))VKF("vkEndCommandBuffer"))(cmd);
         cmds[ncmd++] = cmd; if (!signal) { signal = v->sem[i]; fence = v->fence[i]; }
     }
@@ -4169,6 +4201,53 @@ static void h_queue_present(Ctx *c) {   /* (queue, pPresentInfo) */
     if (shot_dev_now) { if (ncmd) shot_write(shot_dev_now, shot_fence_now); shot_pending = 0; }
     static uint64_t pshot_wait;
     if (rt_shot_request && !ncmd) { rt_shot_request = 0; pthread_mutex_lock(&vk_mu); plain_shot(A(0), pi, &pshot_wait); pthread_mutex_unlock(&vk_mu); }
+    /* Plain-swapchain overlay compositing when VSwap is not active (e.g. unscaled RGBA8 on Linux/Windows) */
+    static uint64_t pov_pool, pov_fence, pov_sem, pov_wait;
+    static void *pov_cmd;
+    static uint32_t pov_family = ~0u;
+    if (!ncmd && rt_overlay_vk_visible() && plain_dev && nsc >= 1 && scs[0] == plain_sc) {
+        pthread_mutex_lock(&vk_mu);
+        uint32_t fam = 0; for (int k = 0; k < ndev_queues; k++) if (dev_queues[k] == A(0)) fam = dev_queue_fam[k];
+        if (pov_family != fam) {
+            uint8_t pci[24]; memset(pci, 0, sizeof pci); *(int32_t *)pci = 39; *(uint32_t *)(pci + 16) = 2; *(uint32_t *)(pci + 20) = fam;
+            if (((PFN_Create)VKF("vkCreateCommandPool"))(plain_dev, pci, NULL, &pov_pool) == 0) {
+                uint8_t ca[32]; memset(ca, 0, sizeof ca); *(int32_t *)ca = 40; *(uint64_t *)(ca + 16) = pov_pool; *(uint32_t *)(ca + 28) = 1;
+                uint8_t fi[24]; memset(fi, 0, sizeof fi); *(int32_t *)fi = 8; *(uint32_t *)(fi + 16) = 1; /* SIGNALED */
+                uint8_t si2[24]; memset(si2, 0, sizeof si2); *(int32_t *)si2 = 9;
+                if (((VkResult (*)(void *, void *, void **))VKF("vkAllocateCommandBuffers"))(plain_dev, ca, &pov_cmd) == 0 &&
+                    ((PFN_Create)VKF("vkCreateFence"))(plain_dev, fi, NULL, &pov_fence) == 0 &&
+                    ((PFN_Create)VKF("vkCreateSemaphore"))(plain_dev, si2, NULL, &pov_sem) == 0) {
+                    pov_family = fam;
+                }
+            }
+        }
+        if (pov_family == fam && pov_cmd) {
+            uint32_t ni = 0; ((VkResult (*)(void *, uint64_t, uint32_t *, uint64_t *))VKF("vkGetSwapchainImagesKHR"))(plain_dev, plain_sc, &ni, NULL);
+            uint64_t imgs[16]; if (ni > 16) ni = 16;
+            ((VkResult (*)(void *, uint64_t, uint32_t *, uint64_t *))VKF("vkGetSwapchainImagesKHR"))(plain_dev, plain_sc, &ni, imgs);
+            if (idx[0] < ni) {
+                ((VkResult (*)(void *, uint32_t, uint64_t *, uint32_t, uint64_t))VKF("vkWaitForFences"))(plain_dev, 1, &pov_fence, 1, ~0ull);
+                ((VkResult (*)(void *, uint32_t, uint64_t *))VKF("vkResetFences"))(plain_dev, 1, &pov_fence);
+                ((VkResult (*)(void *, uint32_t))VKF("vkResetCommandBuffer"))(pov_cmd, 0);
+                uint8_t bi[32]; memset(bi, 0, sizeof bi); *(int32_t *)bi = 42; *(uint32_t *)(bi + 16) = 1;
+                ((VkResult (*)(void *, void *))VKF("vkBeginCommandBuffer"))(pov_cmd, bi);
+                OvVkFns ovf = { get_export, mem_type };
+                int ok = rt_overlay_vk_record(&ovf, plain_dev, plain_sc, imgs, ni, idx[0], plain_w, plain_h, plain_fmt, pov_cmd);
+                ((VkResult (*)(void *))VKF("vkEndCommandBuffer"))(pov_cmd);
+                if (ok) {
+                    uint32_t nw = *(uint32_t *)(pi + 16); uint32_t *st = calloc(nw ? nw : 1, 4);
+                    for (uint32_t k = 0; k < nw; k++) st[k] = 0x1000 | 0x400;
+                    uint8_t sub[72]; memset(sub, 0, sizeof sub);
+                    *(int32_t *)sub = 4; *(uint32_t *)(sub + 16) = nw; *(uint64_t *)(sub + 24) = *(uint64_t *)(pi + 24); *(uint64_t *)(sub + 32) = (uint64_t)(uintptr_t)st;
+                    *(uint32_t *)(sub + 40) = 1; *(uint64_t *)(sub + 48) = (uint64_t)(uintptr_t)&pov_cmd; *(uint32_t *)(sub + 56) = 1; *(uint64_t *)(sub + 64) = (uint64_t)(uintptr_t)&pov_sem;
+                    VkResult sr = ((VkResult (*)(uint64_t, uint32_t, void *, uint64_t))VKF("vkQueueSubmit"))(A(0), 1, sub, pov_fence);
+                    free(st);
+                    if (sr == 0) { pov_wait = pov_sem; *(uint32_t *)(pi + 16) = 1; *(uint64_t *)(pi + 24) = (uint64_t)(uintptr_t)&pov_wait; }
+                }
+            }
+        }
+        pthread_mutex_unlock(&vk_mu);
+    }
     VkResult pr = ((VkResult (*)(uint64_t, void *))ENT()->host)(A(0), pi);
     {   /* Window resized or F11 fullscreen toggled: if the swapchain still has the old size, report OUT_OF_DATE
          * so the game recreates the swapchain and VSwap scales to the new client area. */
