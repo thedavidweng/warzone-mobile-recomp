@@ -1114,7 +1114,7 @@ void wzmnet_add_peer(const char *list) { if (wzmnet_on()) add_cands(list); }
  * to every peer. Returns 1 if handled (the real network is not used), 0 if this is not ours. */
 int wzmnet_route(uint32_t dst, uint16_t dport, uint16_t sport, const void *buf, size_t n) {
     if (!wzmnet_on()) return 0;
-    int bcast = dst == 0xffffffffu || dst == VBCAST || ((dst & 0xff) == 0xff && dport >= 26016 && dport <= 26025);
+    int bcast = dst == 0xffffffffu || dst == VBCAST || ((dst & 0xff) == 0xff && ((dport >= 26016 && dport <= 26025) || (dport >= 28960 && dport <= 28999)));
     if (!bcast && (dst & VMASK) != VNET) return 0;
     if (dst == g_vip) return 0;      /* to ourselves: the game's own path (loopback is not involved) */
     struct sockaddr_in6 to[MAXPEER]; uint32_t tok[MAXPEER]; int nt = 0;

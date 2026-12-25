@@ -3,8 +3,17 @@
 #include "rt.h"
 #ifndef _WIN32
 #include "linux_compat.h"
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <pthread.h>
+#include <sys/socket.h>
 #include <time.h>
+#include <unistd.h>
+#else
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #endif
 #include <math.h>
 #include <stdint.h>
@@ -133,9 +142,13 @@ static int is_br_mode_name(const char *mode_id) {
 static void br452_reset(const char *eng_map, int total_bots, int allies);
 
 /* ---------------- Public match trigger API ---------------- */
+static void lan452_on_lobby_queued(void);
+static void lan452_on_match_queued(void);
+
 int wzm452_queue_lobby(void) {
     g_pending_match = 0;
     g_pending_lobby = 1;
+    lan452_on_lobby_queued();
     fprintf(stderr, "[452-room] queued return to 3D frontend lobby\n");
     fflush(stderr);
     return 1;
@@ -197,6 +210,7 @@ int wzm452_queue_match(const char *map_id, const char *mode_id, int enemies, int
     g_pending_match = 1;
     br452_reset(eng_map, enemies + allies, allies);
     surv452_reset(is_surv);
+    lan452_on_match_queued();
     fprintf(stderr, "[452-match] queued offline %s match: map=%s mode=%s (idx=%u hash=%#llx) enemies=%d allies=%d diff=%d\n",
             is_br ? "BR" : "MP", g_req_map, g_req_mode_id, (unsigned)g_req_mode_idx,
             (unsigned long long)g_req_mode_hash, enemies, allies, diff);
@@ -601,51 +615,819 @@ static char g_ov_play_map[32];
 static char g_ov_play_mode[32];
 static int  g_ov_play_en = 5, g_ov_play_al = 2, g_ov_play_df = 1;
 
-/* LAN session status (updated by overlay LAN tab & lan: Lua directives) */
-static char g_lan_status[160] = "OFFLINE";
-static int  g_lan_port_cur = 28960;
+/* ---------------- 4.5.2 LAN Multiplayer Subsystem (UDP 28960-28999) ---------------- */
+extern int rt_net_is_offline(void);
+extern void wzm452_before_match_lua(Ctx *c);
+extern int wzmnet_route(uint32_t dst, uint16_t dport, uint16_t sport, const void *buf, size_t n);
+extern uint32_t rt_lan_direct_ip;
 
-void wzm452_lan_cmd(const char *cmd) {
+#define LAN452_PORT_MIN  28960
+#define LAN452_PORT_MAX  28999
+#define LAN452_MAX_PEERS 16
+#define LAN452_TIMEOUT_MS 4000.0
+
+enum { LAN452_OFF = 0, LAN452_HOST = 1, LAN452_CLIENT = 2 };
+
+typedef struct {
+    int      active;
+    int      slot; /* guest party member slot (17 down to 2, avoids human slot 0 and MP bots) */
+    uint32_t ip;   /* network byte order */
+    uint16_t port; /* host byte order */
+    char     name[32];
+    double   last_rx_ms;
+    int      in_match;
+    float    px, py, pz, yaw;
+} Lan452Peer;
+
+typedef struct {
+    int  valid;
+    char map[32];
+    char mode[32];
+    int  enemies, allies, diff;
+    char state[16];
+    int  match_id;
+    int  port;
+    char host_name[48];
+    char raw[256];
+} Lan452Sync;
+
+static char        g_lan_status[160] = "OFFLINE";
+static int         g_lan_port_cur = LAN452_PORT_MIN;
+static int         g_lan_role = LAN452_OFF;
+static int         g_lan_sock = -1;
+static int         g_lan_local_port = 0;
+static int         g_lan_atexit_reg = 0;
+static char        g_lan_host_ip[48] = "127.0.0.1";
+static int         g_lan_host_port = LAN452_PORT_MIN;
+static int         g_lan_match_id = 0;
+static int         g_lan_client_match_id = 0;
+static int         g_lan_client_slot = 0;
+static int         g_lan_joining = 0;
+static int         g_lan_auto_join = 0;
+static int         g_lan_host_bcast_left = 0;
+static double      g_lan_host_bcast_ms = 0.0;
+static double      g_lan_last_hb_ms = 0.0;
+static double      g_lan_last_scan_ms = 0.0;
+static double      g_lan_last_sync_log_ms = 0.0;
+static char        g_lan_host_payload[256] = "";
+static char        g_lan_found_ip[48] = "";
+static int         g_lan_found_port = 0;
+static Lan452Peer  g_lan_peers[LAN452_MAX_PEERS];
+static Lan452Sync  g_lan_sync;
+
+/* Pending command queue from Overlay / UI thread -> LUI guest thread */
+static volatile int g_lan_cmd_mu;
+static char         g_lan_cmd_q[8][128];
+static int          g_lan_cmd_head, g_lan_cmd_tail;
+
+/* Thread-local context for NET_OutOfBandPrint (0x3ba1708) host inforesponse TX */
+static __thread int                g_lan_oob_tx_pending;
+static __thread struct sockaddr_in g_lan_oob_tx_dst;
+static __thread int                g_in_lan_hook;
+
+static int lan452_clamp_port(int p) {
+    return (p >= LAN452_PORT_MIN && p <= LAN452_PORT_MAX) ? p : LAN452_PORT_MIN;
+}
+
+static const char *lan452_short_map(const char *eng) {
+    if (!eng || !*eng) return "nuketown";
+    for (size_t i = 0; i < sizeof(g_maps_452) / sizeof(g_maps_452[0]); i++) {
+        if (!strcmp(g_maps_452[i].engine_name, eng) || !strcmp(g_maps_452[i].id, eng))
+            return g_maps_452[i].id;
+    }
+    return eng;
+}
+
+static void lan452_close_sock(void) {
+    if (g_lan_sock >= 0) {
+#ifdef _WIN32
+        closesocket(g_lan_sock);
+#else
+        close(g_lan_sock);
+#endif
+        g_lan_sock = -1;
+    }
+    g_lan_local_port = 0;
+}
+
+static int lan452_open_sock(int preferred_port, int is_host) {
+    lan452_close_sock();
+    if (!g_lan_atexit_reg) {
+        g_lan_atexit_reg = 1;
+        atexit(lan452_close_sock);
+    }
+    int fd = (int)socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof yes);
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, (const char *)&yes, sizeof yes);
+#ifndef _WIN32
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+#else
+    u_long nb = 1;
+    ioctlsocket(fd, FIONBIO, &nb);
+#endif
+    int start_p = lan452_clamp_port(preferred_port);
+    int bound = 0;
+    if (is_host) {
+        struct sockaddr_in sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sin_family = AF_INET;
+        sa.sin_addr.s_addr = htonl(INADDR_ANY);
+        sa.sin_port = htons((uint16_t)start_p);
+        if (bind(fd, (struct sockaddr *)&sa, sizeof sa) == 0) {
+            bound = start_p;
+        }
+    } else {
+        /* Client binds strictly inside UDP 28961..28999 (avoiding default host 28960 first) */
+        for (int pass = 0; pass < 2 && !bound; pass++) {
+            int lo = (pass == 0) ? (LAN452_PORT_MIN + 1) : LAN452_PORT_MIN;
+            for (int p = lo; p <= LAN452_PORT_MAX; p++) {
+                struct sockaddr_in sa;
+                memset(&sa, 0, sizeof sa);
+                sa.sin_family = AF_INET;
+                sa.sin_addr.s_addr = htonl(INADDR_ANY);
+                sa.sin_port = htons((uint16_t)p);
+                if (bind(fd, (struct sockaddr *)&sa, sizeof sa) == 0) {
+                    bound = p;
+                    break;
+                }
+            }
+        }
+    }
+    if (!bound) {
+#ifdef _WIN32
+        closesocket(fd);
+#else
+        close(fd);
+#endif
+        return -1;
+    }
+    g_lan_sock = fd;
+    g_lan_local_port = bound;
+    return bound;
+}
+
+static int lan452_send_raw(const struct sockaddr_in *dst, const void *buf, size_t len) {
+    if (g_lan_sock < 0 || !dst || !buf || !len) return -1;
+    uint32_t hip = ntohl(dst->sin_addr.s_addr);
+    uint16_t hport = ntohs(dst->sin_port);
+    if (wzmnet_route(hip, hport, (uint16_t)g_lan_local_port, buf, len)) return (int)len;
+#ifdef _WIN32
+    return sendto(g_lan_sock, (const char *)buf, (int)len, 0, (const struct sockaddr *)dst, sizeof(*dst));
+#else
+    return (int)sendto(g_lan_sock, buf, len, MSG_NOSIGNAL, (const struct sockaddr *)dst, sizeof(*dst));
+#endif
+}
+
+static int lan452_send_oob_text(const struct sockaddr_in *dst, const char *text) {
+    char pkt[1400];
+    size_t n = strlen(text);
+    if (n + 4 >= sizeof pkt) n = sizeof(pkt) - 5;
+    pkt[0] = '\xff'; pkt[1] = '\xff'; pkt[2] = '\xff'; pkt[3] = '\xff';
+    memcpy(pkt + 4, text, n);
+    return lan452_send_raw(dst, pkt, n + 4);
+}
+
+static int lan452_peer_count(void) {
+    int n = 0;
+    for (int i = 0; i < LAN452_MAX_PEERS; i++) if (g_lan_peers[i].active) n++;
+    return n;
+}
+
+static void lan452_refresh_host_payload(const char *state_override) {
+    const char *st = state_override ? state_override : ((g_pending_match || wzm452_is_in_match()) ? "match" : "lobby");
+    const char *smap = lan452_short_map(g_req_map);
+    const char *mode = g_req_mode_id[0] ? g_req_mode_id : "tdm";
+    int en = g_req_enemies > 0 ? g_req_enemies : 5;
+    int al = g_req_allies >= 0 ? g_req_allies : 2;
+    int df = (g_req_diff >= 0 && g_req_diff <= 3) ? g_req_diff : 1;
+    snprintf(g_lan_host_payload, sizeof g_lan_host_payload,
+             "map=%s;mode=%s;enemies=%d;allies=%d;diff=%d;state=%s;match_id=%d;port=%d",
+             smap, mode, en, al, df, st, g_lan_match_id, g_lan_local_port ? g_lan_local_port : g_lan_port_cur);
+    if (g_lan_role == LAN452_HOST) {
+        snprintf(g_lan_status, sizeof g_lan_status, "HOSTING UDP :%d (%s %s | %d peer%s)",
+                 g_lan_local_port ? g_lan_local_port : g_lan_port_cur,
+                 smap, mode, lan452_peer_count(), lan452_peer_count() == 1 ? "" : "s");
+    }
+}
+
+/* Parse \key\value from a Quake/IW info string (\k1\v1\k2\v2...). */
+static size_t lan452_info_val(const char *info, const char *key, const char **out) {
+    if (!info || !key) return 0;
+    size_t kl = strlen(key);
+    for (const char *p = info; *p; ) {
+        if (*p == '\\') p++;
+        const char *ks = p;
+        while (*p && *p != '\\') p++;
+        size_t len = (size_t)(p - ks);
+        if (!*p) break;
+        p++;
+        const char *vs = p;
+        while (*p && *p != '\\') p++;
+        if (len == kl && !memcmp(ks, key, kl)) {
+            if (out) *out = vs;
+            return (size_t)(p - vs);
+        }
+    }
+    return 0;
+}
+
+static void lan452_parse_wzm_payload(const char *wzm, size_t wlen, const char *host_name) {
+    char tmp[256];
+    if (wlen >= sizeof tmp) wlen = sizeof(tmp) - 1;
+    memcpy(tmp, wzm, wlen);
+    tmp[wlen] = 0;
+    snprintf(g_lan_sync.raw, sizeof g_lan_sync.raw, "%s", tmp);
+    snprintf(g_lan_sync.host_name, sizeof g_lan_sync.host_name, "%s",
+             (host_name && *host_name) ? host_name : "WZM-452-HOST");
+    if (!g_lan_sync.map[0]) snprintf(g_lan_sync.map, sizeof g_lan_sync.map, "nuketown");
+    if (!g_lan_sync.mode[0]) snprintf(g_lan_sync.mode, sizeof g_lan_sync.mode, "tdm");
+    if (!g_lan_sync.state[0]) snprintf(g_lan_sync.state, sizeof g_lan_sync.state, "lobby");
+    for (char *p = tmp; *p; ) {
+        char *semi = strchr(p, ';');
+        if (semi) *semi = 0;
+        char *eq = strchr(p, '=');
+        if (eq) {
+            *eq = 0;
+            const char *k = p, *v = eq + 1;
+            if (!strcmp(k, "map"))           snprintf(g_lan_sync.map, sizeof g_lan_sync.map, "%s", v);
+            else if (!strcmp(k, "mode"))     snprintf(g_lan_sync.mode, sizeof g_lan_sync.mode, "%s", v);
+            else if (!strcmp(k, "enemies"))  g_lan_sync.enemies = atoi(v);
+            else if (!strcmp(k, "allies"))   g_lan_sync.allies = atoi(v);
+            else if (!strcmp(k, "diff"))     g_lan_sync.diff = atoi(v);
+            else if (!strcmp(k, "state"))    snprintf(g_lan_sync.state, sizeof g_lan_sync.state, "%s", v);
+            else if (!strcmp(k, "match_id")) g_lan_sync.match_id = atoi(v);
+            else if (!strcmp(k, "port"))     g_lan_sync.port = atoi(v);
+        }
+        if (!semi) break;
+        p = semi + 1;
+    }
+    g_lan_sync.valid = 1;
+}
+
+/* Host -> Client inforesponse sent through real guest NET_OutOfBandPrint (0x3ba1708)
+ * so Hook #4 appends \wzm\<settings> and transmits over UDP 28960-28999. */
+static void lan452_send_inforesponse(Ctx *c, const struct sockaddr_in *dst) {
+    static char *g_oob_buf;
+    static uint8_t *g_oob_adr;
+    if (!g_oob_buf) g_oob_buf = (char *)rt_galloc(1024, 16);
+    if (!g_oob_adr) g_oob_adr = (uint8_t *)rt_galloc(64, 16);
+    lan452_refresh_host_payload(NULL);
+    const char *smap = lan452_short_map(g_req_map);
+    const char *mode = g_req_mode_id[0] ? g_req_mode_id : "tdm";
+    snprintf(g_oob_buf, 1024,
+             "inforesponse\n\\hostname\\WZM-452-HOST\\mapname\\%s\\gametype\\%s\\islobby\\%d\\clients\\%d\\sv_maxclients\\12\\rejected\\0",
+             smap, mode, wzm452_is_in_match() ? 0 : 1, 1 + lan452_peer_count());
+    memset(g_oob_adr, 0, 64);
+    g_lan_oob_tx_dst = *dst;
+    g_lan_oob_tx_pending = 1;
+    Ctx sv = *c;
+    c->x[0] = 2; /* NS_SERVER */
+    c->x[1] = (uint64_t)(uintptr_t)g_oob_adr;
+    c->x[2] = (uint64_t)(uintptr_t)g_oob_buf;
+    c->x[30] = 0;
+    rt_call(c, IMG(0x3ba1708ull));
+    *c = sv;
+    g_lan_oob_tx_pending = 0;
+}
+
+/* Invoke real guest party member removal (0x16140c8) so Hook #3 validates & repairs the
+ * xuid hash map at party+0x33e0 before unlinking/clearing the peer's slot. */
+static void lan452_party_remove_peer(Ctx *c, int slot) {
+    if (slot <= 0 || slot >= 18) return;
+    Ctx sv = *c;
+    c->x[30] = 0;
+    rt_call(c, IMG(0x1601ffcull)); /* getParty -> IMG(0x613a4f0) */
+    uint64_t party = c->x[0];
+    *c = sv;
+    if (!party || IsBadWritePtr((void *)(uintptr_t)party, 0x4010)) return;
+    uint64_t pm = ld64(party + 0x20f8);
+    if (!pm || IsBadWritePtr((void *)(uintptr_t)(pm + (uint64_t)slot * 0x240), 0x240)) return;
+    sv = *c;
+    c->x[0] = party;
+    c->x[1] = (uint64_t)slot;
+    c->x[2] = 0;
+    c->x[3] = 0;
+    c->x[30] = 0;
+    rt_call(c, IMG(0x16140c8ull));
+    *c = sv;
+}
+
+static void lan452_send_scan_probes(int target_port) {
+    if (g_lan_sock < 0 && lan452_open_sock(target_port, 0) < 0) return;
+    uint32_t addrs[3];
+    int na = 0;
+    addrs[na++] = htonl(0x7f000001u); /* 127.0.0.1 localhost dual-instance */
+    if (rt_lan_direct_ip && rt_lan_direct_ip != 0x7f000001u) addrs[na++] = htonl(rt_lan_direct_ip);
+    addrs[na++] = htonl(0xffffffffu); /* LAN broadcast */
+    int p0 = lan452_clamp_port(target_port);
+    for (int a = 0; a < na; a++) {
+        struct sockaddr_in dst;
+        memset(&dst, 0, sizeof dst);
+        dst.sin_family = AF_INET;
+        dst.sin_addr.s_addr = addrs[a];
+        dst.sin_port = htons((uint16_t)p0);
+        lan452_send_oob_text(&dst, "getinfo\n");
+        for (int p = LAN452_PORT_MIN; p <= LAN452_PORT_MIN + 9; p++) {
+            if (p == p0 || p == g_lan_local_port) continue;
+            dst.sin_port = htons((uint16_t)p);
+            lan452_send_oob_text(&dst, "getinfo\n");
+        }
+    }
+    g_lan_last_scan_ms = now_ms_452();
+}
+
+static void lan452_send_join_req(void) {
+    if (g_lan_sock < 0 && lan452_open_sock(g_lan_host_port, 0) < 0) return;
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof dst);
+    dst.sin_family = AF_INET;
+    if (inet_pton(AF_INET, g_lan_host_ip, &dst.sin_addr) != 1) dst.sin_addr.s_addr = htonl(0x7f000001u);
+    dst.sin_port = htons((uint16_t)g_lan_host_port);
+    lan452_send_oob_text(&dst, "getinfo\n");
+    char msg[96];
+    snprintf(msg, sizeof msg, "lan_join WZM-Client %d\n", g_lan_local_port);
+    lan452_send_oob_text(&dst, msg);
+    g_lan_last_hb_ms = now_ms_452();
+}
+
+static void lan452_exec_cmd(Ctx *c, const char *cmd) {
     if (!cmd || !*cmd) return;
-    fprintf(stderr, "[452-lan] lan:%s\n", cmd);
+    fprintf(stderr, "[452-lan] exec lan:%s\n", cmd);
     fflush(stderr);
     if (!strncmp(cmd, "host", 4)) {
-        int port = 28960;
-        if (cmd[4] == ':') port = atoi(cmd + 5);
-        if (port < 28960 || port > 28999) port = 28960;
+        int port = LAN452_PORT_MIN;
+        if (cmd[4] == ':' || cmd[4] == ' ') port = atoi(cmd + 5);
+        port = lan452_clamp_port(port);
         g_lan_port_cur = port;
-        snprintf(g_lan_status, sizeof g_lan_status, "HOSTING UDP :%d (%s)", port, g_req_map[0] ? g_req_map : "nuketown");
+        memset(g_lan_peers, 0, sizeof g_lan_peers);
+        g_lan_client_slot = 0;
+        g_lan_joining = 0;
+        int bound = lan452_open_sock(port, 1);
+        if (bound < 0) {
+            snprintf(g_lan_status, sizeof g_lan_status, "HOST BIND FAILED UDP :%d", port);
+            fprintf(stderr, "[452-lan] failed to bind host UDP :%d (errno=%d)\n", port, errno);
+            fflush(stderr);
+            return;
+        }
+        g_lan_role = LAN452_HOST;
+        lan452_refresh_host_payload(NULL);
         char nc[96];
-        snprintf(nc, sizeof nc, "net_host=tdm|%s|1|12|lobby", g_req_map[0] ? g_req_map : "mp_mgl_nuketown");
+        snprintf(nc, sizeof nc, "net_host=%s|%s|1|12|lobby",
+                 g_req_mode_id[0] ? g_req_mode_id : "tdm",
+                 g_req_map[0] ? g_req_map : "mp_mgl_nuketown");
         wzmnet_cmd(nc);
+        fprintf(stderr, "[452-lan] hosting on UDP 0.0.0.0:%d payload='%s'\n", bound, g_lan_host_payload);
+        fflush(stderr);
     } else if (!strncmp(cmd, "scan", 4)) {
         int port = g_lan_port_cur;
-        if (cmd[4] == ':') port = atoi(cmd + 5);
-        if (port >= 28960 && port <= 28999) g_lan_port_cur = port;
-        snprintf(g_lan_status, sizeof g_lan_status, "SCANNING UDP 28960-28999 (port %d)", g_lan_port_cur);
-    } else if (!strncmp(cmd, "join:", 5)) {
-        char ip[48] = "127.0.0.1";
-        int port = 28960;
-        const char *col = strchr(cmd + 5, ':');
-        if (col && (size_t)(col - (cmd + 5)) < sizeof ip) {
-            memcpy(ip, cmd + 5, (size_t)(col - (cmd + 5)));
-            ip[col - (cmd + 5)] = 0;
-            port = atoi(col + 1);
-        } else {
-            snprintf(ip, sizeof ip, "%s", cmd + 5);
-        }
-        if (port < 28960 || port > 28999) port = 28960;
+        if (cmd[4] == ':' || cmd[4] == ' ') port = atoi(cmd + 5);
+        port = lan452_clamp_port(port);
         g_lan_port_cur = port;
-        snprintf(g_lan_status, sizeof g_lan_status, "JOINING %s:%d", ip, port);
+        if (g_lan_role != LAN452_CLIENT) {
+            g_lan_role = LAN452_CLIENT;
+            g_lan_client_slot = 0;
+            g_lan_joining = 0;
+        }
+        if (g_lan_sock < 0) lan452_open_sock(port, 0);
+        lan452_send_scan_probes(port);
+        snprintf(g_lan_status, sizeof g_lan_status, "SCANNING UDP 28960-28999 (local :%d)", g_lan_local_port);
+        fprintf(stderr, "[452-lan] scan: sent getinfo probes to UDP 28960-28969 from local UDP :%d\n", g_lan_local_port);
+        fflush(stderr);
+    } else if (!strncmp(cmd, "join", 4) && (cmd[4] == ':' || cmd[4] == ' ' || cmd[4] == 0)) {
+        char ip[48] = "127.0.0.1";
+        int port = g_lan_found_port ? g_lan_found_port : g_lan_port_cur;
+        if (cmd[4] == ':' || cmd[4] == ' ') {
+            const char *arg = cmd + 5;
+            while (*arg == ' ') arg++;
+            const char *sep = strchr(arg, ':');
+            if (!sep) sep = strchr(arg, ' ');
+            if (sep && (size_t)(sep - arg) < sizeof ip) {
+                memcpy(ip, arg, (size_t)(sep - arg));
+                ip[sep - arg] = 0;
+                port = atoi(sep + 1);
+            } else if (*arg) {
+                snprintf(ip, sizeof ip, "%s", arg);
+            }
+        } else if (g_lan_found_ip[0]) {
+            snprintf(ip, sizeof ip, "%s", g_lan_found_ip);
+        }
+        port = lan452_clamp_port(port);
+        snprintf(g_lan_host_ip, sizeof g_lan_host_ip, "%s", ip);
+        g_lan_host_port = port;
+        g_lan_port_cur = port;
+        g_lan_role = LAN452_CLIENT;
+        g_lan_client_slot = 0;
+        g_lan_joining = 1;
+        if (g_lan_sock < 0) lan452_open_sock(port, 0);
+        snprintf(g_lan_status, sizeof g_lan_status, "JOINING %s:%d (local :%d)", ip, port, g_lan_local_port);
         char nc[96];
         snprintf(nc, sizeof nc, "net_join=%s:%d", ip, port);
         wzmnet_cmd(nc);
+        lan452_send_join_req();
+        fprintf(stderr, "[452-lan] join requested -> %s:%d from local UDP :%d\n", ip, port, g_lan_local_port);
+        fflush(stderr);
     } else if (!strcmp(cmd, "leave")) {
+        int was_client = (g_lan_role == LAN452_CLIENT);
+        if (was_client && g_lan_sock >= 0 && g_lan_client_slot > 0) {
+            struct sockaddr_in dst;
+            memset(&dst, 0, sizeof dst);
+            dst.sin_family = AF_INET;
+            if (inet_pton(AF_INET, g_lan_host_ip, &dst.sin_addr) != 1) dst.sin_addr.s_addr = htonl(0x7f000001u);
+            dst.sin_port = htons((uint16_t)g_lan_host_port);
+            char msg[64];
+            snprintf(msg, sizeof msg, "lan_leave %d\n", g_lan_client_slot);
+            lan452_send_oob_text(&dst, msg);
+            lan452_send_oob_text(&dst, msg);
+            fprintf(stderr, "[452-lan] sent clean lan_leave (slot=%d) to %s:%d\n",
+                    g_lan_client_slot, g_lan_host_ip, g_lan_host_port);
+            fflush(stderr);
+        }
+        lan452_close_sock();
+        memset(g_lan_peers, 0, sizeof g_lan_peers);
+        g_lan_role = LAN452_OFF;
+        g_lan_client_slot = 0;
+        g_lan_joining = 0;
+        g_lan_auto_join = 0;
+        g_lan_host_bcast_left = 0;
+        g_lan_host_payload[0] = 0;
         snprintf(g_lan_status, sizeof g_lan_status, "LEFT LAN (OFFLINE)");
         wzmnet_cmd("net_host=0");
         wzmnet_cmd("net_cancel");
+        if (was_client && wzm452_is_in_match()) {
+            wzm452_queue_lobby();
+        }
+        (void)c;
     } else {
         wzmnet_cmd(cmd);
+    }
+}
+
+void wzm452_lan_cmd(const char *cmd) {
+    if (!cmd || !*cmd) return;
+    while (__atomic_test_and_set(&g_lan_cmd_mu, __ATOMIC_ACQUIRE)) {}
+    int next = (g_lan_cmd_tail + 1) & 7;
+    if (next != g_lan_cmd_head) {
+        snprintf(g_lan_cmd_q[g_lan_cmd_tail], sizeof g_lan_cmd_q[0], "%s", cmd);
+        g_lan_cmd_tail = next;
+    }
+    __atomic_clear(&g_lan_cmd_mu, __ATOMIC_RELEASE);
+    /* Immediate status preview for overlay responsiveness */
+    if (!strncmp(cmd, "host", 4)) {
+        int port = (cmd[4] == ':' || cmd[4] == ' ') ? lan452_clamp_port(atoi(cmd + 5)) : LAN452_PORT_MIN;
+        snprintf(g_lan_status, sizeof g_lan_status, "HOSTING UDP :%d...", port);
+    } else if (!strncmp(cmd, "scan", 4)) {
+        snprintf(g_lan_status, sizeof g_lan_status, "SCANNING UDP 28960-28999...");
+    } else if (!strncmp(cmd, "join:", 5)) {
+        snprintf(g_lan_status, sizeof g_lan_status, "JOINING %s...", cmd + 5);
+    } else if (!strcmp(cmd, "leave")) {
+        snprintf(g_lan_status, sizeof g_lan_status, "LEAVING LAN...");
+    }
+}
+
+static void lan452_on_match_queued(void) {
+    if (g_lan_role != LAN452_HOST) return;
+    g_lan_match_id++;
+    lan452_refresh_host_payload("match");
+    g_lan_host_bcast_left = 3;
+    g_lan_host_bcast_ms = 0.0;
+    fprintf(stderr, "[452-lan] host match_id=%d queued -> broadcasting \\wzm\\%s to %d peer(s)\n",
+            g_lan_match_id, g_lan_host_payload, lan452_peer_count());
+    fflush(stderr);
+}
+
+static void lan452_on_lobby_queued(void) {
+    if (g_lan_role != LAN452_HOST) return;
+    lan452_refresh_host_payload("lobby");
+    g_lan_host_bcast_left = 1;
+    g_lan_host_bcast_ms = 0.0;
+}
+
+static void lan452_tick(Ctx *c) {
+    double now = now_ms_452();
+
+    /* 1. One-shot env trigger: WZM_LAN_ROLE=host|client (+ optional WZM_LAN_PORT, WZM_LAN_HOST) */
+    static int lan_env_done;
+    if (!lan_env_done) {
+        const char *role = getenv("WZM_LAN_ROLE");
+        if (role && *role) {
+            uint32_t cdni_st = ld32(IMG(0x5759db8ull));
+            uint32_t cls = ld32(IMG(0xcdcd768ull));
+            if (cdni_st == 24 && cls >= 2) {
+                lan_env_done = 1;
+                const char *pe = getenv("WZM_LAN_PORT");
+                int port = lan452_clamp_port(pe ? atoi(pe) : LAN452_PORT_MIN);
+                if (!strcmp(role, "host")) {
+                    char buf[64];
+                    snprintf(buf, sizeof buf, "host:%d", port);
+                    lan452_exec_cmd(c, buf);
+                } else if (!strcmp(role, "client")) {
+                    const char *he = getenv("WZM_LAN_HOST");
+                    if (he && *he) {
+                        snprintf(g_lan_host_ip, sizeof g_lan_host_ip, "%s", he);
+                        struct in_addr ia;
+                        if (inet_pton(AF_INET, he, &ia) == 1) rt_lan_direct_ip = ntohl(ia.s_addr);
+                    }
+                    g_lan_auto_join = 1;
+                    char buf[64];
+                    snprintf(buf, sizeof buf, "scan:%d", port);
+                    lan452_exec_cmd(c, buf);
+                }
+            }
+        } else {
+            lan_env_done = 1;
+        }
+    }
+
+    /* 2. Live file trigger: wzm_lan.flag ("host 28960", "scan 28960", "join 127.0.0.1 28960", "leave") */
+    FILE *lf = fopen("wzm_lan.flag", "rb");
+    if (lf) {
+        char line[128] = {0};
+        if (fgets(line, sizeof line, lf)) {
+            size_t len = strlen(line);
+            while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' '))
+                line[--len] = 0;
+            fclose(lf);
+            remove("wzm_lan.flag");
+            const char *cmd = line;
+            if (!strncmp(cmd, "lan:", 4)) cmd += 4;
+            if (*cmd) lan452_exec_cmd(c, cmd);
+        } else {
+            fclose(lf);
+            remove("wzm_lan.flag");
+        }
+    }
+
+    /* 3. Drain queued commands from Overlay / UI thread */
+    for (;;) {
+        char cmd[128] = {0};
+        while (__atomic_test_and_set(&g_lan_cmd_mu, __ATOMIC_ACQUIRE)) {}
+        if (g_lan_cmd_head != g_lan_cmd_tail) {
+            snprintf(cmd, sizeof cmd, "%s", g_lan_cmd_q[g_lan_cmd_head]);
+            g_lan_cmd_head = (g_lan_cmd_head + 1) & 7;
+        }
+        __atomic_clear(&g_lan_cmd_mu, __ATOMIC_RELEASE);
+        if (!cmd[0]) break;
+        lan452_exec_cmd(c, cmd);
+    }
+
+    if (g_lan_sock < 0 || g_lan_role == LAN452_OFF) return;
+
+    /* 4. Non-blocking UDP packet pump (strictly on UDP 28960-28999) */
+    for (int iter = 0; iter < 16; iter++) {
+        char pkt[1500];
+        struct sockaddr_in src;
+        socklen_t sl = sizeof src;
+        ssize_t n = recvfrom(g_lan_sock, pkt, sizeof(pkt) - 1, 0, (struct sockaddr *)&src, &sl);
+        if (n <= 0) break;
+        pkt[n] = 0;
+        if (n < 5 || (uint8_t)pkt[0] != 0xff || (uint8_t)pkt[1] != 0xff ||
+            (uint8_t)pkt[2] != 0xff || (uint8_t)pkt[3] != 0xff)
+            continue;
+        const char *body = pkt + 4;
+        char sip[48] = {0};
+        inet_ntop(AF_INET, &src.sin_addr, sip, sizeof sip);
+        uint16_t sport = ntohs(src.sin_port);
+
+        if (g_lan_role == LAN452_HOST) {
+            if (!strncmp(body, "getinfo", 7)) {
+                fprintf(stderr, "[452-lan] host rx getinfo from %s:%u -> sending inforesponse via 0x3ba1708\n", sip, sport);
+                fflush(stderr);
+                lan452_send_inforesponse(c, &src);
+            } else if (!strncmp(body, "lan_join", 8)) {
+                /* Exercise Hook #2 (0x1623de0 party full-game check -> 0) */
+                Ctx sv = *c;
+                c->x[30] = 0;
+                rt_call(c, IMG(0x1601ffcull)); /* getParty */
+                uint64_t party = c->x[0];
+                c->x[0] = party;
+                c->x[30] = 0;
+                rt_call(c, IMG(0x1623de0ull));
+                uint64_t need_full = c->x[0];
+                *c = sv;
+                if (need_full) {
+                    fprintf(stderr, "[452-lan] host rejected join from %s:%u (fullgame=%llu)\n",
+                            sip, sport, (unsigned long long)need_full);
+                    fflush(stderr);
+                    continue;
+                }
+                char cname[32] = "WZM-Client";
+                sscanf(body + 8, " %31s", cname);
+                int idx = -1;
+                for (int i = 0; i < LAN452_MAX_PEERS; i++) {
+                    if (g_lan_peers[i].active && g_lan_peers[i].ip == src.sin_addr.s_addr && g_lan_peers[i].port == sport) {
+                        idx = i;
+                        break;
+                    }
+                }
+                if (idx < 0) {
+                    for (int i = 0; i < LAN452_MAX_PEERS; i++) {
+                        if (!g_lan_peers[i].active) { idx = i; break; }
+                    }
+                }
+                if (idx >= 0) {
+                    Lan452Peer *p = &g_lan_peers[idx];
+                    p->active = 1;
+                    p->slot = 17 - idx; /* slots 17..2 */
+                    p->ip = src.sin_addr.s_addr;
+                    p->port = sport;
+                    snprintf(p->name, sizeof p->name, "%s", cname);
+                    p->last_rx_ms = now;
+                    char ok[64];
+                    snprintf(ok, sizeof ok, "lan_join_ok %d\n", p->slot);
+                    lan452_send_oob_text(&src, ok);
+                    lan452_send_inforesponse(c, &src);
+                    lan452_refresh_host_payload(NULL);
+                    fprintf(stderr, "[452-lan] host accepted peer '%s' (%s:%u) -> party slot %d (peers=%d)\n",
+                            p->name, sip, sport, p->slot, lan452_peer_count());
+                    fflush(stderr);
+                }
+            } else if (!strncmp(body, "lan_hb", 6)) {
+                int slot = 0, inm = 0;
+                float px = 0, py = 0, pz = 0, yaw = 0;
+                sscanf(body + 6, " %d %d %f %f %f %f", &slot, &inm, &px, &py, &pz, &yaw);
+                for (int i = 0; i < LAN452_MAX_PEERS; i++) {
+                    Lan452Peer *p = &g_lan_peers[i];
+                    if (p->active && p->ip == src.sin_addr.s_addr && p->port == sport) {
+                        p->last_rx_ms = now;
+                        p->in_match = inm;
+                        p->px = px; p->py = py; p->pz = pz; p->yaw = yaw;
+                        break;
+                    }
+                }
+                char ack[128];
+                snprintf(ack, sizeof ack, "lan_hb_ack %d %d %d\n",
+                         wzm452_is_in_match() ? 1 : 0, g_lan_match_id, lan452_peer_count());
+                lan452_send_oob_text(&src, ack);
+                if (now - g_lan_last_sync_log_ms >= 5000.0) {
+                    g_lan_last_sync_log_ms = now;
+                    fprintf(stderr, "[452-lan] host sync: peer %s:%u slot=%d in_match=%d pos=(%.0f,%.0f,%.0f) peers=%d\n",
+                            sip, sport, slot, inm, px, py, pz, lan452_peer_count());
+                    fflush(stderr);
+                }
+            } else if (!strncmp(body, "lan_leave", 9)) {
+                for (int i = 0; i < LAN452_MAX_PEERS; i++) {
+                    Lan452Peer *p = &g_lan_peers[i];
+                    if (p->active && p->ip == src.sin_addr.s_addr && p->port == sport) {
+                        int rslot = p->slot;
+                        p->active = 0;
+                        fprintf(stderr, "[452-lan] host rx clean lan_leave from %s:%u (slot=%d) -> calling party remove 0x16140c8\n",
+                                sip, sport, rslot);
+                        fflush(stderr);
+                        lan452_party_remove_peer(c, rslot);
+                        lan452_refresh_host_payload(NULL);
+                        break;
+                    }
+                }
+            }
+        } else if (g_lan_role == LAN452_CLIENT) {
+            if (!strncmp(body, "inforesponse\n", 13)) {
+                /* Pass info string through real guest Info_ValueForKey (0x3f244bc) -> Hook #5 parses \wzm\ */
+                static char *g_info_buf;
+                static char *g_key_rej;
+                if (!g_info_buf) g_info_buf = (char *)rt_galloc(1500, 16);
+                if (!g_key_rej) {
+                    g_key_rej = (char *)rt_galloc(32, 16);
+                    strcpy(g_key_rej, "rejected");
+                }
+                snprintf(g_info_buf, 1500, "%s", body + 13);
+                Ctx sv = *c;
+                c->x[0] = (uint64_t)(uintptr_t)g_info_buf;
+                c->x[1] = (uint64_t)(uintptr_t)g_key_rej;
+                c->x[30] = 0;
+                rt_call(c, IMG(0x3f244bcull));
+                *c = sv;
+
+                snprintf(g_lan_found_ip, sizeof g_lan_found_ip, "%s", sip);
+                g_lan_found_port = sport;
+                if (g_lan_client_slot > 0) {
+                    snprintf(g_lan_status, sizeof g_lan_status, "JOINED %s:%u (slot %d | %s %s)",
+                             sip, sport, g_lan_client_slot, g_lan_sync.map, g_lan_sync.mode);
+                } else {
+                    snprintf(g_lan_status, sizeof g_lan_status, "FOUND %s:%u (%s %s)",
+                             sip, sport, g_lan_sync.map, g_lan_sync.mode);
+                }
+
+                if (g_lan_auto_join && !g_lan_joining && g_lan_client_slot == 0) {
+                    char jcmd[96];
+                    snprintf(jcmd, sizeof jcmd, "join:%s:%u", sip, sport);
+                    lan452_exec_cmd(c, jcmd);
+                }
+
+                /* If joined and Host entered a new match_id, mirror the exact match settings! */
+                if (g_lan_client_slot > 0 && g_lan_sync.valid &&
+                    !strcmp(g_lan_sync.state, "match") &&
+                    g_lan_sync.match_id > 0 &&
+                    g_lan_sync.match_id != g_lan_client_match_id) {
+                    g_lan_client_match_id = g_lan_sync.match_id;
+                    fprintf(stderr, "[452-lan] client synced host match_id=%d -> launching %s (%s en=%d al=%d diff=%d)\n",
+                            g_lan_sync.match_id, g_lan_sync.map, g_lan_sync.mode,
+                            g_lan_sync.enemies, g_lan_sync.allies, g_lan_sync.diff);
+                    fflush(stderr);
+                    if (!g_frontend_room) wzm452_before_match_lua(c);
+                    wzm452_capture_lua_assets(c);
+                    wzm452_queue_match(g_lan_sync.map, g_lan_sync.mode,
+                                       g_lan_sync.enemies, g_lan_sync.allies, g_lan_sync.diff);
+                }
+            } else if (!strncmp(body, "lan_join_ok", 11)) {
+                int slot = atoi(body + 11);
+                if (slot <= 0) slot = 17;
+                g_lan_client_slot = slot;
+                g_lan_joining = 0;
+                snprintf(g_lan_status, sizeof g_lan_status, "JOINED %s:%u (slot %d | %s %s)",
+                         sip, sport, slot, g_lan_sync.map[0] ? g_lan_sync.map : "nuketown",
+                         g_lan_sync.mode[0] ? g_lan_sync.mode : "tdm");
+                fprintf(stderr, "[452-lan] client joined host %s:%u as party slot %d\n", sip, sport, slot);
+                fflush(stderr);
+                if (g_lan_sync.valid && !strcmp(g_lan_sync.state, "match") &&
+                    g_lan_sync.match_id > 0 && g_lan_sync.match_id != g_lan_client_match_id) {
+                    g_lan_client_match_id = g_lan_sync.match_id;
+                    fprintf(stderr, "[452-lan] client catching up to active host match_id=%d (%s %s)\n",
+                            g_lan_sync.match_id, g_lan_sync.map, g_lan_sync.mode);
+                    fflush(stderr);
+                    if (!g_frontend_room) wzm452_before_match_lua(c);
+                    wzm452_capture_lua_assets(c);
+                    wzm452_queue_match(g_lan_sync.map, g_lan_sync.mode,
+                                       g_lan_sync.enemies, g_lan_sync.allies, g_lan_sync.diff);
+                }
+            } else if (!strncmp(body, "lan_hb_ack", 10)) {
+                int hinm = 0, hmid = 0, hpeers = 0;
+                sscanf(body + 10, " %d %d %d", &hinm, &hmid, &hpeers);
+                if (now - g_lan_last_sync_log_ms >= 5000.0) {
+                    g_lan_last_sync_log_ms = now;
+                    fprintf(stderr, "[452-lan] client sync: host %s:%u in_match=%d match_id=%d peers=%d\n",
+                            sip, sport, hinm, hmid, hpeers);
+                    fflush(stderr);
+                }
+                if (hinm && hmid > 0 && hmid != g_lan_client_match_id) {
+                    /* Request fresh inforesponse so Hook #4/#5 sync the new match_id */
+                    lan452_send_oob_text(&src, "getinfo\n");
+                }
+            }
+        }
+    }
+
+    /* 5. Periodic Host timers: match broadcast retries & abrupt disconnect detection */
+    if (g_lan_role == LAN452_HOST) {
+        if (g_lan_host_bcast_left > 0 && (g_lan_host_bcast_ms == 0.0 || now - g_lan_host_bcast_ms >= 1000.0)) {
+            g_lan_host_bcast_ms = now;
+            g_lan_host_bcast_left--;
+            for (int i = 0; i < LAN452_MAX_PEERS; i++) {
+                if (!g_lan_peers[i].active) continue;
+                struct sockaddr_in dst;
+                memset(&dst, 0, sizeof dst);
+                dst.sin_family = AF_INET;
+                dst.sin_addr.s_addr = g_lan_peers[i].ip;
+                dst.sin_port = htons(g_lan_peers[i].port);
+                lan452_send_inforesponse(c, &dst);
+            }
+        }
+        for (int i = 0; i < LAN452_MAX_PEERS; i++) {
+            Lan452Peer *p = &g_lan_peers[i];
+            if (p->active && now - p->last_rx_ms >= LAN452_TIMEOUT_MS) {
+                char sip[48] = {0};
+                struct in_addr ia; ia.s_addr = p->ip;
+                inet_ntop(AF_INET, &ia, sip, sizeof sip);
+                int rslot = p->slot;
+                double age_s = (now - p->last_rx_ms) / 1000.0;
+                p->active = 0;
+                fprintf(stderr, "[452-lan] peer '%s' (%s:%u slot=%d) timed out after %.1fs (abrupt disconnect) -> calling party remove 0x16140c8\n",
+                        p->name, sip, p->port, rslot, age_s);
+                fflush(stderr);
+                lan452_party_remove_peer(c, rslot);
+                lan452_refresh_host_payload(NULL);
+            }
+        }
+    }
+
+    /* 6. Periodic Client timers: auto-scan retry, join retry, 1Hz heartbeat */
+    if (g_lan_role == LAN452_CLIENT) {
+        if (g_lan_auto_join && !g_lan_joining && g_lan_client_slot == 0 &&
+            now - g_lan_last_scan_ms >= 1500.0) {
+            lan452_send_scan_probes(g_lan_port_cur);
+        } else if (g_lan_joining && g_lan_client_slot == 0 && now - g_lan_last_hb_ms >= 1000.0) {
+            lan452_send_join_req();
+        } else if (g_lan_client_slot > 0 && now - g_lan_last_hb_ms >= 1000.0) {
+            g_lan_last_hb_ms = now;
+            struct sockaddr_in dst;
+            memset(&dst, 0, sizeof dst);
+            dst.sin_family = AF_INET;
+            if (inet_pton(AF_INET, g_lan_host_ip, &dst.sin_addr) != 1) dst.sin_addr.s_addr = htonl(0x7f000001u);
+            dst.sin_port = htons((uint16_t)g_lan_host_port);
+            float px = 0, py = 0, pz = 0, yaw = 0;
+            uint64_t ps = g_local_player_state;
+            if (ps && !IsBadReadPtr((void *)(uintptr_t)(ps + 0x40), 16)) {
+                memcpy(&px, (void *)(uintptr_t)(ps + 0x30), 4);
+                memcpy(&py, (void *)(uintptr_t)(ps + 0x34), 4);
+                memcpy(&pz, (void *)(uintptr_t)(ps + 0x38), 4);
+            }
+            char hb[128];
+            snprintf(hb, sizeof hb, "lan_hb %d %d %.1f %.1f %.1f %.1f\n",
+                     g_lan_client_slot, wzm452_is_in_match() ? 1 : 0, px, py, pz, yaw);
+            lan452_send_oob_text(&dst, hb);
+        }
     }
 }
 
@@ -1888,6 +2670,7 @@ static void surv452_client_think(Ctx *c, uint64_t ent) {
 /* Check file / env / overlay triggers on LUI frame */
 void wzm452_poll_match_triggers(Ctx *c) {
     wzm452_ensure_packs_installed();
+    lan452_tick(c);
     /* Apply party bot request once on LUI thread after local player enters world */
     if (g_human_entered && !g_frontend_room && !g_party_applied) {
         g_party_applied = 1;
@@ -2391,7 +3174,102 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (g_flow_active) c->x[2] |= 2ull;
         return 0;
     }
-    case 0x3ba1708ull: { /* Track strt* text packets */
+    case 0x3b66f1cull: { /* LAN Hook #1 (3.10 0x200177c): skip online-services wait after connectResponse offline */
+        if (g_in_lan_hook) return 0;
+        const char *kw = getenv("WZM_JOIN_ONLINE_WAIT");
+        if (!rt_net_is_offline() || (kw && kw[0] == '1')) return 0;
+        uint32_t lc = (uint32_t)c->x[0];
+        g_in_lan_hook = 1;
+        Ctx sv = *c;
+        c->x[30] = 0; rt_call(c, IMG(0x12ab0e8ull));
+        int early = (int)(uint32_t)c->x[0];
+        *c = sv;
+        if (early) { g_in_lan_hook = 0; return 1; }
+        c->x[0] = lc; c->x[30] = 0; rt_call(c, IMG(0x1396878ull));
+        *c = sv;
+        c->x[30] = 0; rt_call(c, IMG(0x3b76234ull));
+        *c = sv;
+        c->x[0] = lc; c->x[30] = 0; rt_call(c, IMG(0x1b28bf8ull));
+        int st20 = (int)(uint32_t)c->x[0];
+        *c = sv;
+        if (st20 == 2) { g_in_lan_hook = 0; return 0; }
+        fprintf(stderr, "[452-lan] hook 0x3b66f1c: client %u skipped online-services wait after connectResponse (offline, lr=%#llx)\n",
+                lc, (unsigned long long)lr);
+        fflush(stderr);
+        c->x[0] = lc; c->x[30] = 0; rt_call(c, IMG(0x3b6d850ull));
+        *c = sv;
+        uint64_t pending_addr = IMG(0xc1bd428ull) + (uint64_t)lc;
+        for (int i = 0; i < 500 && !IsBadReadPtr((void *)(uintptr_t)pending_addr, 1) && ld8(pending_addr); i++) {
+#ifdef _WIN32
+            Sleep(10);
+#else
+            usleep(10000);
+#endif
+        }
+        g_in_lan_hook = 0;
+        return 1;
+    }
+    case 0x1623de0ull: { /* LAN Hook #2 (3.10 0x145d304): party full-game join check -> 0 */
+        const char *kf = getenv("WZM_KEEP_FULLGAME_CHECK");
+        if (kf && kf[0] == '1') return 0;
+        static int n_fg;
+        if (n_fg++ < 20) {
+            fprintf(stderr, "[452-lan] hook 0x1623de0: party full-game join check (party=%#llx lr=%#llx) -> 0 (LAN joiners allowed)\n",
+                    (unsigned long long)c->x[0], (unsigned long long)lr);
+            fflush(stderr);
+        }
+        c->x[0] = 0;
+        return 1;
+    }
+    case 0x16140c8ull: { /* LAN Hook #3 (3.10 0x119bec8): party member removal xuid hash-map null-link guard */
+        uint64_t party = c->x[0];
+        if (party && !IsBadReadPtr((void *)(uintptr_t)party, 0x4010)) {
+            int fixed = 0, nodes = 0;
+            for (int b = 0; b < 0x185; b++) {
+                uint64_t head = party + 0x33e0ull + (uint64_t)b * 8ull;
+                uint64_t prev = head;
+                uint64_t cur = ld64(head);
+                int hop = 0;
+                while (cur != head && hop++ < 64) {
+                    if (!cur || cur < 0x10000ull || cur >= 0x0001000000000000ull || (cur & 7) ||
+                        IsBadReadPtr((void *)(uintptr_t)cur, 16)) {
+                        if (!IsBadWritePtr((void *)(uintptr_t)prev, 8)) st64(prev, head);
+                        fixed++;
+                        break;
+                    }
+                    nodes++;
+                    prev = cur;
+                    cur = ld64(cur);
+                }
+            }
+            fprintf(stderr, "[452-lan] hook 0x16140c8: party member removal (party=%#llx slot=%d lr=%#llx): xuid map %d node(s), %d null link(s) repaired\n",
+                    (unsigned long long)party, (int)(int32_t)c->x[1], (unsigned long long)lr, nodes, fixed);
+            fflush(stderr);
+        }
+        return 0;
+    }
+    case 0x3ba1708ull: { /* LAN Hook #4 (3.10 0x24491cc): NET_OutOfBandPrint strt* tracker + \wzm\ append */
+        if (c->x[2] && !IsBadReadPtr((void *)(uintptr_t)c->x[2], 14) &&
+            !strncmp((const char *)(uintptr_t)c->x[2], "inforesponse\n", 13) &&
+            g_lan_host_payload[0]) {
+            static __thread char lan_oob_out[1400];
+            const char *src_txt = (const char *)(uintptr_t)c->x[2];
+            if (!strstr(src_txt, "\\wzm\\")) {
+                snprintf(lan_oob_out, sizeof lan_oob_out, "%s\\wzm\\%s", src_txt, g_lan_host_payload);
+            } else {
+                snprintf(lan_oob_out, sizeof lan_oob_out, "%s", src_txt);
+            }
+            c->x[2] = (uint64_t)(uintptr_t)lan_oob_out;
+            fprintf(stderr, "[452-lan] hook 0x3ba1708 (NET_OutOfBandPrint): appended \\wzm\\%s to inforesponse (%zu bytes)\n",
+                    g_lan_host_payload, strlen(lan_oob_out));
+            fflush(stderr);
+            if (g_lan_oob_tx_pending) {
+                g_lan_oob_tx_pending = 0;
+                lan452_send_oob_text(&g_lan_oob_tx_dst, lan_oob_out);
+                return 1;
+            }
+            return 0;
+        }
         if (g_in_hook_fn || !g_flow_active) return 0;
         int is_strt = (c->x[2] && !IsBadReadPtr((void *)(uintptr_t)c->x[2], 4) &&
                        !strncmp((const char *)(uintptr_t)c->x[2], "strt", 4));
@@ -2402,6 +3280,35 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         g_in_hook_fn = 0;
         g_route_strt = 0;
         return 1;
+    }
+    case 0x3f244bcull: { /* LAN Hook #5 (3.10 0x13c6444): Info_ValueForKey client \wzm\ settings sync */
+        if (c->x[0] && c->x[1] &&
+            !IsBadReadPtr((void *)(uintptr_t)c->x[0], 16) &&
+            !IsBadReadPtr((void *)(uintptr_t)c->x[1], 9)) {
+            const char *info = (const char *)(uintptr_t)c->x[0];
+            const char *key  = (const char *)(uintptr_t)c->x[1];
+            if (!strcmp(key, "rejected")) {
+                const char *wzm = NULL;
+                size_t wlen = lan452_info_val(info, "wzm", &wzm);
+                if (wlen) {
+                    const char *hn = NULL;
+                    size_t hnl = lan452_info_val(info, "hostname", &hn);
+                    char hbuf[48] = "WZM-452-HOST";
+                    if (hnl) {
+                        if (hnl >= sizeof hbuf) hnl = sizeof(hbuf) - 1;
+                        memcpy(hbuf, hn, hnl);
+                        hbuf[hnl] = 0;
+                    }
+                    lan452_parse_wzm_payload(wzm, wlen, hbuf);
+                    fprintf(stderr, "[452-lan] hook 0x3f244bc (Info_ValueForKey): synced \\wzm\\ from '%s': %s (map=%s mode=%s en=%d al=%d diff=%d state=%s match_id=%d)\n",
+                            g_lan_sync.host_name, g_lan_sync.raw, g_lan_sync.map, g_lan_sync.mode,
+                            g_lan_sync.enemies, g_lan_sync.allies, g_lan_sync.diff,
+                            g_lan_sync.state, g_lan_sync.match_id);
+                    fflush(stderr);
+                }
+            }
+        }
+        return 0;
     }
     case 0x3badfa0ull: { /* Loopback packet route rewrite */
         if (!g_flow_active) return 0;

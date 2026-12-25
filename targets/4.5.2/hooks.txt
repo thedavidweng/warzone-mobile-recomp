@@ -22,7 +22,7 @@
 15d8a74  # party data buffer setup
 1b2fee8  # force loopback flag (a2 |= 2)
 3badfa0  # loopback packet route rewrite
-3ba1708  # text packet strt* route tracker
+3ba1708  # NET_OutOfBandPrint: strt* route tracker & LAN inforesponse \wzm\ append (3.10: 0x24491cc)
 3b8d19c  # OOB token capture
 375afcc  # flow predicate override (-> 1)
 1384370  # early UI restart guard (-> 0 from 0x15c7bdc)
@@ -85,9 +85,13 @@
 3ed2c04  # engine event set (rt_guest_event_set)
 3ed2ea4  # engine event wait (rt_guest_event_wait)
 
-# --- Demonware bdNet Offline LAN Mode ---
+# --- Demonware bdNet Offline LAN Mode & LAN Multiplayer Parity ---
 4222158  # bdNet::setStatus (ONLINE_FAILED -2 -> DONE 2 when offline)
 42226a0  # bdNet::pump (disable STUN/NAT internet discovery -> LAN mode)
+3b66f1c  # Skip online-services wait after connectResponse when offline (3.10: 0x200177c)
+1623de0  # Party full-game join check -> 0 so LAN joiners are accepted (3.10: 0x145d304)
+16140c8  # Party member removal xuid hash-map null-link guard (3.10: 0x119bec8)
+3f244bc  # Info_ValueForKey client \wzm\ host settings sync on inforesponse (3.10: 0x13c6444)
 
 # --- Protector VM Branch Steer (libeevsdgz.so / module 1) ---
 m1:36b5d8  # WZM_VM53_STEER_PIN branch handler 0 (slot +0x0)

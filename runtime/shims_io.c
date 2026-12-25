@@ -2454,7 +2454,7 @@ void imp_sendto(Ctx *c) {
 #endif
     if (rt_lan_direct_ip && ss.ss_family == AF_INET) {   /* JOIN BY IP: the search's getinfo broadcast also goes straight to that address */
         uint32_t d = ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr); unsigned port = ntohs(((struct sockaddr_in *)&ss)->sin_port);
-        if ((d == 0xffffffffu || (d & 0xff) == 0xff) && port >= 26016 && port <= 26025 && d != rt_lan_direct_ip) {
+        if ((d == 0xffffffffu || (d & 0xff) == 0xff) && ((port >= 26016 && port <= 26025) || (port >= 28960 && port <= 28999)) && d != rt_lan_direct_ip) {
             struct sockaddr_storage s2 = ss; ((struct sockaddr_in *)&s2)->sin_addr.s_addr = htonl(rt_lan_direct_ip);
 #ifdef _WIN32
             int r2 = sendto(h, P(1), n > 0x7fffffff ? 0x7fffffff : (int)n, msg_flags((int)A(3)), (struct sockaddr *)&s2, l);
