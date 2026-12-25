@@ -73,7 +73,15 @@ class TestTargetDetectPipeline(unittest.TestCase):
                 self.assertIn("libgame_sha256", data)
                 tdir = mp.parent
 
-                for key in ("hooks", "insn_hooks", "code_patches", "known_entries", "sl_access_sites"):
+                for key in (
+                    "hooks",
+                    "insn_hooks",
+                    "code_patches",
+                    "known_entries",
+                    "sl_access_sites",
+                    "hot_functions",
+                    "slow_files",
+                ):
                     if key in data:
                         ref = tdir / data[key]
                         self.assertTrue(ref.is_file(), f"missing {key}: {ref}")

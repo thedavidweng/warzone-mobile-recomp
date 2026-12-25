@@ -26,12 +26,22 @@ def render_targets_markdown(repo_root: Path = REPO) -> str:
         tdir = mp.parent
         assets = [
             data[k]
-            for k in ("hooks", "insn_hooks", "code_patches", "known_entries", "sl_access_sites", "lua_dir")
+            for k in (
+                "hooks",
+                "insn_hooks",
+                "code_patches",
+                "known_entries",
+                "sl_access_sites",
+                "hot_functions",
+                "slow_files",
+                "lua_dir",
+            )
             if k in data
         ]
+        version = data.get("version") or data.get("version_name") or "unknown"
         sha_prefix = str(data.get("libgame_sha256", ""))[:16]
         lines.append(
-            f"| `{data.get('id', tdir.name)}` | `{data.get('version', 'unknown')}` | "
+            f"| `{data.get('id', tdir.name)}` | `{version}` | "
             f"`{data.get('libgame_buildid', '')}` | `{sha_prefix}` | {', '.join(f'`{a}`' for a in assets)} |"
         )
     lines.append("")

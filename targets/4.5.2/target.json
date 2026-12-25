@@ -66,5 +66,6 @@
   "insn_hooks": "insn_hooks.txt",
   "code_patches": "code_patches.txt",
   "known_entries": "known_entries.txt",
+  "slow_files": "slow_files.txt",
   "status": "verified"
 }

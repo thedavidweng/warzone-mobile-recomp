@@ -61,6 +61,8 @@ paths = [
 [tool.deptry]
 known_first_party = [
   "arm64rec",
+  "build_452_macos",
+  "build_wzm",
   "decode_cdn",
   "elfmodel",
   "gen_target_matrix",

@@ -1,0 +1,20 @@
+# Generated 4.5.2 chunks (>= 3.5 MB) dominated by oversized RT_OPTNONE functions.
+# Compiled directly at -O0 to skip clang optimization timeouts and multi-GB memory spikes.
+# Format matches targets/3.10/slow_files.txt: one hex guest function start per line.
+10e3710
+112649c
+116537c
+11dd014
+14037f8
+150e428
+1c964b4
+1fb9628
+2841f88
+2f2693c
+31189a8
+3160468
+36cd02c
+3abc9a4
+3b213c0
+4a4b9f0
+4a69674

@@ -30,5 +30,7 @@
   "code_patches": "code_patches.txt",
   "sl_access_sites": "sl_access_sites.txt",
   "known_entries": "known_entries.txt",
+  "hot_functions": "hot_functions.txt",
+  "slow_files": "slow_files.txt",
   "status": "reference"
 }
