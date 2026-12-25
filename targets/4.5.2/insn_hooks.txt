@@ -3,6 +3,7 @@
 3cefcfc  # inject persistent OOB token into x8
 3ccca68  # if (x26 & 0xff) == 0 -> x26 = 1
 3ccd18c  # x26 = 0
+3ccd738  # direct-connect post-lookup route (x26 = 0 for genuine remote OOB dispatch)
 3cce530  # strcmp return -> 0
 3ccee30  # *(u8*)(x22+8)=5, capture gamestate client
 15e169c  # if x23 == 0xf -> x23 = 0
@@ -26,3 +27,9 @@
 # --- Room -> Match Havok broadphase unload guard ---
 4d597a0  # LtRemoveBodies: guard unmapped frontend hknpShape* before [x0+0x18]
 4d597ac  # LtRemoveBodies: skip shape vtable call when x0 == 0 (jumps to next body)
+# --- Native LAN party / OOB dispatch ---
+3a26c0c  # Return null when a closing party menu has no Lua context table
+139714c  # Party frame pump secondary predicate (allow DemonWare fallback dequeue on Host)
+1397238  # Preserve the raw remote OOB packet before the party parser advances
+13973f8  # Route genuine Host remote handshake OOB packets to server dispatcher 0x3cefbe0
+13973fc  # Clear captured OOB token after routing

@@ -53,6 +53,8 @@ typedef struct _stat64 hstat_t;
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <poll.h>
 #define h_open open
 #define h_read read
@@ -2454,7 +2456,7 @@ void imp_sendto(Ctx *c) {
 #endif
     if (rt_lan_direct_ip && ss.ss_family == AF_INET) {   /* JOIN BY IP: the search's getinfo broadcast also goes straight to that address */
         uint32_t d = ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr); unsigned port = ntohs(((struct sockaddr_in *)&ss)->sin_port);
-        if ((d == 0xffffffffu || (d & 0xff) == 0xff) && port >= 26016 && port <= 26025 && d != rt_lan_direct_ip) {
+        if ((d == 0xffffffffu || (d & 0xff) == 0xff) && ((port >= 26016 && port <= 26025) || (port >= 28960 && port <= 28999)) && d != rt_lan_direct_ip) {
             struct sockaddr_storage s2 = ss; ((struct sockaddr_in *)&s2)->sin_addr.s_addr = htonl(rt_lan_direct_ip);
 #ifdef _WIN32
             int r2 = sendto(h, P(1), n > 0x7fffffff ? 0x7fffffff : (int)n, msg_flags((int)A(3)), (struct sockaddr *)&s2, l);
@@ -2860,6 +2862,42 @@ void imp_getifaddrs(Ctx *c) {
         }
     }
     free(aa);
+#else
+    {
+        struct ifaddrs *iflist = NULL;
+        int added = 0;
+        if (getifaddrs(&iflist) == 0 && iflist) {
+            for (int pass = 0; pass < 2; pass++) {
+                for (struct ifaddrs *ifa = iflist; ifa; ifa = ifa->ifa_next) {
+                    if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+                    if (!(ifa->ifa_flags & IFF_UP) || (ifa->ifa_flags & IFF_LOOPBACK)) continue;
+                    uint32_t ip = ntohl(((struct sockaddr_in *)ifa->ifa_addr)->sin_addr.s_addr);
+                    if (!ip || (ip >> 24) == 127 || (ip >> 16) == 0xa9feu) continue;
+                    int is_priv = ((ip >> 24) == 10) ||
+                                  ((ip >> 20) == 0xac1u) ||
+                                  ((ip >> 16) == 0xc0a8u);
+                    if (is_priv != (pass == 0)) continue;
+                    uint32_t mask = (ifa->ifa_netmask && ifa->ifa_netmask->sa_family == AF_INET)
+                        ? ntohl(((struct sockaddr_in *)ifa->ifa_netmask)->sin_addr.s_addr)
+                        : 0xffffff00u;
+                    tail = ifa_new(tail, ifa->ifa_name ? ifa->ifa_name : "eth0", ip, mask, 0x1 | 0x2 | 0x40 | 0x1000);
+                    added++;
+                    static int said = 0;
+                    if (said++ < 8) {
+                        fprintf(stderr, "[net] interface %u.%u.%u.%u (%s)\n",
+                                ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255,
+                                ifa->ifa_name ? ifa->ifa_name : "eth0");
+                        fflush(stderr);
+                    }
+                }
+            }
+            freeifaddrs(iflist);
+        }
+        if (!added) {
+            /* Air-gapped localhost fallback so Demonware bdNet still builds a usable local bdCommonAddr */
+            tail = ifa_new(tail, "eth0", 0x7f000001u, 0xff000000u, 0x1 | 0x2 | 0x40 | 0x1000);
+        }
+    }
 #endif
     st64(A(0), (uint64_t)(uintptr_t)head); RET(0);
 }
