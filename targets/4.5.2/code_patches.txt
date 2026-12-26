@@ -1,2 +1,8 @@
 # 4.5.2 (build 22729281) instruction patches applied only to the copy fed to the translator.
 # <vaddr hex> <expected bytes hex> <new bytes hex>   # reason
+
+# Partystate reader (0x163e3cc) reads two bits at 0x163e9fc and 0x163ea04 that the 4.5.2
+# partystate writer (0x163ff28..0x164017c) never writes (0x16122a0 is just `ret`).
+# Mirrors 3.10's 1248a84/1248a8c patches; 3.10's first unwritten bit (1248954) is already fixed in 4.5.2.
+163e9fc c4369594 1f2003d5   # nop: skip unwritten bit in partystate reader
+163ea04 c2369594 e0031f2a   # mov w0, wzr: skip unwritten list gate in partystate reader
