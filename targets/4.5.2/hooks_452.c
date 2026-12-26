@@ -723,6 +723,25 @@ static void check_auto_shot_452(uint64_t frame) {
 }
 #endif
 
+/* The engine main thread alone ticks CDNi, and it waits for the fastfile loader while that reads the PSO cache and
+ * hands it to vkCreatePipelineCache: the CDNi line then keeps showing state=20 although its tick has finished. */
+void rt_target_boot_status(void) {
+    uint64_t cdni = IMG(0x5759db8ull);
+    uint32_t st = ld32(cdni), nst = ld32(cdni + 4), pst = ld32(cdni + 8);
+    uint8_t b0 = ld8(IMG(0x5759db0ull)), b1 = ld8(IMG(0x5759db1ull));
+    uint8_t f1 = ld8(IMG(0x57599e1ull)), f4 = ld8(IMG(0x57599e4ull)), f6 = ld8(IMG(0x57599e6ull));
+    uint64_t np = (st < 34) ? ld64(IMG(0x5337bf0ull) + (uint64_t)st * 8) : 0;
+    const char *sname = (np >= rt_img_base && np - rt_img_base < 0x10000000ull) ? (const char *)(uintptr_t)np : "?";
+    const char *sub = (const char *)(uintptr_t)(cdni + 0x20);
+    const char *hist = (const char *)(uintptr_t)(cdni + 0x90);
+    const char *prompt = (const char *)(uintptr_t)IMG(0x575a590ull);
+    const char *errstr = (const char *)(uintptr_t)IMG(0x5998a68ull);
+    fprintf(stderr, "[452-cdni] state=%u(%s) next=%u prev=%u sub=\"%.48s\" hist=\"%.48s\" prompt=\"%.64s\" err=\"%.64s\" flags(db0=%u db1=%u 9e1=%u 9e4=%u 9e6=%u)\n",
+            st, sname, nst, pst, sub, hist, prompt, errstr, b0, b1, f1, f4, f6);
+    fprintf(stderr, "[452-loader] psob=%s game-pso-cache=%s\n",
+            rt_fd_path_open("/shadercache/pipeline_cache.psob") ? "open" : "closed", rt_pcache_game_state());
+}
+
 int rt_fn_hook_452(Ctx *c, uint64_t off) {
     switch (off) {
     case OFF452_ARXAN_BOOT_GUARD: {

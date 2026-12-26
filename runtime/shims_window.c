@@ -1019,6 +1019,9 @@ static int android_meta(void) {
 }
 static void key_event(int down, WPARAM vk, LPARAM l) {
     int code = vk_to_android(vk); if (!code) return;
+    /* A release only for a press the game got: keys pressed while the mouse is captured drive the virtual controller,
+     * and a lone Android BACK release closes the pause menu that Start has just opened. */
+    static unsigned char held[256]; if (!down && !held[code & 255]) return; held[code & 255] = (unsigned char)down;
     RtInputEv e = { 0 }; e.type = RT_IN_KEY; e.action = down ? 0 : 1; e.id = code; e.meta = android_meta();
     e.scan = (int)((l >> 16) & 0xff); e.t_ms = e.due_ms = now_ms_();
     static int rep[256]; int was_down = (l >> 30) & 1;

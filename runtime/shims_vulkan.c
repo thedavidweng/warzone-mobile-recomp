@@ -4201,9 +4201,14 @@ static uint64_t pcache_get(void *dev) {   /* vk_mu held */
     /* VkPipelineCacheCreateInfo: sType 17, pNext, flags 16, initialDataSize 24, pInitialData 32 (40 bytes) */
     uint8_t ci[40]; memset(ci, 0, sizeof ci); *(int32_t *)ci = 17; *(uint64_t *)(ci + 24) = n; *(uint64_t *)(ci + 32) = (uint64_t)(uintptr_t)data;
     VkResult r = ((VkResult (*)(void *, void *, void *, uint64_t *))VKF("vkCreatePipelineCache"))(dev, ci, NULL, &g_pcache);
-    if (r != 0 && n) { *(uint64_t *)(ci + 24) = 0; *(uint64_t *)(ci + 32) = 0; r = ((VkResult (*)(void *, void *, void *, uint64_t *))VKF("vkCreatePipelineCache"))(dev, ci, NULL, &g_pcache); n = 0; }
+    if (r != 0 && n) {
+        fprintf(stderr, "[pcache] vkCreatePipelineCache with %zu KB from pipeline_cache.bin failed (%d), retrying empty\n", n >> 10, (int)r);
+        *(uint64_t *)(ci + 24) = 0; *(uint64_t *)(ci + 32) = 0; r = ((VkResult (*)(void *, void *, void *, uint64_t *))VKF("vkCreatePipelineCache"))(dev, ci, NULL, &g_pcache); n = 0; }
     free(data);
-    if (r != 0) { g_pcache = 0; return 0; }
+    if (r != 0) {
+        static int nfail;   /* every later pipeline creation tries again */
+        if (nfail < 25) { nfail++; fprintf(stderr, "[pcache] vkCreatePipelineCache with an empty cache failed (%d), pipelines are built without one\n", (int)r); }
+        g_pcache = 0; return 0; }
     g_pcache_dev = dev; pc_loaded = n;
     fprintf(stderr, "[pcache] pipeline cache %s (%zu KB from pipeline_cache.bin)\n", n ? "loaded" : "started empty", n >> 10);
     return g_pcache;
@@ -4231,9 +4236,13 @@ void rt_pcache_save(void) {
     }
     free(data);
 }
+static const char *game_pc_state = "not requested";
+const char *rt_pcache_game_state(void) { return __atomic_load_n(&game_pc_state, __ATOMIC_ACQUIRE); }
 static void h_create_pipeline_cache(Ctx *c) {   /* (device, pCreateInfo, pAllocator, pCache) */
     uint64_t init_sz = ld64(A(1) + 24);
+    __atomic_store_n(&game_pc_state, "in vkCreatePipelineCache", __ATOMIC_RELEASE);
     VkResult r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), P(1), NULL, P(3));
+    if (r != 0) fprintf(stderr, "[pcache] the game's vkCreatePipelineCache failed (%d) with %llu bytes of its own data\n", (int)r, (unsigned long long)init_sz);
     if (r != 0 && init_sz > 0) {
         uint8_t ci[40]; memcpy(ci, P(1), 40);
         *(uint64_t *)(ci + 24) = 0; *(uint64_t *)(ci + 32) = 0;
@@ -4241,8 +4250,9 @@ static void h_create_pipeline_cache(Ctx *c) {   /* (device, pCreateInfo, pAlloca
         if (r == 0) {
             fprintf(stderr, "[pcache] corrupt guest pipeline cache (%llu bytes) ignored -> created fresh cache\n", (unsigned long long)init_sz);
             init_sz = 0;
-        }
+        } else fprintf(stderr, "[pcache] the empty-cache retry failed too (%d)\n", (int)r);
     }
+    __atomic_store_n(&game_pc_state, r == 0 ? "created" : "failed", __ATOMIC_RELEASE);
     if (r == 0) { pthread_mutex_lock(&vk_mu); if (ngame_caches < 16) game_caches[ngame_caches++] = ld64(A(3)); pthread_mutex_unlock(&vk_mu);
         fprintf(stderr, "[pcache] the game created a pipeline cache (%llu bytes of its own data)\n", (unsigned long long)init_sz); }
     RET(r);

@@ -94,6 +94,9 @@ static int lx_key_char(int vk) {   /* the typed character (US layout; the game's
 /* l: bits 16..23 scan code, bit 30 = was already down (key repeat), like the Windows message */
 static void key_event(int down, WPARAM vk, LPARAM l) {
     int code = vk_to_android(vk); if (!code) return;
+    /* A release only for a press the game got: keys pressed while the mouse is captured drive the virtual controller,
+     * and a lone Android BACK release closes the pause menu that Start has just opened. */
+    static unsigned char held[256]; if (!down && !held[code & 255]) return; held[code & 255] = (unsigned char)down;
     RtInputEv e = { 0 }; e.type = RT_IN_KEY; e.action = down ? 0 : 1; e.id = code; e.meta = android_meta();
     e.scan = (int)((l >> 16) & 0xff); e.t_ms = e.due_ms = now_ms_();
     static int rep[256]; int was_down = (l >> 30) & 1;
@@ -379,6 +382,9 @@ static void *lx_window_thread(void *arg) {
     }
     SDL_Window *w = SDL_CreateWindow("Warzone Mobile (recompiled)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, init_w, init_h, fl);
     if (!w) { fprintf(stderr, "[window] SDL_CreateWindow failed: %s\n", SDL_GetError()); lx_ready(); return NULL; }
+    /* SDL starts with text input on, which hands letter keys to the input method (a Pinyin IME swallows W A S D).
+     * Typed characters are made from the key codes (lx_key_char), so no text events are needed. */
+    SDL_StopTextInput();
     SDL_SetWindowMinimumSize(w, 640, 360);
     { int dw = 0, dh = 0; SDL_Vulkan_GetDrawableSize(w, &dw, &dh);
       if (dw > 0 && dh > 0 && (dw != win_w || dh != win_h)) {

@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <sched.h>
 #include <pthread.h>
+#include <os/os_sync_wait_on_address.h>
 #else
 #include <unistd.h>
 #include <sys/syscall.h>
@@ -39,36 +40,26 @@ static int64_t do_futex(uint64_t uaddr, int op, uint32_t val, uint64_t timeout) 
     }
     return -LX_ENOSYS;
 #elif defined(__APPLE__)
-    /* Portable futex fallback via hashed mutex/condvar table for macOS. */
-    static pthread_mutex_t fmu[64] = { [0 ... 63] = PTHREAD_MUTEX_INITIALIZER };
-    static pthread_cond_t  fcv[64] = { [0 ... 63] = PTHREAD_COND_INITIALIZER };
-    size_t slot = ((size_t)uaddr >> 2) & 63;
+    void *addr = HP(uaddr);
     if (cmd == 0 || cmd == 9) {
-        pthread_mutex_lock(&fmu[slot]);
-        if (__atomic_load_n((uint32_t *)HP(uaddr), __ATOMIC_SEQ_CST) != val) {
-            pthread_mutex_unlock(&fmu[slot]);
-            return -LX_EAGAIN;
-        }
-        int rc = 0;
+        if (__atomic_load_n((uint32_t *)addr, __ATOMIC_SEQ_CST) != val) return -LX_EAGAIN;
+        int r;
         if (timeout) {
-            struct timespec abs, now;
-            clock_gettime(CLOCK_REALTIME, &now);
-            int64_t rs = (int64_t)ld64(timeout), rn = (int64_t)ld64(timeout + 8);
-            abs.tv_sec = now.tv_sec + (time_t)rs;
-            abs.tv_nsec = now.tv_nsec + (long)rn;
-            if (abs.tv_nsec >= 1000000000L) { abs.tv_sec++; abs.tv_nsec -= 1000000000L; }
-            rc = pthread_cond_timedwait(&fcv[slot], &fmu[slot], &abs);
-        } else {
-            rc = pthread_cond_wait(&fcv[slot], &fmu[slot]);
-        }
-        pthread_mutex_unlock(&fmu[slot]);
-        return rc == ETIMEDOUT ? -LX_ETIMEDOUT : 0;
+            int64_t sec = (int64_t)ld64(timeout), ns = (int64_t)ld64(timeout + 8);
+            if (cmd == 9) {   /* WAIT_BITSET takes a deadline, on CLOCK_REALTIME only with FUTEX_CLOCK_REALTIME */
+                struct timespec now; clock_gettime((op & 256) ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now);
+                sec -= now.tv_sec; ns -= now.tv_nsec;
+            }
+            if (sec > 1000000000) sec = 1000000000;   /* "forever" timeouts must not overflow the nanosecond count */
+            int64_t left = sec < -1 ? 0 : sec * 1000000000 + ns;
+            if (left <= 0) return -LX_ETIMEDOUT;      /* the os_sync call rejects a zero timeout */
+            r = os_sync_wait_on_address_with_timeout(addr, val, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)left);
+        } else r = os_sync_wait_on_address(addr, val, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
+        return r >= 0 ? 0 : -rt_lx_errno(errno);
     }
     if (cmd == 1 || cmd == 10) {
-        pthread_mutex_lock(&fmu[slot]);
-        if (val >= 0x7fffffff) pthread_cond_broadcast(&fcv[slot]);
-        else for (uint32_t i = 0; i < val; i++) pthread_cond_signal(&fcv[slot]);
-        pthread_mutex_unlock(&fmu[slot]);
+        if (val >= 0x7fffffff) os_sync_wake_by_address_all(addr, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+        else for (uint32_t i = 0; i < val && !os_sync_wake_by_address_any(addr, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE); i++) {}
         return (int64_t)val;
     }
     return -LX_ENOSYS;

@@ -702,6 +702,39 @@ void wzm452_poll_match_triggers(Ctx *c) {
     }
 }
 
+/* cl = [[img+0x54bcfd8]][client]. Pitch is at cl+0x137dc and yaw at cl+0x137e0, each stored XOR t * (t + 2) with
+ * t = key ^ (low 32 bits of the field address). The game changes the key at cl+0x138d0 as it runs, so decode, add and
+ * encode belong on the thread that updates the view. */
+static uint64_t client_active_452(int client) {
+    if (client < 0 || client >= 4) return 0;
+    uint64_t arr = ld64(IMG(0x54bcfd8ull));
+    if (!arr || IsBadReadPtr((void *)(uintptr_t)(arr + (uint64_t)client * 8), 8)) return 0;
+    uint64_t cl = ld64(arr + (uint64_t)client * 8);
+    if (!cl || IsBadWritePtr((void *)(uintptr_t)(cl + 0x137dc), 8) || IsBadReadPtr((void *)(uintptr_t)(cl + 0x138d0), 0x38)) return 0;
+    return cl;
+}
+
+static void add_view_angles_452(uint64_t cl, float dpitch, float dyaw) {
+    uint32_t key = ld32(cl + 0x138d0);
+    float add[2] = { dpitch, dyaw };
+    for (int i = 0; i < 2; i++) {
+        if (!add[i]) continue;
+        uint64_t fa = cl + 0x137dc + 4 * (uint64_t)i;
+        uint32_t t = key ^ (uint32_t)fa, m = t * (t + 2u);
+        uint32_t bits = ld32(fa) ^ m;
+        float f;
+        memcpy(&f, &bits, 4);
+        if (f != f) continue;
+        f += add[i];
+        if (i == 0) {
+            if (f > 85.0f) f = 85.0f;
+            if (f < -85.0f) f = -85.0f;
+        }
+        memcpy(&bits, &f, 4);
+        st32(fa, bits ^ m);
+    }
+}
+
 /* ---------------- Function-entry hooks (called from hooks_452.c) ---------------- */
 int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
     uint64_t lr = c->x[30] - rt_img_base;
@@ -1265,19 +1298,13 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         c->x[30] = save_lr;
         return 1;
     }
-    /* Direct 1:1 mouse aim (4.5.2 equiv of 3.10 0x20e2924): cl=[[img+0x54bcfd8]][client],
-     * encrypted view angles at cl+0x137dc (pitch), +0x137e0 (yaw), key at cl+0x138d0, step at cl+0x13904. */
+    /* Direct 1:1 mouse aim (4.5.2 equiv of 3.10 0x20e2924): the game's gamepad view-angle update. */
     case 0x15cd90cull: {
         static __thread int inside_aim = 0;
         if (inside_aim) return 0;
         int client = (int)(int32_t)c->x[0];
-        uint64_t cl = 0;
-        if (client >= 0 && client < 4) {
-            uint64_t arr = ld64(IMG(0x54bcfd8ull));
-            if (arr && !IsBadReadPtr((void *)(uintptr_t)(arr + (uint64_t)client * 8), 8))
-                cl = ld64(arr + (uint64_t)client * 8);
-        }
-        uint32_t key0 = (cl && !IsBadReadPtr((void *)(uintptr_t)(cl + 0x138d0), 4)) ? ld32(cl + 0x138d0) : 0;
+        uint64_t cl = client_active_452(client);
+        uint32_t key0 = cl ? ld32(cl + 0x138d0) : 0;
         inside_aim = 1;
         uint64_t sv[31];
         memcpy(sv, c->x, sizeof sv);
@@ -1289,28 +1316,30 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         extern void rt_kbm_look_seen(void);
         extern int rt_kbm_look_take(float *dpitch, float *dyaw);
         rt_kbm_look_seen();
+        /* The game resolves "[{+frag}]" prompts once per text, so when keyboard + mouse <-> controller changes, resolve
+         * them again (0x337ea60, as the game's input-type change 0x337e5cc does, under the same phase flag). */
+        extern int rt_kbm_prompt_state(void);
+        static int prompt_keys;
+        int keys = rt_kbm_prompt_state();
+        if (client == 0 && keys != prompt_keys) {
+            prompt_keys = keys;
+            uint64_t phase = IMG(0x5f99138ull);
+            uint32_t ph0 = ld32(phase);
+            uint64_t regs[31];
+            memcpy(regs, c->x, sizeof regs);
+            if (ph0 > 1) st32(phase, 1);
+            c->x[0] = 0;
+            c->x[30] = 0;
+            rt_call(c, IMG(0x337ea60ull));
+            if (ph0 > 1) st32(phase, 2);
+            memcpy(c->x, regs, sizeof regs);
+            fprintf(stderr, "[452-kbm] prompts now show %s\n", keys ? "keyboard + mouse keys" : "controller buttons");
+            fflush(stderr);
+        }
         float dp = 0, dy = 0;
         if (!rt_kbm_look_take(&dp, &dy) || !cl || (!dp && !dy)) return 1;
-        if (IsBadWritePtr((void *)(uintptr_t)(cl + 0x137dc), 12) || IsBadReadPtr((void *)(uintptr_t)(cl + 0x13904), 4)) return 1;
-        uint32_t key = ld32(cl + 0x138d0);
-        if (key == key0 && ld32(cl + 0x13904) != 0) return 1; /* game skipped update (view frozen) */
-        float add[2] = { dp, dy };
-        for (int i = 0; i < 2; i++) {
-            if (!add[i]) continue;
-            uint64_t fa = cl + 0x137dc + 4 * (uint64_t)i;
-            uint32_t t = key ^ (uint32_t)fa, m = t * (t + 2u);
-            uint32_t bits = ld32(fa) ^ m;
-            float f;
-            memcpy(&f, &bits, 4);
-            if (f != f) continue;
-            f += add[i];
-            if (i == 0) {
-                if (f > 85.0f) f = 85.0f;
-                if (f < -85.0f) f = -85.0f;
-            }
-            memcpy(&bits, &f, 4);
-            st32(fa, bits ^ m);
-        }
+        if (ld32(cl + 0x138d0) == key0 && ld32(cl + 0x13904) != 0) return 1; /* game skipped update (view frozen) */
+        add_view_angles_452(cl, dp, dy);
         static int aim_log = 0;
         if (aim_log < 5) {
             aim_log++;
@@ -1318,6 +1347,30 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             fflush(stderr);
         }
         return 1;
+    }
+    /* Gamepad move(client, cmd, ...) (4.5.2 equiv of 3.10 0x207f910): once per user command on the main thread, before
+     * the command takes the view angles. [input] mouse_aim = native adds the mouse movement to them here. */
+    case 0x137688cull: {
+        extern int rt_kbm_gyro_take(float *pitch, float *yaw);
+        int client = (int)(int32_t)c->x[0];
+        static int seen;
+        if (!seen) {
+            seen = 1;
+            fprintf(stderr, "[452-pad] gamepad move hook active (client %d)\n", client);
+            fflush(stderr);
+        }
+        float dp = 0, dy = 0;
+        if (!rt_kbm_gyro_take(&dp, &dy) || (!dp && !dy)) return 0;
+        uint64_t cl = client_active_452(client);
+        if (!cl) return 0;
+        add_view_angles_452(cl, dp, dy);
+        static int native_log = 0;
+        if (native_log < 3) {
+            native_log++;
+            fprintf(stderr, "[452-pad] native mouse aim added to the view angles (pitch %+.3f, yaw %+.3f deg)\n", dp, dy);
+            fflush(stderr);
+        }
+        return 0;
     }
     /* Native look delta / gyro input source (4.5.2 equiv of 3.10 0x28926d0) */
     case 0x15b6ab8ull: {

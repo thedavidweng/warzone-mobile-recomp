@@ -282,6 +282,18 @@ int rt_fd_host_handle(int fd) {
     return h;
 }
 
+int rt_fd_path_open(const char *suffix) {
+    size_t n = strlen(suffix); int open = 0;
+    pthread_mutex_lock(&io_mu);
+    for (int i = 0; i < MAXFD && !open; i++) {
+        if (fds[i].kind != FD_HOST) continue;
+        size_t len = strlen(fds[i].path);
+        open = len >= n && !strcmp(fds[i].path + len - n, suffix);
+    }
+    pthread_mutex_unlock(&io_mu);
+    return open;
+}
+
 /* ---------------- open / close / read / write ---------------- */
 /* Linux arm64 open flags */
 #define G_O_ACCMODE 3
