@@ -798,8 +798,20 @@ static void h_create_sampler(Ctx *c) {   /* (device, pCreateInfo, pAllocator, pS
     static int af = -1, af_gen = -1; static long long nset, nall;
     extern int rt_settings_gen(void);
     int g = rt_settings_gen();
-    if (af < 0 || g != af_gen) { extern int rt_setting_int(const char *, const char *, int); const char *e = getenv("WZM_ANISOTROPY");
-                  af = e ? atoi(e) : rt_setting_int("graphics", "anisotropy", 16); if (af > 16) af = 16; if (af < 2) af = 0; af_gen = g; }
+    if (af < 0 || g != af_gen) {
+        extern int rt_setting_int(const char *, const char *, int);
+        const char *e = getenv("WZM_ANISOTROPY");
+        if (e && *e) {
+            af = atoi(e);
+        } else if (rt_setting("graphics", "anisotropy", NULL)) {
+            af = rt_setting_int("graphics", "anisotropy", 16);
+        } else {
+            const char *pe = getenv("WZM_GFX_PRESET");
+            const char *pr = (pe && *pe) ? pe : rt_setting("graphics", "preset", "balanced");
+            af = !strcmp(pr, "native60") ? 4 : !strcmp(pr, "balanced") ? 8 : 16;
+        }
+        if (af > 16) af = 16; if (af < 2) af = 0; af_gen = g;
+    }
     uint8_t si[80]; memcpy(si, P(1), 80);
     nall++;
     if (*(uint32_t *)(si + 56)) {   /* comparison sampler: compareOp 60 */
