@@ -7,6 +7,7 @@
 #include "linux_compat.h"   /* the few Win32 calls used outside the _WIN32 blocks (native Linux build) */
 #endif
 #include "rt_dev.h"
+#include "overlay_vk.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -402,7 +403,7 @@ void rt_kbm_command(const char *key, const char *val) {
     InterlockedIncrement(&kbm_ui_gen);
 }
 int rt_pad_nav_match(void) { return pad_nav_on == 2; }   /* main.c: the controller goes to the menu navigation although a match runs */
-int rt_kbm_menu_is_open(void) { return kbm_menu_open || kbm_capreq >= 0; }
+int rt_kbm_menu_is_open(void) { return kbm_menu_open || kbm_capreq >= 0 || rt_overlay_vk_menu_open(); }
 int rt_kbm_cfg_lua(char *buf, size_t n) {   /* kb_<action>="...", kb_capture="<action>", kb_capture_add=0|1, kb_gen=N, (no braces) */
     extern const char *rt_setting(const char *, const char *, const char *);
     int o = 0;

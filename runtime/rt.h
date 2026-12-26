@@ -528,6 +528,12 @@ int rt_mod_fn_hook(Ctx *c, int mod, uint64_t off);
 int rt_insn_hook(Ctx *c, int mod, uint64_t off);
 int rt_target_hotkey(int vk);
 void rt_target_boot_status(void);   /* extra lines for the periodic [boot] status report */
+void rt_target_request_resize(void);
+int  rt_target_fps_apply(Ctx *c, int fps_limit);
+const char *rt_target_texture_quality_path(void);
+void rt_target_on_gfx_setting_changed(const char *key, const char *val);
+int  rt_target_overlay_action(const char *cmd);
+void rt_target_overlay_status(char *buf, size_t cap);
 int rt_fd_path_open(const char *suffix);   /* shims_io.c: a guest descriptor is open on a path ending in suffix */
 const char *rt_pcache_game_state(void);    /* shims_vulkan.c: progress of the game's own vkCreatePipelineCache */
 uint64_t rt_emutls(Ctx *c, uint64_t k);   /* bl __emutls_get_address fast path (arm64rec.py) */   /* non-zero: the hook answered for the function (result in x0) */

@@ -4,4 +4,4 @@
 | Target | Version | libgame GNU Build-ID | libgame SHA-256 (prefix) | Manifest Assets |
 | --- | --- | --- | --- | --- |
 | `3.10` | `unknown` | `2a7d27d1726bc8c23cc3090e34d3a253` | `9796040c94cc5876` | `hooks.txt`, `code_patches.txt`, `known_entries.txt`, `sl_access_sites.txt`, `lua` |
-| `4.5.2` | `unknown` | `9528f1d264b40639b57e14998e01d080` | `c8f5e9df317b7442` | `hooks.txt`, `insn_hooks.txt`, `code_patches.txt`, `known_entries.txt` |
+| `4.5.2` | `unknown` | `9528f1d264b40639b57e14998e01d080` | `c8f5e9df317b7442` | `hooks.txt`, `insn_hooks.txt`, `code_patches.txt`, `known_entries.txt`, `lua` |
