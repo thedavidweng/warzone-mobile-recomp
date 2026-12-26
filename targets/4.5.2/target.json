@@ -6,7 +6,7 @@
   "libgame_sha256": "c8f5e9df317b7442567e61255ac7894bbf1b6693c30fcfd3a6ee6cde6c04b7d7",
   "libgame_buildid": "9528f1d264b40639b57e14998e01d080",
   "fastfile_version": 25,
-  "emutls_fn": "0x0",
+  "emutls_fn": "0x5334240",
   "extra_libs": [
     { "name": "libeevsdgz.so", "module": 1, "role": "protector" },
     { "name": "libvmpc.so", "module": 2, "role": "vmpc" },
@@ -66,6 +66,8 @@
   "insn_hooks": "insn_hooks.txt",
   "code_patches": "code_patches.txt",
   "known_entries": "known_entries.txt",
+  "sl_access_sites": "sl_access_sites.txt",
+  "hot_functions": "hot_functions.txt",
   "slow_files": "slow_files.txt",
   "status": "verified"
 }

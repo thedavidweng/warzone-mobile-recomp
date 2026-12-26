@@ -147,7 +147,7 @@ def main():
         "shims_libm_str.c", "shims_sys.c", "shims_proc.c", "shims_io.c",
         "shims_android.c", "shims_audio.c", "shims_misc.c", "shims_vulkan.c",
         "shims_window.c", "inflate.c", "jni.c", "jni_table.c", "wzmnet.c",
-        "settings.c", "console.c", "gfx_settings.c", "overlay_vk.c", "bc7_encode.c", "fsr4.c",
+        "settings.c", "console.c", "gfx_settings.c", "overlay_vk.c", "sl_pool.c", "bc7_encode.c", "fsr4.c",
         os.path.join("fsr", "fsr_cpu.c"),
     ]
     rt_headers = (

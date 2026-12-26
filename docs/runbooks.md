@@ -119,17 +119,18 @@ This benchmark compares the pre-M5 baseline (M4-end build) against the post-M5 o
 
 ### Recorded Results (4.5.2.22729281)
 
-- **Host**: `TBD_BY_M5_FINAL_BENCH` (Apple Silicon macOS 14.4+, MoltenVK 1.4.x, SDL2 2.32.x)
-- **Settings**: `wzm_settings.ini` defaults (`render_scale=100`, `fps_limit=0`, `anisotropy=16`, `hud_style=console`)
-- **Pre-M5 baseline commit**: `TBD_BY_M5_FINAL_BENCH`
-- **Post-M5 optimized commit**: `TBD_BY_M5_FINAL_BENCH`
+- **Host**: Apple M3 (8-core CPU, 10-core GPU, 16 GB RAM, macOS 27.2, MoltenVK 1.4.x, SDL2 2.32.x), back-to-back A/B under identical host load
+- **Settings**: Identical `wzm_settings.ini` (`vsync=0`, `fps_limit=120`, `render_scale=100`, `anisotropy=16`, `hud_style=console`; post-M5 with `[perf] engine_workers=4` default and `[bots] humanlike=1`)
+- **Pre-M5 baseline commit**: `81165b9` (M4-end Release build prior to M5 optimizations)
+- **Post-M5 optimized branch**: `feat/wzm-452-m5-perf-bots-docs` (M5 tiered Release build: 91 hot `-O2`, 26 slow `-O0`, 1009 baseline `-O1`, 77 m1 `-O2`; 4 extra engine workers `40..43`, `_Thread_local` `rt_emutls`, compact `sl_pool` with 24 SL access sites, Human-like Bots)
 
-| Scenario | Metric | Pre-M5 Baseline (`TBD_BY_M5_FINAL_BENCH`) | Post-M5 Optimized (`TBD_BY_M5_FINAL_BENCH`) | Delta |
+| Scenario | Metric | Pre-M5 Baseline (`81165b9`) | Post-M5 Optimized (M5 tiered Release) | Delta |
 | --- | --- | --- | --- | --- |
-| 3D Frontend Lobby (>= 45s) | Samples (`n`) | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` | - |
-| 3D Frontend Lobby (>= 45s) | Median / Avg FPS | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` |
-| 3D Frontend Lobby (>= 45s) | Avg / Worst Frame Time (ms) | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` |
-| Foreground Nuketown TDM (`5:2:2`, >= 45s) | Samples (`n`) | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` | - |
-| Foreground Nuketown TDM (`5:2:2`, >= 45s) | Median / Avg FPS | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` |
-| Foreground Nuketown TDM (`5:2:2`, >= 45s) | Avg / Worst Frame Time (ms) | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` |
-| Foreground Nuketown TDM (`5:2:2`, >= 45s) | Engine Worker Threads (`ps -M`) | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` | `TBD_BY_M5_FINAL_BENCH` |
+| Cold Boot | Time to `state=24(Idle)` / 3D Lobby live | `48.3 s` / `73.4 s` | `36.1 s` / `50.2 s` | `-25.3%` / `-31.6%` |
+| 3D Frontend Lobby (>= 50s steady-state) | Samples (`n`) | `10` | `11` | - |
+| 3D Frontend Lobby (>= 50s steady-state) | Median / Avg FPS | `18.25` / `18.72` | `20.60` / `22.37` | `+12.9%` / `+19.5%` |
+| 3D Frontend Lobby (>= 50s steady-state) | Avg / Worst Frame Time (ms) | `53.87` / `300` | `47.13` / `440` | `-12.5%` avg |
+| Foreground Nuketown TDM (`5:2:2`, >= 55s steady-state) | Samples (`n`) | `11` | `12` | - |
+| Foreground Nuketown TDM (`5:2:2`, >= 55s steady-state) | Median / Avg FPS | `6.40` / `5.82` | `6.90` / `6.77` | `+7.8%` / `+16.3%` |
+| Foreground Nuketown TDM (`5:2:2`, >= 55s steady-state) | Avg / Worst Frame Time (ms) | `198.09` / `5121` | `151.17` / `3059` | `-23.7%` / `-40.3%` |
+| Foreground Nuketown TDM (`5:2:2`, >= 55s steady-state) | Engine Worker Threads (`ps -M`) | `54-55` (2 engine workers) | `59-61` (+4 extra workers `40..43`, default active `4`) | `+5-6` threads |
