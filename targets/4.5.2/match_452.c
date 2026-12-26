@@ -57,6 +57,17 @@ static const Mode452 g_modes_452[] = {
     { "frontline",      0x7aa5ae4c378e7c80ull },
 };
 
+/* Mode-10 (br_mgl) gametype hashes from 0x3ab2464(0) in 4.5.2 build 22729281 */
+static const Mode452 g_br_modes_452[] = {
+    { "vanilla",        0x5a3ad5c06d772821ull },
+    { "resurgence",     0x7bdf4bf3e5ef9db9ull },
+    { "br_resurgence",  0x7bdf4bf3e5ef9db9ull },
+    { "mini",           0x6c8d74fb673c175bull },
+    { "plunder",        0x76ad7728191875fcull },
+    { "rumble",         0x71c2aa214447f821ull },
+    { "rumble_mgl",     0x71c2aa214447f821ull },
+};
+
 static volatile int g_flow_active;
 static volatile int g_frontend_room;
 static volatile uint32_t g_frontend_sv_frames;
@@ -64,7 +75,14 @@ static volatile int g_from_room;
 static volatile int g_mp_active;
 static volatile int g_room_stopped;
 static volatile int g_pending_match;
+static volatile int g_pending_lobby;
+static volatile int g_lobby_clean_return;
+static volatile int g_is_br;
+static uint8_t g_req_mode_idx = 11; /* 11=mp_mgl (MP), 9=mp_mgl_br (BR) */
+static uint32_t g_saved_fe_flag = 1;
+static uint8_t g_saved_fe_byte = 1;
 static char g_req_map[64] = "mp_mgl_nuketown";
+static char g_req_mode_id[32] = "tdm";
 static uint64_t g_req_mode_hash = 0x3f9bd6e4038d651dull;
 static int g_req_enemies = 5;
 static int g_req_allies = 2;
@@ -100,33 +118,78 @@ static __thread uint64_t g_null_ent_fallback;
 static __thread int g_in_bot_add;
 static __thread int g_in_ai_create;
 
+static int is_br_mode_name(const char *mode_id) {
+    if (!mode_id) return 0;
+    if (!strcmp(mode_id, "br") || !strcmp(mode_id, "br_mgl") ||
+        !strcmp(mode_id, "br_solo") || !strcmp(mode_id, "br_duos") ||
+        !strcmp(mode_id, "br_trios") || !strcmp(mode_id, "br_quads"))
+        return 1;
+    for (size_t i = 0; i < sizeof(g_br_modes_452) / sizeof(g_br_modes_452[0]); i++) {
+        if (!strcmp(g_br_modes_452[i].id, mode_id)) return 1;
+    }
+    return 0;
+}
+
+static void br452_reset(const char *eng_map, int total_bots, int allies);
+
 /* ---------------- Public match trigger API ---------------- */
+int wzm452_queue_lobby(void) {
+    g_pending_match = 0;
+    g_pending_lobby = 1;
+    fprintf(stderr, "[452-room] queued return to 3D frontend lobby\n");
+    fflush(stderr);
+    return 1;
+}
+
 int wzm452_queue_match(const char *map_id, const char *mode_id, int enemies, int allies, int diff) {
     const char *eng_map = map_id;
     for (size_t i = 0; i < sizeof(g_maps_452) / sizeof(g_maps_452[0]); i++) {
         if (!strcmp(g_maps_452[i].id, map_id)) { eng_map = g_maps_452[i].engine_name; break; }
     }
+    int is_br = is_br_mode_name(mode_id);
     uint64_t mhash = g_modes_452[0].hash;
-    for (size_t i = 0; i < sizeof(g_modes_452) / sizeof(g_modes_452[0]); i++) {
-        if (!strcmp(g_modes_452[i].id, mode_id)) { mhash = g_modes_452[i].hash; break; }
+    if (is_br) {
+        /* Default generic "br" to resurgence on Rebirth (escape4) and vanilla on Verdansk (sierra). */
+        mhash = strstr(eng_map, "escape4") ? g_br_modes_452[1].hash : g_br_modes_452[0].hash;
+        for (size_t i = 0; i < sizeof(g_br_modes_452) / sizeof(g_br_modes_452[0]); i++) {
+            if (!strcmp(g_br_modes_452[i].id, mode_id)) { mhash = g_br_modes_452[i].hash; break; }
+        }
+    } else {
+        for (size_t i = 0; i < sizeof(g_modes_452) / sizeof(g_modes_452[0]); i++) {
+            if (!strcmp(g_modes_452[i].id, mode_id)) { mhash = g_modes_452[i].hash; break; }
+        }
     }
-    if (enemies < 1) enemies = 1;
-    if (enemies > 6) enemies = 6;
-    if (allies < 0) allies = 0;
-    if (allies > 6) allies = 6;
-    if (enemies + allies > 8) allies = 8 - enemies;
+    if (is_br) {
+        if (enemies < 1) enemies = 1;
+        if (enemies > 40) enemies = 40;
+        if (allies < 0) allies = 0;
+        if (allies > 3) allies = 3;
+        if (enemies + allies > 40) enemies = 40 - allies;
+    } else {
+        if (enemies < 1) enemies = 1;
+        if (enemies > 6) enemies = 6;
+        if (allies < 0) allies = 0;
+        if (allies > 6) allies = 6;
+        if (enemies + allies > 8) allies = 8 - enemies;
+    }
     if (diff < 0) diff = 0;
     if (diff > 3) diff = 3;
 
     snprintf(g_req_map, sizeof g_req_map, "%s", eng_map);
+    snprintf(g_req_mode_id, sizeof g_req_mode_id, "%s", mode_id ? mode_id : "tdm");
+    g_is_br = is_br;
+    g_req_mode_idx = is_br ? 10 : 11; /* 10=br_mgl (WZM Battle Royale), 11=mp_mgl (WZM Multiplayer) */
     g_req_mode_hash = mhash;
     g_req_enemies = enemies;
     g_req_allies = allies;
     g_req_diff = diff;
     g_from_room = g_frontend_room;
+    g_pending_lobby = 0;
     g_pending_match = 1;
-    fprintf(stderr, "[452-match] queued offline match: map=%s mode=%s (%#llx) enemies=%d allies=%d diff=%d\n",
-            g_req_map, mode_id, (unsigned long long)g_req_mode_hash, enemies, allies, diff);
+    br452_reset(eng_map, enemies + allies, allies);
+    fprintf(stderr, "[452-match] queued offline %s match: map=%s mode=%s (idx=%u hash=%#llx) enemies=%d allies=%d diff=%d\n",
+            is_br ? "BR" : "MP", g_req_map, g_req_mode_id, (unsigned)g_req_mode_idx,
+            (unsigned long long)g_req_mode_hash, enemies, allies, diff);
     fflush(stderr);
     return 1;
 }
@@ -362,10 +425,10 @@ static int g_ai_done;
 static int g_enemy_assigned;
 static volatile int g_party_applied;
 static int g_prime_used;
-static uint64_t g_seen_clients[32];
+static uint64_t g_seen_clients[128];
 static int g_seen_n;
 static uint8_t *g_zero400;
-static char *g_empty_names[16];
+static char *g_empty_names[128];
 static double g_diff_scan_ms;
 
 static int client_seen(uint64_t ptr) {
@@ -373,7 +436,7 @@ static int client_seen(uint64_t ptr) {
     return 0;
 }
 static void client_mark_seen(uint64_t ptr) {
-    if (ptr && !client_seen(ptr) && g_seen_n < 32) g_seen_clients[g_seen_n++] = ptr;
+    if (ptr && !client_seen(ptr) && g_seen_n < 128) g_seen_clients[g_seen_n++] = ptr;
 }
 
 static uint64_t find_new_client_with_marker(uint32_t want_marker) {
@@ -381,7 +444,7 @@ static uint64_t find_new_client_with_marker(uint32_t want_marker) {
     uint64_t arr = ld64(IMG(0x54cafb0ull));
     if (!cnt_p || !arr || IsBadReadPtr((void *)(uintptr_t)cnt_p, 4)) return 0;
     int32_t cnt = (int32_t)ld32(cnt_p);
-    if (cnt <= 0 || cnt > 24) cnt = 24;
+    if (cnt <= 0 || cnt > 128) cnt = 128;
     for (int i = 0; i < cnt; i++) {
         if (IsBadReadPtr((void *)(uintptr_t)(arr + (uint64_t)i * 8), 8)) break;
         uint64_t cl = ld64(arr + (uint64_t)i * 8);
@@ -488,9 +551,10 @@ static void tick_bots_on_sv_frame(Ctx *c) {
     if (g_bot_stage == 4 && t - g_diff_scan_ms >= 1000.0) {
         g_diff_scan_ms = t;
         uint64_t arr = ld64(IMG(0x54cafb0ull));
-        if (!arr || IsBadReadPtr((void *)(uintptr_t)arr, 20 * 8)) return;
+        int scan_n = g_is_br ? 64 : 20;
+        if (!arr || IsBadReadPtr((void *)(uintptr_t)arr, (size_t)scan_n * 8)) return;
         Ctx sv = *c;
-        for (int i = 0; i < 20; i++) {
+        for (int i = 0; i < scan_n; i++) {
             uint64_t cl = ld64(arr + (uint64_t)i * 8);
             if (!cl || IsBadReadPtr((void *)(uintptr_t)cl, 0xb670)) continue;
             if (ld32(cl + 0xb668) != 2) continue;
@@ -596,8 +660,518 @@ int rt_target_in_frontend(void) {
     return !wzm452_is_in_match();
 }
 
+/* Mark optional Verdansk (maps_sierra / wz2_sierra) file registry records as installed offline.
+ * Root at IMG(0x575a880), u16 count at +0x22, table at +0x50, stride 0x78 (inline name at +0, installed u8 at +0x50). */
+static void wzm452_ensure_packs_installed(void) {
+    static double last_ms;
+    static int logged_summary;
+    double t = now_ms_452();
+    if (last_ms > 0 && t - last_ms < 2000.0) return;
+    last_ms = t;
+
+    uint64_t root_slot = IMG(0x575a880ull);
+    if (IsBadReadPtr((void *)(uintptr_t)root_slot, 8)) return;
+    uint64_t root = ld64(root_slot) & 0x00ffffffffffffffull;
+    if (!root || root < 0x10000ull || IsBadReadPtr((void *)(uintptr_t)root, 0x60)) return;
+    uint16_t count = ld16(root + 0x22);
+    uint64_t table = ld64(root + 0x50) & 0x00ffffffffffffffull;
+    if (!table || table < 0x10000ull || count == 0 || count > 20000) return;
+    if (IsBadReadPtr((void *)(uintptr_t)table, 0x78)) return;
+
+    int sierra_matched = 0, sierra_set = 0, other_uninstalled = 0;
+    for (uint16_t i = 0; i < count; i++) {
+        uint64_t rec = table + (uint64_t)i * 0x78ull;
+        if ((i & 255) == 0 && IsBadWritePtr((void *)(uintptr_t)rec, 0x78)) break;
+        const char *nm = (const char *)(uintptr_t)rec;
+        if (nm[0] == 0) continue;
+        if (strstr(nm, "sierra") != NULL || strstr(nm, "escape4") != NULL || strstr(nm, "br_") != NULL) {
+            sierra_matched++;
+            if (ld8(rec + 0x50) != 1) {
+                st8(rec + 0x50, 1);
+                sierra_set++;
+            }
+        } else if (!logged_summary && ld8(rec + 0x50) != 1) {
+            other_uninstalled++;
+            if (other_uninstalled <= 10) {
+                fprintf(stderr, "[452-pack] other uninstalled rec[%u]: %.79s\n", (unsigned)i, nm);
+            }
+        }
+    }
+    if (sierra_set > 0 || (!logged_summary && sierra_matched > 0)) {
+        fprintf(stderr, "[452-pack] registry count=%u pack_matched=%d marked_installed=%d other_uninstalled=%d\n",
+                (unsigned)count, sierra_matched, sierra_set, other_uninstalled);
+        fflush(stderr);
+        logged_summary = 1;
+    }
+}
+
+/* ---------------- Battle Royale 4.5.2 subsystem (fixed drop, bot guns, death drops, downed protection) ---------------- */
+#define BR452_MAXC 128
+#define BR452_WDESC_SZ 0x46u
+#define BR452_WMAP_STRIDE 0x48u
+#define BR452_USERCMD_SZ 0x268u
+#define BR452_USERCMD_WEAP_OFF 0x40u
+
+typedef struct {
+    int16_t id;
+    uint8_t n;
+    float pos[3];
+    uint8_t desc[3][0x48];
+} BrDrop452;
+
+static uint32_t g_br_cfg[2048]; /* [0]=on, [1]=squads, [2]=verdansk, [16+id*8..]=per-client, [600+team]=slots */
+static uint8_t g_br_settled[BR452_MAXC];
+static int32_t g_br_grounded[BR452_MAXC];
+static int32_t g_br_last_clock = -1;
+static uint8_t g_br_cmd[BR452_MAXC][BR452_USERCMD_SZ];
+static struct { uint16_t id; uint8_t desc[0x48]; const char *ref; } g_br_guns[16];
+static int g_br_nguns, g_br_guns_done;
+static uint16_t g_br_pistol;
+
+static uint8_t g_brdd_desc[BR452_MAXC][3][0x48];
+static uint8_t g_brdd_n[BR452_MAXC];
+static int32_t g_brdd_t[BR452_MAXC];
+static uint8_t g_brdd_alive[BR452_MAXC];
+static BrDrop452 g_brdd_q[32];
+static int g_brdd_qn;
+static volatile long g_brdd_lock;
+static int g_br_squad_size = 2;
+
+static int br452_enabled(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("WZM_BR_LAB");
+        on = !(e && !strcmp(e, "0"));
+    }
+    return on;
+}
+
+static void br452_clear_guns(void) {
+    for (int i = 0; i < BR452_MAXC; i++) {
+        g_br_grounded[i] = -1;
+        g_br_settled[i] = 0;
+        g_brdd_n[i] = 0;
+        g_brdd_t[i] = 0;
+        g_brdd_alive[i] = 0;
+    }
+    g_br_nguns = 0;
+    g_br_guns_done = 0;
+    g_br_pistol = 0;
+    g_br_last_clock = -1;
+    g_brdd_qn = 0;
+}
+
+static void br452_reset(const char *eng_map, int total_bots, int allies) {
+    memset(g_br_cfg, 0, sizeof g_br_cfg);
+    br452_clear_guns();
+    int squad = (allies >= 1) ? (allies + 1) : 2;
+    if (squad < 1) squad = 1;
+    if (squad > 4) squad = 4;
+    g_br_squad_size = squad;
+    int players = total_bots + 1;
+    int squads = (players + squad - 1) / squad;
+    if (squads < 2) squads = 2;
+    if (squads > 60) squads = 60;
+    int is_verdansk = (eng_map && strstr(eng_map, "sierra") != NULL);
+    int is_rebirth = (eng_map && strstr(eng_map, "escape4") != NULL);
+    g_br_cfg[1] = (uint32_t)squads;
+    g_br_cfg[2] = (uint32_t)is_verdansk;
+    g_br_cfg[0] = (uint32_t)(g_is_br && br452_enabled() && (is_verdansk || is_rebirth));
+    fprintf(stderr, "[452-br] reset: active=%u map=%s squads=%d squad_size=%d (%s)\n",
+            g_br_cfg[0], eng_map ? eng_map : "?", squads, squad, is_verdansk ? "Verdansk" : (is_rebirth ? "Rebirth" : "other"));
+    fflush(stderr);
+}
+
+static int32_t br452_now(void) {
+    uint64_t lv = ld64(IMG(0x54bfb78ull));
+    if (!lv || IsBadReadPtr((void *)(uintptr_t)(lv + 0x7c), 4)) return 0;
+    return (int32_t)ld32(lv + 0x7c);
+}
+
+static uint64_t br452_ent(int id) {
+    if (id < 0 || id >= BR452_MAXC) return 0;
+    uint64_t p = ld64(IMG(0x54bf0d0ull));
+    if (!p || IsBadReadPtr((void *)(uintptr_t)p, 8)) return 0;
+    uint64_t base = ld64(p);
+    if (!base || base < 0x10000ull || base >= 0x0001000000000000ull) return 0;
+    uint64_t e = base + (uint64_t)id * 0x6f0ull;
+    if (IsBadReadPtr((void *)(uintptr_t)e, 0x200)) return 0;
+    return e;
+}
+
+static int br452_is_downed(uint64_t ps) {
+    if (!ps || IsBadReadPtr((void *)(uintptr_t)(ps + 0x94a0), 0x30)) return 0;
+    return ((ld8(ps + 0x94c7) & 8) != 0) || ((ld32(ps + 0x94a0) & (1u << 27)) != 0);
+}
+
+static uint64_t br452_call(Ctx *c, uint64_t off, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
+    c->x[0] = a0; c->x[1] = a1; c->x[2] = a2; c->x[3] = a3; c->x[30] = 0;
+    rt_call(c, IMG(off));
+    return c->x[0];
+}
+
+static uint64_t br452_call7(Ctx *c, uint64_t off, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
+    c->x[0] = a0; c->x[1] = a1; c->x[2] = a2; c->x[3] = a3; c->x[4] = a4; c->x[5] = a5; c->x[6] = a6; c->x[30] = 0;
+    rt_call(c, IMG(off));
+    return c->x[0];
+}
+
+static uint32_t br452_weapon_limit(void) {
+    if (IsBadReadPtr((void *)(uintptr_t)IMG(0x6cb1ab0ull), 4)) return 2048;
+    uint32_t lim = ld32(IMG(0x6cb1ab0ull));
+    return (lim > 0 && lim < 65536) ? lim : 2048;
+}
+
+static uint16_t br452_wmap_limit(void) {
+    if (!IsBadReadPtr((void *)(uintptr_t)IMG(0xd467dc0ull), 2)) {
+        uint16_t v = ld16(IMG(0xd467dc0ull));
+        if (v > 0) return v;
+    }
+    return 511;
+}
+
+static int br452_weapon_class(Ctx *c, uint64_t w) {
+    return (int)(int32_t)br452_call(c, 0x2005cc8ull, w, 0, 0, 0);
+}
+
+static int br452_firearm(Ctx *c, uint64_t w) {
+    if (!w || IsBadReadPtr((void *)(uintptr_t)w, 2)) return 0;
+    uint16_t id = ld16(w);
+    if (!id || id > br452_weapon_limit()) return 0;
+    int k = br452_weapon_class(c, w);
+    return k >= 1 && k <= 6;
+}
+
+static int br452_weapon_has_model(unsigned wid) {
+    if (!wid || wid > br452_weapon_limit()) return 0;
+    uint64_t t = ld64(IMG(0x54bd128ull));
+    if (!t || IsBadReadPtr((void *)(uintptr_t)(t + (uint64_t)wid * 8), 8)) return 0;
+    uint64_t d = ld64(t + (uint64_t)wid * 8);
+    if (!d || IsBadReadPtr((void *)(uintptr_t)(d + 0x3b8), 8)) return 0;
+    return ld64(d + 0x3b0) != 0;
+}
+
+static uint64_t br452_inv(uint64_t entries, unsigned h) {
+    return entries + (uint64_t)h * BR452_WMAP_STRIDE + 2;
+}
+
+static void br452_teleport(Ctx *c, uint64_t ent, float *p, float *ang) {
+    br452_call(c, 0x2990840ull, 0, ent, (uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)ang);
+}
+
+static void br452_dd_snap(Ctx *c, int id, uint64_t ps, int now) {
+    if (g_brdd_t[id] && now - g_brdd_t[id] < 1000 && now >= g_brdd_t[id]) return;
+    g_brdd_t[id] = now ? now : 1;
+    uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+    if (!map || IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) return;
+    uint64_t entries = ld64(map + 8);
+    if (!entries) return;
+    uint16_t lim = br452_wmap_limit();
+    int n = 0;
+    for (int i = 0; i < 15 && n < 3; i++) {
+        uint16_t h = ld16(ps + 0x12d8 + 2 * (uint64_t)i);
+        if (!h || h >= lim) continue;
+        uint64_t o = br452_inv(entries, h);
+        if (IsBadReadPtr((void *)(uintptr_t)o, BR452_WDESC_SZ)) continue;
+        if (!br452_firearm(c, o) || !br452_weapon_has_model(ld16(o))) continue;
+        memset(g_brdd_desc[id][n], 0, sizeof g_brdd_desc[id][n]);
+        memcpy(g_brdd_desc[id][n], (const void *)(uintptr_t)o, BR452_WDESC_SZ);
+        n++;
+    }
+    g_brdd_n[id] = (uint8_t)n;
+}
+
+static void br452_dd_died(int id, const float *pos) {
+    if (!g_brdd_n[id]) return;
+    while (__atomic_exchange_n(&g_brdd_lock, 1, __ATOMIC_ACQUIRE)) {
+        while (g_brdd_lock) {}
+    }
+    if (g_brdd_qn < 32) {
+        BrDrop452 *d = &g_brdd_q[g_brdd_qn++];
+        d->id = (int16_t)id;
+        d->n = g_brdd_n[id];
+        for (int j = 0; j < 3; j++) d->pos[j] = pos[j];
+        memcpy(d->desc, g_brdd_desc[id], sizeof d->desc);
+    }
+    g_brdd_n[id] = 0;
+    g_brdd_t[id] = 0;
+    __atomic_store_n(&g_brdd_lock, 0, __ATOMIC_RELEASE);
+}
+
+static void br452_dd_run(Ctx *c) {
+    if (!g_brdd_qn) return;
+    BrDrop452 q[32];
+    int n;
+    while (__atomic_exchange_n(&g_brdd_lock, 1, __ATOMIC_ACQUIRE)) {
+        while (g_brdd_lock) {}
+    }
+    n = g_brdd_qn;
+    memcpy(q, g_brdd_q, sizeof(BrDrop452) * (size_t)n);
+    g_brdd_qn = 0;
+    __atomic_store_n(&g_brdd_lock, 0, __ATOMIC_RELEASE);
+    for (int k = 0; k < n; k++) {
+        uint64_t ent = br452_ent(q[k].id);
+        if (!ent) continue;
+        int got = 0;
+        for (int j = 0; j < q[k].n; j++) {
+            uint8_t w[0x48];
+            memcpy(w, q[k].desc[j], sizeof w);
+            uint16_t wid = *(uint16_t *)w;
+            if (!br452_weapon_has_model(wid)) continue;
+            uint64_t item = br452_call7(c, 0x27d11b4ull, ent, (uint64_t)(uintptr_t)w, 0, 0, 0, 0, 0);
+            if (!item) item = br452_call(c, 0x27d0e34ull, ent, (uint64_t)(uintptr_t)w, 0, 0);
+            if (!item || IsBadWritePtr((void *)(uintptr_t)item, 0x24)) continue;
+            if (ld32(item + 0x18) != 4) {
+                float o[3];
+                float a = (float)j * 2.094f + (float)q[k].id;
+                o[0] = q[k].pos[0] + 28.0f * cosf(a);
+                o[1] = q[k].pos[1] + 28.0f * sinf(a);
+                o[2] = q[k].pos[2] + 20.0f;
+                br452_call(c, 0x28f5008ull, item, (uint64_t)(uintptr_t)o, 1, 0);
+                st32(item + 0x1c, (uint32_t)br452_now());
+            }
+            got++;
+            static int nlog_dd;
+            if (nlog_dd++ < 120) {
+                fprintf(stderr, "[452-br] bot %d died: weapon %u dropped (item %#llx at %.0f %.0f %.0f)\n",
+                        q[k].id, (unsigned)wid, (unsigned long long)item, q[k].pos[0], q[k].pos[1], q[k].pos[2]);
+                fflush(stderr);
+            }
+        }
+        if (!got) {
+            static int nf;
+            if (nf++ < 20) {
+                fprintf(stderr, "[452-br] bot %d died: drop failed (%d guns)\n", q[k].id, q[k].n);
+                fflush(stderr);
+            }
+        }
+    }
+}
+
+static void br452_load_guns(Ctx *c) {
+    static const char *refs[] = {
+        "iw9_ar_mike4_mp", "iw9_ar_golf3_mp", "iw9_sm_beta_mp", "iw9_sm_mpapa5_mp",
+        "iw9_sm_alpha57_mp", "iw9_pi_golf18_mp", "iw9_pi_swhiskey_mp", "iw9_pi_papa220_mp",
+        "iw9_pi_decho_mp", "jup_jp01_ar_golf36_mp", "jup_jp02_ar_bromeo805_mp", "jup_jp04_sm_umike45_mp"
+    };
+    if (g_br_guns_done) return;
+    uint8_t w[0x48];
+    static const char pistol[] = "iw9_pi_golf17_mp";
+    memset(w, 0, sizeof w);
+    if (br452_call(c, 0x1ff3e3cull, (uint64_t)(uintptr_t)pistol, (uint64_t)(uintptr_t)w, 0, 0) & 1u)
+        g_br_pistol = *(uint16_t *)w;
+    for (unsigned i = 0; i < sizeof(refs) / sizeof(refs[0]) && g_br_nguns < 16; i++) {
+        memset(w, 0, sizeof w);
+        if (!(br452_call(c, 0x1ff3e3cull, (uint64_t)(uintptr_t)refs[i], (uint64_t)(uintptr_t)w, 0, 0) & 1u)) continue;
+        if (!br452_firearm(c, (uint64_t)(uintptr_t)w)) continue;
+        g_br_guns[g_br_nguns].id = *(uint16_t *)w;
+        memcpy(g_br_guns[g_br_nguns].desc, w, BR452_WDESC_SZ);
+        g_br_guns[g_br_nguns].ref = refs[i];
+        g_br_nguns++;
+    }
+    g_br_guns_done = 1;
+    fprintf(stderr, "[452-br] bot starter guns: %d of %d resolved (pistol_id=%u)\n",
+            g_br_nguns, (int)(sizeof(refs) / sizeof(refs[0])), (unsigned)g_br_pistol);
+    fflush(stderr);
+}
+
+static void br452_place(Ctx *c, uint64_t ent) {
+    if (!ent || IsBadReadPtr((void *)(uintptr_t)ent, 0x200)) return;
+    int id = (int)(int16_t)ld16(ent);
+    if (id < 0 || id >= BR452_MAXC) return;
+    uint64_t ps = ld64(ent + 0x170);
+    if (!ps || IsBadReadPtr((void *)(uintptr_t)ps, 0x9500)) return;
+    int pm = (int)(int32_t)ld32(ps + 0x10);
+    int hp = (int)(int32_t)ld32(ent + 0x1d8);
+    float *pos = (float *)(uintptr_t)(ps + 0x48);
+    int now = br452_now();
+
+    if (id <= 1) {
+        static int lastpm[2] = { -9, -9 }, lasthp[2] = { -9, -9 }, nlog = 0;
+        if ((pm != lastpm[id] || (hp <= 0) != (lasthp[id] <= 0)) && nlog++ < 40) {
+            fprintf(stderr, "[452-br] trace client %d: pm=%d hp=%d downed=%d pos=%.0f,%.0f,%.0f t=%d\n",
+                    id, pm, hp, br452_is_downed(ps), pos[0], pos[1], pos[2], now);
+            fflush(stderr);
+        }
+        lastpm[id] = pm; lasthp[id] = hp;
+    }
+
+    if (id >= 1) {
+        if (hp <= 0) {
+            if (g_brdd_alive[id]) {
+                g_brdd_alive[id] = 0;
+                br452_dd_died(id, pos);
+            }
+            return;
+        }
+        g_brdd_alive[id] = 1;
+        if (g_br_cfg[16 + id * 8] == 3 || g_br_settled[id])
+            br452_dd_snap(c, id, ps, now);
+    }
+
+    if (id < 1 || id >= 64) return;
+    uint32_t *row = g_br_cfg + 16 + id * 8;
+    if (pm == 1) {
+        if (!row[0]) row[0] = 1;
+        return;
+    }
+    if (pm != 0 || hp <= 0) return;
+    float *saved = (float *)(row + 3);
+    float floor_z = g_br_cfg[2] ? -2000.0f : 0.0f;
+
+    if (row[0] == 2) {
+        float z = *(float *)(uintptr_t)(ps + 0x50);
+        float vz = *(float *)(uintptr_t)(ps + 0x5c);
+        float dx = pos[0] - saved[0], dy = pos[1] - saved[1];
+        if (z < floor_z || dx * dx + dy * dy > 250000.0f) { row[0] = 3; saved[2] = z; return; }
+        if (br452_is_downed(ps) || (now - (int)row[6] > 500 && z < saved[2] - 10.0f && vz > -1.0f && vz < 1.0f)) {
+            row[0] = 3; saved[2] = z; return;
+        }
+        if (now - (int)row[6] > 25000) { row[0] = 3; saved[2] = z; return; }
+        float p[3] = { saved[0], saved[1], z - 1.0f };
+        float ang[3] = { 0, 0, 0 };
+        br452_teleport(c, ent, p, ang);
+        *(float *)(uintptr_t)(ps + 0x54) = 0;
+        *(float *)(uintptr_t)(ps + 0x58) = 0;
+        *(float *)(uintptr_t)(ps + 0x5c) = vz;
+        return;
+    }
+    if (row[0] != 1) return;
+
+    unsigned team = (unsigned)(ld32(ps + 0x7f18) & 0xffu);
+    if (team < 1 || team > 60) team = (unsigned)((id / (g_br_squad_size > 0 ? g_br_squad_size : 2)) + 1);
+    if (team > g_br_cfg[1]) team = ((team - 1) % g_br_cfg[1]) + 1;
+    unsigned slot = g_br_cfg[600 + team]++;
+    unsigned spots = g_br_cfg[1] < 16 ? g_br_cfg[1] : 16;
+    unsigned grp = (team - 1) % spots, layer = (team - 1) / spots;
+    int index = spots > 1 ? (int)((grp * 15 + (spots - 1) / 2) / (spots - 1)) : 0;
+    float off = (float)layer * 400.0f;
+    float p[3] = {
+        (float)((index % 2) * 3000 - 1500 + (int)(slot % 2) * 90) + off,
+        (float)((index / 2) * 3000 - 9000 + (int)(slot / 2) * 90),
+        2200.0f
+    };
+    if (index == 15) { p[0] = -4500.0f + (float)((slot % 2) * 90) + off; p[1] = (float)((slot / 2) * 90); }
+    if (g_br_cfg[2]) {
+        p[0] = (float)((index % 4) * 10000 - 15000 + (int)(slot % 2) * 90) + off;
+        p[1] = (float)((index / 4) * 10000 - 15000 + (int)(slot / 2) * 90);
+        p[2] = 4000.0f;
+    }
+    if (!g_br_cfg[2] && (p[0] < -5000 || p[0] > 5000 || p[1] < -12000 || p[1] > 15000)) { row[0] = 3; return; }
+    float ang[3] = { 0, 0, 0 };
+    row[0] = 2; row[1] = team; row[2] = slot; row[6] = (uint32_t)now;
+    for (int j = 0; j < 3; j++) saved[j] = p[j];
+    br452_teleport(c, ent, p, ang);
+    for (int j = 0; j < 3; j++) *(float *)(uintptr_t)(ps + 0x54 + 4 * (uint64_t)j) = 0;
+    static int nlog_drop;
+    if (nlog_drop++ < 64) {
+        fprintf(stderr, "[452-br] drop: client %d squad %u slot %u at %.0f %.0f %.0f\n",
+                id, team, slot, p[0], p[1], p[2]);
+        fflush(stderr);
+    }
+}
+
+static void br452_arm(Ctx *c, int id) {
+    if (id < 1 || id >= BR452_MAXC || g_br_settled[id]) return;
+    int now = br452_now();
+    if (g_br_last_clock >= 0 && now + 5000 < g_br_last_clock) br452_clear_guns();
+    g_br_last_clock = now;
+    uint64_t ent = br452_ent(id);
+    if (!ent) return;
+    uint64_t ps = ld64(ent + 0x170);
+    if (!ps || IsBadReadPtr((void *)(uintptr_t)ps, 0x9500)) return;
+    uint32_t placement = g_br_cfg[16 + id * 8];
+    if (placement != 3 || (int32_t)ld32(ent + 0x1d8) <= 0 || ld32(ps + 0x10) != 0 || br452_is_downed(ps)) {
+        g_br_grounded[id] = -1;
+        return;
+    }
+    if (g_br_grounded[id] < 0) g_br_grounded[id] = now;
+    if (now - g_br_grounded[id] < 10000) return;
+
+    uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+    if (!map || IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) return;
+    uint64_t entries = ld64(map + 8);
+    if (!entries) return;
+    br452_load_guns(c);
+    if (!g_br_nguns) return;
+
+    uint16_t lim = br452_wmap_limit();
+    for (int i = 0; i < 15; i++) {
+        uint16_t h = ld16(ps + 0x12d8 + 2 * (uint64_t)i);
+        if (!h || h >= lim) continue;
+        uint64_t owned = br452_inv(entries, h);
+        if (IsBadReadPtr((void *)(uintptr_t)owned, 2)) continue;
+        if (ld16(owned) != g_br_pistol && br452_firearm(c, owned)) {
+            g_br_settled[id] = 1;
+            return;
+        }
+    }
+    uint8_t w[0x48];
+    int pick = rand() % g_br_nguns;
+    memset(w, 0, sizeof w);
+    memcpy(w, g_br_guns[pick].desc, BR452_WDESC_SZ);
+    g_br_settled[id] = 1;
+    uint64_t wp = (uint64_t)(uintptr_t)w;
+    uint64_t gave = br452_call7(c, 0x28fdc54ull, ps, 0, wp, 0, 0, 0, 0);
+    int32_t slot = (int32_t)br452_call(c, 0x1f8963cull, map, ps, wp, 0);
+    if (!(gave & 1u) || slot < 0) {
+        fprintf(stderr, "[452-br] bot %d: starter %s rejected (gave=%llu slot=%d)\n",
+                id, g_br_guns[pick].ref, (unsigned long long)gave, slot);
+        fflush(stderr);
+        return;
+    }
+    br452_call(c, 0x27cdc9cull, ps, wp, 0, 0);
+    uint64_t handler = br452_call(c, 0x27bbe44ull, 0, 0, 0, 0);
+    br452_call(c, 0x1f8a924ull, map, ps, wp, handler);
+    static int nlog_arm;
+    if (nlog_arm++ < 64) {
+        fprintf(stderr, "[452-br] bot %d: starter %s equipped (wid=%u slot=%d)\n",
+                id, g_br_guns[pick].ref, (unsigned)g_br_guns[pick].id, slot);
+        fflush(stderr);
+    }
+}
+
+static uint64_t br452_command(Ctx *c, uint64_t ent, uint64_t cmd) {
+    if (!ent || !cmd || IsBadReadPtr((void *)(uintptr_t)ent, 0x200) || IsBadReadPtr((void *)(uintptr_t)cmd, BR452_USERCMD_SZ)) return 0;
+    int id = (int)(int16_t)ld16(ent);
+    if (id < 1 || id >= BR452_MAXC || !g_br_settled[id] || g_br_cfg[16 + id * 8] != 3) return 0;
+    uint64_t ps = ld64(ent + 0x170);
+    if (!ps || IsBadReadPtr((void *)(uintptr_t)ps, 0x9500)) return 0;
+    if ((int32_t)ld32(ent + 0x1d8) <= 0 || ld32(ps + 0x10) != 0 || br452_is_downed(ps)) return 0;
+    uint64_t req = cmd + BR452_USERCMD_WEAP_OFF;
+    uint16_t rid = ld16(req);
+    if (rid && (rid > br452_weapon_limit() || br452_weapon_class(c, req) != 15)) return 0;
+    uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+    if (!map || IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) return 0;
+    uint64_t entries = ld64(map + 8);
+    if (!entries) return 0;
+    uint16_t lim = br452_wmap_limit();
+    uint64_t gun = 0, fallback = 0;
+    for (int i = 0; i < 15 && !gun; i++) {
+        uint16_t h = ld16(ps + 0x12d8 + 2 * (uint64_t)i);
+        if (!h || h >= lim) continue;
+        uint64_t owned = br452_inv(entries, h);
+        if (IsBadReadPtr((void *)(uintptr_t)owned, BR452_WDESC_SZ)) continue;
+        if (!br452_firearm(c, owned)) continue;
+        if (ld16(owned) != g_br_pistol) gun = owned;
+        else fallback = owned;
+    }
+    if (!gun) gun = fallback;
+    if (!gun) return 0;
+    memcpy(g_br_cmd[id], (const void *)(uintptr_t)cmd, BR452_USERCMD_SZ);
+    memcpy(g_br_cmd[id] + BR452_USERCMD_WEAP_OFF, (const void *)(uintptr_t)gun, BR452_WDESC_SZ);
+    static int nlog_cmd;
+    if (nlog_cmd++ < 20) {
+        fprintf(stderr, "[452-br] bot %d: fists->gun fallback (req_wid=%u -> wid=%u)\n",
+                id, (unsigned)rid, (unsigned)ld16(gun));
+        fflush(stderr);
+    }
+    return (uint64_t)(uintptr_t)g_br_cmd[id];
+}
+
 /* Check file / env triggers on LUI frame */
 void wzm452_poll_match_triggers(Ctx *c) {
+    wzm452_ensure_packs_installed();
     /* Apply party bot request once on LUI thread after local player enters world */
     if (g_human_entered && !g_frontend_room && !g_party_applied) {
         g_party_applied = 1;
@@ -626,15 +1200,26 @@ void wzm452_poll_match_triggers(Ctx *c) {
     {
         static int saw_in_match;
         if (wzm452_is_in_match()) saw_in_match = 1;
-        else if (saw_in_match && g_mp_active && !g_pending_match && cs0 < 5) {
+        else if (saw_in_match && g_mp_active && !g_pending_match && !g_pending_lobby && cs0 < 5) {
             saw_in_match = 0;
             g_mp_active = 0;
+            g_is_br = 0;
+            g_br_cfg[0] = 0;
             g_human_entered = 0;
             g_flow_active = 0;
             g_connect_steer_on = 0;
             g_class_sent = 0;
             g_cl_state8_ms = 0;
             g_bot_stage = 0;
+            /* Restore frontend hub mode (10) & FrontEndScene state machine */
+            st8(IMG(0xc115ea8ull), 10);
+            st8(IMG(0xc115eb0ull), 10);
+            st64(IMG(0xc115e88ull), 0);
+            if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc115e60ull), 4))
+                st32(IMG(0xc115e60ull), g_saved_fe_flag ? g_saved_fe_flag : 1);
+            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1))
+                st8(fep, g_saved_fe_byte ? g_saved_fe_byte : 1);
             fprintf(stderr, "[452-match] match ended / left (clc0=%u) -> returned to frontend\n", cs0);
             fflush(stderr);
         }
@@ -644,12 +1229,17 @@ void wzm452_poll_match_triggers(Ctx *c) {
         if (g_cl_state8_ms == 0) g_cl_state8_ms = t;
         else if (t - g_cl_state8_ms >= 3000.0) {
             g_class_sent = 1;
-            Ctx sv = *c;
-            c->x[0] = 0; c->x[1] = (uint64_t)(uintptr_t)g_class_sel_str; c->x[2] = (uint64_t)g_loadout_index; c->x[30] = 0;
-            rt_call(c, IMG(0x21cca38ull));
-            *c = sv;
-            fprintf(stderr, "[452-match] sent class_select:%d\n", g_loadout_index);
-            fflush(stderr);
+            if (!g_is_br) {
+                Ctx sv = *c;
+                c->x[0] = 0; c->x[1] = (uint64_t)(uintptr_t)g_class_sel_str; c->x[2] = (uint64_t)g_loadout_index; c->x[30] = 0;
+                rt_call(c, IMG(0x21cca38ull));
+                *c = sv;
+                fprintf(stderr, "[452-match] sent class_select:%d\n", g_loadout_index);
+                fflush(stderr);
+            } else {
+                fprintf(stderr, "[452-br] BR match live (clc0=8), bot spawning unlocked\n");
+                fflush(stderr);
+            }
         }
     }
     /* One-shot env auto-play trigger: WZM_AUTO_PLAY=nuketown:tdm:5:2:2
@@ -687,18 +1277,23 @@ void wzm452_poll_match_triggers(Ctx *c) {
         wzm452_capture_lua_assets(c);
         wzm452_queue_match(hmap, "tdm", 5, 2, 2);
     }
-    /* Live file trigger: wzm_play.flag ("nuketown tdm 5 2 2") */
+    /* Live file trigger: wzm_play.flag ("nuketown tdm 5 2 2" or "lobby") */
     FILE *f = fopen("wzm_play.flag", "rb");
     if (f) {
         char map[32] = "nuketown", mode[32] = "tdm";
         int en = 5, al = 2, df = 2;
-        if (fscanf(f, "%31s %31s %d %d %d", map, mode, &en, &al, &df) >= 1) {
-            if (!g_frontend_room) wzm452_before_match_lua(c);
-            wzm452_capture_lua_assets(c);
-            wzm452_queue_match(map, mode, en, al, df);
-        }
+        int nread = fscanf(f, "%31s %31s %d %d %d", map, mode, &en, &al, &df);
         fclose(f);
         remove("wzm_play.flag");
+        if (nread >= 1) {
+            if (!strcmp(map, "lobby") || !strcmp(map, "leave")) {
+                wzm452_queue_lobby();
+            } else {
+                if (!g_frontend_room) wzm452_before_match_lua(c);
+                wzm452_capture_lua_assets(c);
+                wzm452_queue_match(map, mode, en, al, df);
+            }
+        }
     }
 }
 
@@ -767,6 +1362,16 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             fflush(stderr);
             return 1;
         }
+        if (g_lobby_clean_return) {
+            g_lobby_clean_return = 0;
+            /* Clear Com_Error notice banner state so returning to 3D lobby shows no sign-in NOTICE popup */
+            if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc04d7e0ull), 0x60)) {
+                st8(IMG(0xc04d7e0ull), 0);
+                st64(IMG(0xc04d830ull), 0);
+            }
+            if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xbeb089cull), 1))
+                st8(IMG(0xbeb089cull), 0);
+        }
         if (!g_frontend_room) {
             g_frontend_room = 1;
             g_frontend_sv_frames = 0;
@@ -799,11 +1404,60 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (act == 0 || cnt <= 0 || arr == 0) { c->x[0] = 0; return 1; }
         return 0;
     }
-    case 0x1617e74ull: { /* Session manager tick — consume pending match request */
+    case 0x1617e74ull: { /* Session manager tick — consume pending lobby return or match request */
         if (g_in_hook_fn) return 0;
+        if (g_pending_lobby) {
+            g_pending_lobby = 0;
+            int was_br = g_is_br;
+            g_mp_active = 0;
+            g_is_br = 0;
+            g_br_cfg[0] = 0;
+            g_frontend_room = 0;
+            g_from_room = 0;
+            g_human_entered = 0;
+            g_start_released = 0;
+            g_server_to_client = 0;
+            g_world_byte = 0;
+            g_slot_copied = 0;
+            g_seen_cl_state4 = 0;
+            g_gamestate_armed = 0;
+            g_gamestate_client = 0;
+            g_ui_restart_armed = 0;
+            g_ui_restarted = 0;
+            g_class_sent = 0;
+            g_cl_state8_ms = 0;
+            g_bot_stage = 0;
+            g_flow_active = 0;
+            g_connect_steer_on = 0;
+
+            /* Restore mode 10 (Frontend hub) and re-enable FrontEndScene BEFORE disconnecting */
+            st8(IMG(0xc115ea8ull), 10);
+            st8(IMG(0xc115eb0ull), 10);
+            st64(IMG(0xc115e88ull), 0);
+            if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc115e60ull), 4))
+                st32(IMG(0xc115e60ull), g_saved_fe_flag ? g_saved_fe_flag : 1);
+            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1))
+                st8(fep, g_saved_fe_byte ? g_saved_fe_byte : 1);
+
+            /* Use the engine's own Com_Disconnect (0x3a55818 -> ERR_DISCONNECT) so the main loop cleanly
+             * tears down both client & server (invoking 0x3bf06f8 on BR) before rendering, then boots mp_frontend_mgl. */
+            g_lobby_clean_return = 1;
+            fprintf(stderr, "[452-room] requesting clean disconnect from %s match -> 3D frontend lobby (mode=10)\n",
+                    was_br ? "BR" : "MP");
+            fflush(stderr);
+            Ctx sv = *c;
+            c->x[0] = 1;
+            c->x[1] = 0;
+            c->x[2] = 0;
+            c->x[30] = 0;
+            rt_call(c, IMG(0x3a55818ull));
+            *c = sv;
+            return 0;
+        }
         if (g_mp_active) {
-            /* Keep FrontEndScene disabled while MP match is starting/active so Com_FrontEndScene_Frame
-             * cannot shut down our MP server and re-launch mp_frontend_mgl. */
+            /* Keep FrontEndScene disabled while match is starting/active so Com_FrontEndScene_Frame
+             * cannot shut down our match server and re-launch mp_frontend_mgl. */
             if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc115e60ull), 4) && ld32(IMG(0xc115e60ull)) != 0)
                 st32(IMG(0xc115e60ull), 0);
             uint64_t fep = ld64(IMG(0x54d9b10ull));
@@ -815,6 +1469,19 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         /* Wait until Frontend server thread finishes initial spawn and ticks SV_Frame cleanly,
          * preventing 0x3a5462c from racing against a mid-spawn Server thread. */
         if (g_frontend_room && g_frontend_sv_frames < 5) return 0;
+        /* Save original FrontEndScene enable values before disabling for match */
+        if (!IsBadReadPtr((void *)(uintptr_t)IMG(0xc115e60ull), 4)) {
+            uint32_t v = ld32(IMG(0xc115e60ull));
+            if (v) g_saved_fe_flag = v;
+        }
+        {
+            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            if (fep && !IsBadReadPtr((void *)(uintptr_t)fep, 1)) {
+                uint8_t b = ld8(fep);
+                if (b) g_saved_fe_byte = b;
+            }
+        }
+        int was_mp = g_mp_active;
         g_pending_match = 0;
         g_frontend_room = 0;
         g_mp_active = 1;
@@ -839,7 +1506,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         g_connect_steer_on = 1;
 
         Ctx sv = *c;
-        if (g_from_room && !g_room_stopped) {
+        if ((g_from_room || was_mp) && !g_room_stopped) {
             /* Match pipeline.js line 385 exactly: pause ECS world update counter (*0xbeb07f4=0), then run
              * prep1(0)=0x134754c, prep2()=0x3a545c0, prep3()=0x218fbd4, worldUnload(1)=0x138462c BEFORE
              * disabling FrontEndScene or mutating mode/map/gametype (calling 0x3aadd40 before worldUnload
@@ -848,11 +1515,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             st32(IMG(0xbeb07f4ull), 0);
             c->x[0] = 0; c->x[30] = 0; rt_call(c, IMG(0x134754cull));
             c->x[0] = (uint64_t)(uintptr_t)kShutdownMsg; c->x[30] = 0;
-            rt_call(c, IMG(0x3a5462cull)); /* full Com/SV shutdown: clears sv_running & frees 1-slot FrontEnd server */
+            rt_call(c, IMG(0x3a5462cull)); /* full Com/SV shutdown: clears sv_running & frees previous server */
             c->x[30] = 0; rt_call(c, IMG(0x218fbd4ull));
             c->x[0] = 1; c->x[30] = 0; rt_call(c, IMG(0x138462cull));
             g_room_stopped = 1;
-            fprintf(stderr, "[452-room] room server stopped cleanly for match switch\n");
+            fprintf(stderr, "[452-room] previous server stopped cleanly for match switch\n");
             fflush(stderr);
         }
         /* Disable FrontEndScene state machine AFTER room teardown so it cannot re-launch mp_frontend_mgl. */
@@ -875,9 +1542,10 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         uint64_t svw = ld64(IMG(0x600f968ull));
         if (svw && !IsBadWritePtr((void *)(uintptr_t)(svw + 0x28), 4)) st32(svw + 0x28, 60000);
 
-        /* Force MP mode index 11 and clear gametype cache */
-        st8(IMG(0xc115ea8ull), 11);
-        st8(IMG(0xc115eb0ull), 11);
+        /* Force mode index (10=br_mgl for BR, 11=mp_mgl for MP) and clear gametype cache */
+        uint8_t midx = g_req_mode_idx ? g_req_mode_idx : 11;
+        st8(IMG(0xc115ea8ull), midx);
+        st8(IMG(0xc115eb0ull), midx);
         st64(IMG(0xc115e88ull), 0);
 
         /* Ensure recipe buffer at 0x6ba3db0+0x30 is non-null before 0x1e51c3c (avoids memcpy(NULL)) */
@@ -889,8 +1557,62 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             fflush(stderr);
         }
 
-        c->x[0] = g_req_mode_hash; c->x[30] = 0;
-        rt_call(c, IMG(0x1e51c3cull));
+        /* Dynamically discover BR gametype hash from 0x3ab2464(0) (mode 10 = br_mgl) */
+        uint64_t use_hash = g_req_mode_hash;
+        if (g_is_br && use_hash == 0) {
+            uint8_t try_modes[3] = { 10, 9, 11 };
+            uint64_t gtlist = 0;
+            for (int tm = 0; tm < 3 && !gtlist; tm++) {
+                midx = try_modes[tm];
+                st8(IMG(0xc115ea8ull), midx);
+                st8(IMG(0xc115eb0ull), midx);
+                st64(IMG(0xc115e88ull), 0);
+                c->x[0] = 0; c->x[30] = 0;
+                rt_call(c, IMG(0x3ab2464ull));
+                gtlist = c->x[0];
+                fprintf(stderr, "[452-br] probe mode %u -> gtlist=%#llx\n", (unsigned)midx, (unsigned long long)gtlist);
+                fflush(stderr);
+            }
+            if (gtlist && !IsBadReadPtr((void *)(uintptr_t)gtlist, 0x20)) {
+                uint32_t cnt = ld32(gtlist + 8);
+                uint64_t arr = ld64(gtlist + 0x10);
+                fprintf(stderr, "[452-br] mode %u gametype list=%#llx count=%u arr=%#llx\n",
+                        (unsigned)midx, (unsigned long long)gtlist, cnt, (unsigned long long)arr);
+                uint64_t first_br = 0, pick_h = 0, first_any = 0;
+                int want_resurg = (strstr(g_req_mode_id, "resurg") != NULL || strstr(g_req_map, "escape4") != NULL);
+                for (uint32_t i = 0; i < cnt && i < 128 && arr && !IsBadReadPtr((void *)(uintptr_t)(arr + (uint64_t)i * 8), 8); i++) {
+                    uint64_t ent = ld64(arr + (uint64_t)i * 8);
+                    if (!ent || IsBadReadPtr((void *)(uintptr_t)ent, 0x20)) continue;
+                    uint64_t h = ld64(ent) & 0x7fffffffffffffffull;
+                    const char *nm = NULL;
+                    uint64_t p1 = ld64(ent + 8);
+                    if (p1 >= 0x10000ull && p1 < 0x0001000000000000ull && !IsBadReadPtr((void *)(uintptr_t)p1, 2))
+                        nm = (const char *)(uintptr_t)p1;
+                    fprintf(stderr, "[452-br]   gt[%u]: hash=%#llx name=%.40s\n", i, (unsigned long long)h, nm ? nm : "?");
+                    if (!first_any && h) first_any = h;
+                    if (nm) {
+                        if (!first_br && (!strcmp(nm, "br") || !strncmp(nm, "br_", 3) || strstr(nm, "resurg") || strstr(nm, "rebirth")))
+                            first_br = h;
+                        if (!pick_h) {
+                            if (want_resurg && (strstr(nm, "resurg") || strstr(nm, "rebirth") || !strcmp(nm, "br_mini"))) pick_h = h;
+                            else if (!want_resurg && (!strcmp(nm, "br") || !strcmp(nm, "br_quads") || !strcmp(nm, "br_duos") || !strcmp(nm, "br_solo") || !strcmp(nm, "br_mgl"))) pick_h = h;
+                        }
+                    }
+                }
+                fflush(stderr);
+                use_hash = pick_h ? pick_h : (first_br ? first_br : first_any);
+                g_req_mode_hash = use_hash;
+                g_req_mode_idx = midx;
+                fprintf(stderr, "[452-br] selected mode=%u BR gametype hash=%#llx\n", (unsigned)midx, (unsigned long long)use_hash);
+                fflush(stderr);
+            }
+            *c = sv;
+        }
+
+        if (use_hash) {
+            c->x[0] = use_hash; c->x[30] = 0;
+            rt_call(c, IMG(0x1e51c3cull));
+        }
         g_flow_active = 1;
 
         /* Call original session manager */
@@ -900,9 +1622,9 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         g_in_hook_fn = 0;
         uint64_t ret = c->x[0];
 
-        /* Re-force MP mode index 11 */
-        st8(IMG(0xc115ea8ull), 11);
-        st8(IMG(0xc115eb0ull), 11);
+        /* Re-force selected mode index */
+        st8(IMG(0xc115ea8ull), midx);
+        st8(IMG(0xc115eb0ull), midx);
 
         if (!g_room_stopped) {
             c->x[0] = 0; c->x[30] = 0; rt_call(c, IMG(0x134754cull));
@@ -1151,23 +1873,51 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         uint32_t cnum = (uint32_t)c->x[0];
         g_in_hook_fn = 1; rt_call(c, IMG(0x3cd7598ull)); g_in_hook_fn = 0;
         if (c->x[0] == 0) {
-            uint64_t want = 2;
+            uint64_t want = g_is_br ? 1 : 2;
             if (cnum != 0) {
                 uint64_t arr = ld64(IMG(0x54cafb0ull));
                 uint64_t cl = (arr && !IsBadReadPtr((void *)(uintptr_t)(arr + (uint64_t)cnum * 8), 8)) ? ld64(arr + (uint64_t)cnum * 8) : 0;
                 uint32_t marker = (cl && !IsBadReadPtr((void *)(uintptr_t)(cl + 0xb668), 4)) ? ld32(cl + 0xb668) : 0;
-                if (marker == 2) {
-                    if (g_enemy_assigned < g_req_enemies) { g_enemy_assigned++; want = 1; }
-                    else want = 2;
+                if (g_is_br) {
+                    if (marker == 2) {
+                        if (g_enemy_assigned < g_req_enemies) {
+                            int sq = (g_br_squad_size > 0) ? g_br_squad_size : 2;
+                            want = (uint64_t)(2 + (g_enemy_assigned / sq));
+                            g_enemy_assigned++;
+                        } else {
+                            want = 1; /* human squad ally */
+                        }
+                    } else {
+                        want = 2;
+                    }
                 } else {
-                    want = 1;
+                    if (marker == 2) {
+                        if (g_enemy_assigned < g_req_enemies) { g_enemy_assigned++; want = 1; }
+                        else want = 2;
+                    } else {
+                        want = 1;
+                    }
                 }
             }
             c->x[0] = want;
         }
         return 1;
     }
-    case 0x3b9eab4ull: if (c->x[0] == 0) { c->x[0] = 0; return 1; } return 0;
+    case 0x3b9eab4ull: {
+        uint64_t p = c->x[0];
+        if (!p || p < 0x10000ull || p >= 0x0001000000000000ull || (p & 7) ||
+            IsBadReadPtr((void *)(uintptr_t)p, 0x3db0)) {
+            static int n_guard;
+            if (n_guard++ < 10) {
+                fprintf(stderr, "[452-bots] guarded bad party ptr %#llx in 0x3b9eab4 (lr=%#llx)\n",
+                        (unsigned long long)p, (unsigned long long)lr);
+                fflush(stderr);
+            }
+            c->x[0] = 0;
+            return 1;
+        }
+        return 0;
+    }
     case 0x3baa1c4ull: {
         if (g_in_hook_fn || !g_flow_active) return 0;
         g_in_hook_fn = 1; rt_call(c, IMG(0x3baa1c4ull)); g_in_hook_fn = 0;
@@ -1196,8 +1946,10 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (ld64(IMG(0x74a93e0ull)) == 0) return 1;
         return 0;
     }
-    case 0x5043c68ull: { /* hkReferencedObject::removeReference guard for unloaded frontend Havok shapes */
-        if (g_from_room && (!c->x[0] || IsBadReadPtr((void *)(uintptr_t)c->x[0], 0x18))) return 1;
+    case 0x5043c68ull: { /* hkReferencedObject::removeReference guard for unloaded Havok shapes */
+        uint64_t p = c->x[0];
+        if (!p || p < 0x10000ull || p >= 0x0001000000000000ull || (p & 7) ||
+            IsBadReadPtr((void *)(uintptr_t)p, 0x18)) return 1;
         return 0;
     }
     case 0x4058628ull: { /* Null guard after suppressed DEV ERROR 0xAA561EA1 */
@@ -1388,6 +2140,101 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         const char *t = rt_kbm_prompt_text((int)(c->x[1] & 0xff));
         if (!t) return 0;
         c->x[0] = (uint64_t)(uintptr_t)t;
+        return 1;
+    }
+    /* Battle Royale 4.5.2 hooks (GWeaponMap_Limit, ClientThink_real, BotThink, BotUserCmd, G_Damage, Thread 0x35 stop) */
+    case 0x2064cc8ull: { /* GWeaponMap_Limit(x0=gt, x1=cfg, w2=count, x3=u16 *bits_out) */
+        uint32_t cnt = (uint32_t)(c->x[2] & 0xffffu);
+        uint64_t bits_out = c->x[3];
+        uint32_t use = cnt;
+        if (g_is_br && use < 511u) use = 511u;
+        if (use > 0xffu && bits_out && !IsBadWritePtr((void *)(uintptr_t)bits_out, 2)) {
+            uint16_t bits = (uint16_t)(32 - __builtin_clz(use));
+            st16(bits_out, bits);
+            c->x[0] = use;
+            static int nlog_wm;
+            if (nlog_wm++ < 20) {
+                fprintf(stderr, "[452-br] GWeaponMap_Limit: gt=%u cnt=%u -> %u (bits=%u)\n",
+                        (unsigned)c->x[0], cnt, use, (unsigned)bits);
+                fflush(stderr);
+            }
+            return 1;
+        }
+        return 0;
+    }
+    case 0x2979ad4ull: { /* ClientThink_real(ent) — BR fixed squad drop & bot death drop queue */
+        if (!g_br_cfg[0]) return 0;
+        Ctx sv = *c;
+        br452_place(c, sv.x[0]);
+        *c = sv;
+        return 0;
+    }
+    case 0x2972f8cull: { /* BotThink(clientNum) — BR bot death drops & starter weapon equip */
+        if (!g_br_cfg[0]) return 0;
+        Ctx sv = *c;
+        br452_dd_run(c);
+        *c = sv;
+        br452_arm(c, (int)(int32_t)sv.x[0]);
+        *c = sv;
+        return 0;
+    }
+    case 0x29731d4ull: { /* BotUserCmd(ent, cmd, ...) — BR bot fists->gun fallback */
+        if (!g_br_cfg[0]) return 0;
+        Ctx sv = *c;
+        uint64_t nc = br452_command(c, sv.x[0], sv.x[1]);
+        *c = sv;
+        if (nc) c->x[1] = nc;
+        return 0;
+    }
+    case 0x2a64c80ull: { /* G_Damage(targ, inflictor, attacker, ...) — BR downed protection for human */
+        if (!g_is_br || !br452_enabled() || !c->x[0] || !c->x[2]) return 0;
+        if (IsBadReadPtr((void *)(uintptr_t)c->x[0], 0x180) || IsBadReadPtr((void *)(uintptr_t)c->x[2], 4)) return 0;
+        int att = (int)(int16_t)ld16(c->x[2]);
+        if (att < 1 || att >= BR452_MAXC) return 0;
+        int vid = (int)(int16_t)ld16(c->x[0]);
+        if (vid != 0) return 0; /* human player only; downed bots can still be finished */
+        uint64_t vc = ld64(c->x[0] + 0x170);
+        if (!vc || !br452_is_downed(vc)) return 0;
+        static int nlog_dp;
+        if (nlog_dp++ < 16) {
+            fprintf(stderr, "[452-br] downed protection: dropped hit on downed human by bot %d\n", att);
+            fflush(stderr);
+        }
+        c->x[0] = 0;
+        return 1;
+    }
+    case 0x3bf06f8ull: { /* Stop engine thread 0x35 (Umbra collection) and wait (4.5.2 equiv of 3.10 0x134b838) */
+        static int on = -1;
+        if (on < 0) { const char *e = getenv("WZM_THREAD35_WAIT"); on = !(e && !strcmp(e, "0")); }
+        if (!on) return 0;
+        Ctx sv = *c;
+        /* Set stop flag via 0x3ed2140(0x35) and wake futex word at IMG(0xc30aaf0) via 0x3ed2f18 */
+        c->x[0] = 0x35; c->x[30] = 0;
+        rt_call(c, IMG(0x3ed2140ull));
+        volatile uint64_t *fw = (volatile uint64_t *)(uintptr_t)IMG(0xc30aaf0ull);
+        uint64_t old = __atomic_fetch_or(fw, 1ull, __ATOMIC_RELEASE);
+        if ((old >> 32) != 0) {
+            c->x[0] = IMG(0xc30aaf0ull); c->x[30] = 0;
+            rt_call(c, IMG(0x3ed2f18ull));
+        }
+        int acked = 0;
+        for (int ms = 0; ms < 3000; ms += 2) {
+            c->x[0] = 0x35; c->x[30] = 0;
+            rt_call(c, IMG(0x3ed2170ull));
+            if (c->x[0] & 1u) { acked = 1; break; }
+            Sleep(2);
+        }
+        if (acked) {
+            c->x[0] = 0x35; c->x[30] = 0; rt_call(c, IMG(0x3ed20ecull));
+            c->x[0] = 0x35; c->x[30] = 0; rt_call(c, IMG(0x3ed21a0ull));
+            *c = sv;
+            c->x[0] = 0;
+            return 1;
+        }
+        fprintf(stderr, "[452-br] engine thread 0x35 did not stop within 3 s: bypassing wait for clean exit\n");
+        fflush(stderr);
+        *c = sv;
+        c->x[0] = 0;
         return 1;
     }
     /* Engine event set / wait (4.5.2 equiv of 3.10 0x1709d34 / 0x1709fa0) */
