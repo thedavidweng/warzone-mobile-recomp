@@ -564,21 +564,8 @@ static void stage4(Ctx *c) {
               int ncores; double cpu = rt_cpu_percent(1, &ncores);
               fprintf(stderr, "[boot] still running after %.0f s | %.1f fps (frame %.1f ms avg, %.0f ms worst, %lld frames) | CPU %.0f%% of %d00%%%s\n",
                       now_s() - t0, fps, avg, mx, tot, cpu, ncores, mem); }
-#ifdef WZM_TARGET_452
-            { uint64_t cdni = rt_img_base + 0x5759db8ull;
-              uint32_t st = ld32(cdni), nst = ld32(cdni + 4), pst = ld32(cdni + 8);
-              uint8_t b0 = ld8(rt_img_base + 0x5759db0ull), b1 = ld8(rt_img_base + 0x5759db1ull);
-              uint8_t f1 = ld8(rt_img_base + 0x57599e1ull), f4 = ld8(rt_img_base + 0x57599e4ull), f6 = ld8(rt_img_base + 0x57599e6ull);
-              uint64_t np = (st < 34) ? ld64(rt_img_base + 0x5337bf0ull + (uint64_t)st * 8) : 0;
-              const char *sname = (np >= rt_img_base && np - rt_img_base < 0x10000000ull) ? (const char *)(uintptr_t)np : "?";
-              const char *sub = (const char *)(uintptr_t)(cdni + 0x20);
-              const char *hist = (const char *)(uintptr_t)(cdni + 0x90);
-              const char *prompt = (const char *)(uintptr_t)(rt_img_base + 0x575a590ull);
-              const char *errstr = (const char *)(uintptr_t)(rt_img_base + 0x5998a68ull);
-              fprintf(stderr, "[452-cdni] state=%u(%s) next=%u prev=%u sub=\"%.48s\" hist=\"%.48s\" prompt=\"%.64s\" err=\"%.64s\" flags(db0=%u db1=%u 9e1=%u 9e4=%u 9e6=%u)\n",
-                      st, sname, nst, pst, sub, hist, prompt, errstr, b0, b1, f1, f4, f6);
-              fflush(stderr); }
-#endif
+            rt_target_boot_status();
+            fflush(stderr);
             { extern void rt_net_report(void); rt_net_report(); }
             if ((int)(now_s() - t0 + 0.5) % 30 == 0) { extern void rt_io_report(void); rt_io_report(); extern void rt_sleep_report(void); rt_sleep_report(); extern void rt_vk_report(void); rt_vk_report();
                 extern void rt_pcache_report(char *, size_t); char pc[200]; rt_pcache_report(pc, sizeof pc); fprintf(stderr, "[pcache] %s\n", pc); }

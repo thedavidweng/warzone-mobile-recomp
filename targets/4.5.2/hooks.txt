@@ -69,6 +69,7 @@
 
 # --- Keyboard + Mouse Direct Aim, Look Delta & HUD Key Prompts ---
 15cd90c  # gamepad view-angle update (1:1 direct mouse aim + encrypted angles)
+137688c  # gamepad move (per user command, main thread; native mouse aim adds to the view angles)
 15b6ab8  # look delta / gyro input source (mouse_aim=native)
 3abc700  # HUD key -> prompt text (KBM keybind labels)
 
