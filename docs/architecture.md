@@ -51,9 +51,10 @@ flowchart LR
 ### `targets/<version>/` (Version-Pinned Manifests, Hooks & Gameplay)
 
 - **`targets/4.5.2/`** (Primary verified target, `4.5.2.22729281`):
-  - Manifest & tables: `target.json`, `hooks.txt`, `insn_hooks.txt`, `code_patches.txt`, `known_entries.txt`, `slow_files.txt` (and optional profiled `hot_functions.txt` / `sl_access_sites.txt`).
-  - `hooks_452.c`: Offline CDNi stability, fence skip, profile/unlock-all bridge, and hook dispatch.
-  - `match_452.c`: Foreground 1:1 mouse aim & KBM prompts, virtual/native gamepad movement hook, all 7 MP maps with single-PID multi-map switching, Verdansk (`vanilla`) & Rebirth (`resurgence`) Battle Royale (bot squad drops, starter guns, death weapon drops, downed protection, clean lobby teardown), 19 INI-driven graphics Dvars + Console HUD, Survival wave director + BO6 Buy Station grant handler, Human-like Bots (`[bots] humanlike=1/0`), and native SystemLink LAN hooks (5 LAN hooks, 2 partystate patches, `PartyJoin`, `SV_DirectConnect`; inbound remote `netchan` delivery currently WIP).
+  - Manifest & tables: `target.json`, `hooks.txt`, `insn_hooks.txt`, `code_patches.txt`, `known_entries.txt`, `sl_access_sites.txt`, `hot_functions.txt`, `slow_files.txt`.
+  - `hooks_452.c`: Offline CDNi stability, fence skip, profile/unlock-all bridge, worker registration, and hook dispatch.
+  - `bots_452.c`: Toggleable Human-like Bots (`[bots] humanlike=1/0`) hooking `Bot_BuildUserCmd` (`0x265d564`) with smoothed aim, strafe, tactical sprint, and ADS/burst combat behavior across MP and BR.
+  - `match_452.c`: Foreground 1:1 mouse aim & KBM prompts, virtual/native gamepad movement hook, all 7 MP maps with single-PID multi-map switching, Verdansk (`vanilla`) & Rebirth (`resurgence`) Battle Royale (bot squad drops, starter guns, death weapon drops, downed protection, clean lobby teardown), 19 INI-driven graphics Dvars + Console HUD, Survival wave director + BO6 Buy Station grant handler, and native SystemLink LAN hooks (5 LAN hooks, 2 partystate patches, `PartyJoin`, `SV_DirectConnect`; inbound remote `netchan` delivery currently WIP).
   - `lua/`: `wzmSurvival.lua` (wave HUD and cash progression) and `wzmShop.lua` (`[B]` BO6 Buy Station UI), communicating with `match_452.c` through newline-delimited LUI result directives (`set:`, `surv:`, `lan:`, `log:`).
 - **`targets/3.10/`** (Reference target, `3.10.0.19854920`): Reference manifest, hook/patch tables, `hot_functions.txt`, `slow_files.txt`, `sl_access_sites.txt`, and Lua scripts.
 

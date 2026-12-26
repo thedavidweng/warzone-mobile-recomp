@@ -99,7 +99,7 @@ This benchmark compares the pre-M5 baseline (M4-end build) against the post-M5 o
      --out /path/to/wzm-work/release_452/build \
      --jobs 6
    ```
-2. **Pin identical `wzm_settings.ini`** in the external run directory (`fps_limit=0`, `render_scale=100`, `fov=90`, `anisotropy=16`, `hud_style=console`, `vsync=1`, `[bots] humanlike=1` for post-M5 bot verification).
+2. **Pin identical `wzm_settings.ini`** in the external run directory (`vsync=0`, `fps_limit=120`, `render_scale=100`, `fov=90`, `anisotropy=16`, `hud_style=console`, `[bots] humanlike=1` for post-M5 bot verification).
 3. **3D Frontend Lobby measurement (>= 45s)**:
    - Launch `/path/to/wzm-work/release_452/run/launch.sh > /tmp/wzm_bench_lobby.log 2>&1` with the window in the foreground.
    - Wait for `state=24(Idle)` plus 10 seconds warm-up, then collect at least 45 seconds (>= 9 samples) of periodic `[perf] <fps> fps` lines.
@@ -122,7 +122,7 @@ This benchmark compares the pre-M5 baseline (M4-end build) against the post-M5 o
 - **Host**: Apple M3 (8-core CPU, 10-core GPU, 16 GB RAM, macOS 27.2, MoltenVK 1.4.x, SDL2 2.32.x), back-to-back A/B under identical host load
 - **Settings**: Identical `wzm_settings.ini` (`vsync=0`, `fps_limit=120`, `render_scale=100`, `anisotropy=16`, `hud_style=console`; post-M5 with `[perf] engine_workers=4` default and `[bots] humanlike=1`)
 - **Pre-M5 baseline commit**: `81165b9` (M4-end Release build prior to M5 optimizations)
-- **Post-M5 optimized branch**: `feat/wzm-452-m5-perf-bots-docs` (M5 tiered Release build: 91 hot `-O2`, 26 slow `-O0`, 1009 baseline `-O1`, 77 m1 `-O2`; 4 extra engine workers `40..43`, `_Thread_local` `rt_emutls`, compact `sl_pool` with 24 SL access sites, Human-like Bots)
+- **Post-M5 optimized branch**: `feat/wzm-452-m5-perf-bots-docs` (M5 tiered Release build: 91 hot `-O2`, 26 slow `-O0`, 1009 baseline `-O1`, 77 m1 `-O2`; 4 extra engine workers `40..43`, `_Thread_local` `rt_emutls`, compact `sl_pool` with 22 verified SL text access sites, Human-like Bots)
 
 | Scenario | Metric | Pre-M5 Baseline (`81165b9`) | Post-M5 Optimized (M5 tiered Release) | Delta |
 | --- | --- | --- | --- | --- |
@@ -130,7 +130,7 @@ This benchmark compares the pre-M5 baseline (M4-end build) against the post-M5 o
 | 3D Frontend Lobby (>= 50s steady-state) | Samples (`n`) | `10` | `11` | - |
 | 3D Frontend Lobby (>= 50s steady-state) | Median / Avg FPS | `18.25` / `18.72` | `20.60` / `22.37` | `+12.9%` / `+19.5%` |
 | 3D Frontend Lobby (>= 50s steady-state) | Avg / Worst Frame Time (ms) | `53.87` / `300` | `47.13` / `440` | `-12.5%` avg |
-| Foreground Nuketown TDM (`5:2:2`, >= 55s steady-state) | Samples (`n`) | `11` | `12` | - |
-| Foreground Nuketown TDM (`5:2:2`, >= 55s steady-state) | Median / Avg FPS | `6.40` / `5.82` | `6.90` / `6.77` | `+7.8%` / `+16.3%` |
-| Foreground Nuketown TDM (`5:2:2`, >= 55s steady-state) | Avg / Worst Frame Time (ms) | `198.09` / `5121` | `151.17` / `3059` | `-23.7%` / `-40.3%` |
-| Foreground Nuketown TDM (`5:2:2`, >= 55s steady-state) | Engine Worker Threads (`ps -M`) | `54-55` (2 engine workers) | `59-61` (+4 extra workers `40..43`, default active `4`) | `+5-6` threads |
+| Foreground Nuketown TDM (`5:2:2`, `n=11` post-`map is up`) | Samples (`n`) | `11` | `11` | - |
+| Foreground Nuketown TDM (`5:2:2`, `n=11` post-`map is up`) | Median / Avg FPS | `6.40` / `5.82` | `6.80` / `6.53` | `+6.3%` / `+12.2%` |
+| Foreground Nuketown TDM (`5:2:2`, `n=11` post-`map is up`) | Avg / Worst Frame Time (ms) | `198.09` / `5121` | `155.42` / `3059` | `-21.5%` / `-40.3%` |
+| Foreground Nuketown TDM (`5:2:2`, `n=11` post-`map is up`) | Engine Worker Threads (`ps -M`) | `54-55` (2 engine workers) | `59-61` (+4 extra workers `40..43`, default active `4`) | `+5-6` threads |

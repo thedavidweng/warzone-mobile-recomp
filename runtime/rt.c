@@ -1922,9 +1922,15 @@ void rt_workers_on_frame(Ctx *c) {
     if (!slot || IsBadReadPtr((void *)(uintptr_t)slot, 8)) return;
     uint64_t node = ld64(slot);
     if (!node || IsBadWritePtr((void *)(uintptr_t)(node + 0x28), 0x18)) return;
-    if ((n > 2 || wx_spawned) && (int32_t)ld32(node + 0x28) != n) {
+    static int raised = 0;
+    if (n > 2 && (int32_t)ld32(node + 0x28) != n) {
         st32(node + 0x28, (uint32_t)n);
         st32(node + 0x38, (uint32_t)n);
+        raised = 1;
+    } else if (n <= 2 && raised && (int32_t)ld32(node + 0x28) > 2) {
+        st32(node + 0x28, 2);
+        st32(node + 0x38, 2);
+        raised = 0;
     }
 }
 

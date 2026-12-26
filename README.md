@@ -25,7 +25,7 @@ Open-source, version-decoupled static recompiler and cross-platform native runti
 
 - `recompiler/`: Version-agnostic AArch64-to-C static translator (`arm64rec.py`, `elfmodel.py`, `build.py`) and build-time external Lua header generator (`gen_lab_lua.py`).
 - `runtime/`: Cross-platform Android/Bionic/POSIX/JNI/Vulkan/SDL2/Audio/ASTC/FSR runtime, INI graphics router (`gfx_settings.c`), pure-Vulkan 2D overlay (`overlay_vk.c`), compact `sl_pool.c`, and UDP LAN transport (`wzmnet.c`).
-- `targets/4.5.2/`: Build `4.5.2.22729281` manifest (`target.json`), hook/patch tables (`hooks.txt`, `insn_hooks.txt`, `code_patches.txt`, `known_entries.txt`, `slow_files.txt`), offline bridge (`hooks_452.c`), local match/BR/Survival/LAN/bot/Dvar engine (`match_452.c`), and Lua scripts (`lua/wzmSurvival.lua`, `lua/wzmShop.lua`).
+- `targets/4.5.2/`: Build `4.5.2.22729281` manifest (`target.json`), hook/patch/tier tables (`hooks.txt`, `insn_hooks.txt`, `code_patches.txt`, `known_entries.txt`, `sl_access_sites.txt`, `hot_functions.txt`, `slow_files.txt`), offline bridge (`hooks_452.c`), local match/BR/Survival/LAN/Dvar engine (`match_452.c`), Human-like Bots (`bots_452.c`), and Lua scripts (`lua/wzmSurvival.lua`, `lua/wzmShop.lua`).
 - `targets/3.10/`: Build `3.10.0.19854920` reference target manifest, hooks, patches, tiered compile lists (`hot_functions.txt`, `slow_files.txt`), and Lua scripts.
 - `tools/`:
   - `build_wzm.py`: Unified cross-platform builder (macOS / Linux / Windows) with tiered `-O2`/`-O0` compilation and optional `--dev` diagnostic builds.
