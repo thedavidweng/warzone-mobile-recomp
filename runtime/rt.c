@@ -1818,13 +1818,15 @@ static char wx_name[WX_MAX][16] = { "Worker2", "Worker3", "Worker4", "Worker5" }
 static volatile int wx_spawned = 0;
 static volatile int g_wx_registered = 0;
 static int wx_want(void) {                         /* wanted active worker count, 2..6 (2 = the engine's own) */
-    static int v = -1; static uint32_t next = 0;
+    static int v = -1, sgen = -1; static uint32_t next = 0;
+    extern int rt_settings_gen(void);
+    int g = rt_settings_gen();
 #ifdef _WIN32
     uint32_t now = GetTickCount(); SYSTEM_INFO si; GetSystemInfo(&si); int ncpu = (int)si.dwNumberOfProcessors;
 #else
     uint32_t now = (uint32_t)time(NULL) * 1000u; int ncpu = (int)sysconf(_SC_NPROCESSORS_ONLN);
 #endif
-    if (v < 0 || (int32_t)(now - next) >= 0) {
+    if (v < 0 || g != sgen || (int32_t)(now - next) >= 0) {
         extern int rt_setting_int(const char *, const char *, int);
         const char *e = getenv("WZM_ENGINE_WORKERS");
         int def_w = __atomic_load_n(&g_wx_registered, __ATOMIC_ACQUIRE) ? 4 : 6;
@@ -1833,7 +1835,7 @@ static int wx_want(void) {                         /* wanted active worker count
         if (n > 2 + WX_MAX) n = 2 + WX_MAX;
         if (ncpu < n + 2) n = ncpu - 2 < 2 ? 2 : ncpu - 2;   /* leave the main thread and one more core free */
         if (!wx_spawned && n > 2) n = 2;           /* no extra threads (spawn failed or not yet): engine default */
-        v = n; next = now + 1000;
+        v = n; sgen = g; next = now + 1000;
     }
     return v;
 }
@@ -1920,7 +1922,7 @@ void rt_workers_on_frame(Ctx *c) {
     if (!slot || IsBadReadPtr((void *)(uintptr_t)slot, 8)) return;
     uint64_t node = ld64(slot);
     if (!node || IsBadWritePtr((void *)(uintptr_t)(node + 0x28), 0x18)) return;
-    if (n > 2 && (int32_t)ld32(node + 0x28) != n) {
+    if ((n > 2 || wx_spawned) && (int32_t)ld32(node + 0x28) != n) {
         st32(node + 0x28, (uint32_t)n);
         st32(node + 0x38, (uint32_t)n);
     }

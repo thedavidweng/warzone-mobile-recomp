@@ -28,11 +28,13 @@ extern int         rt_settings_gen(void);
 
 /* Disassembly-verified 4.5.2 (build 22729281) addresses */
 #define ADDR_BOT_BUILD_USERCMD   0x265d564ull
+#define ADDR_BOT_SET_DIFF        0x265ea3cull
 #define ADDR_BOT_SET_DIFF_VAL    0x265ee8cull
 #define ADDR_LEVEL_PTR           0x54bfb78ull
 
 /* Disassembly-verified 4.5.2 struct offsets */
 #define OFF_CLIENT_BOT           0x6c0u
+#define OFF_BOT_DIFF             0xb258u
 #define OFF_ENT_PS               0x170u
 #define OFF_ENT_HEALTH           0x1d8u
 #define OFF_BOT_PS               0x1cd0u
@@ -523,7 +525,27 @@ int bots452_usercmd_hook(Ctx *c, int is_br) {
     hb_refresh_cfg();
     int enabled = g_hb_cfg_on;
     hb_unlock();
-    if (!enabled) return 0;
+    if (!enabled) {
+        /* If toggled off mid-match after applying custom difficulty fields, restore native preset once. */
+        uint64_t client = c->x[0];
+        if (hb_ptr_ok(client)) {
+            uint64_t bot = ld64(client + OFF_CLIENT_BOT);
+            uint64_t ent = hb_ptr_ok(bot) ? ld64(bot) : 0;
+            int id = hb_ptr_ok(ent) ? (int)(int16_t)ld16(ent) : -1;
+            if (id >= 0 && id < BOTS452_MAXC && g_hb[id].mskill_t) {
+                g_hb[id].mskill_t = 0;
+                g_hb[id].t = 0;
+                g_hb[id].flick = 0;
+                Ctx sv = *c;
+                c->x[0] = bot;
+                c->x[1] = (uint64_t)ld8(bot + OFF_BOT_DIFF);
+                c->x[30] = 0;
+                rt_call(c, IMG(ADDR_BOT_SET_DIFF));
+                *c = sv;
+            }
+        }
+        return 0;
+    }
 
     uint64_t client = c->x[0], cmd = c->x[1];
     in = 1;

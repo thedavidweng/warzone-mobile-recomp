@@ -398,7 +398,7 @@ def plan_translated_jobs(
     return jobs, objs, counts
 
 
-def is_obj_cached(src, dst, want_opt, allow_o0_fallback, dep_mtime, large_bytes=LARGE_CHUNK_O0_BYTES):
+def is_obj_cached(src, dst, want_opt, allow_o0_fallback, dep_mtime):
     """Check mtime and optimization-tier sidecar so tier promotions/demotions recompile cleanly."""
     if not (
         os.path.exists(dst)
@@ -409,20 +409,13 @@ def is_obj_cached(src, dst, want_opt, allow_o0_fallback, dep_mtime, large_bytes=
     if not allow_o0_fallback:
         return True
     opt_stamp = dst + ".opt"
-    if os.path.exists(opt_stamp):
-        try:
-            with open(opt_stamp, encoding="utf-8") as f:
-                return f.read().strip() == want_opt
-        except OSError:
-            return False
-    base = os.path.basename(src)
-    if base.startswith("m1_rec_"):
-        legacy_opt = "-O2"
-    elif os.path.isfile(src) and os.path.getsize(src) >= large_bytes:
-        legacy_opt = "-O0"
-    else:
-        legacy_opt = "-O1"
-    return want_opt == legacy_opt
+    if not os.path.exists(opt_stamp):
+        return False
+    try:
+        with open(opt_stamp, encoding="utf-8") as f:
+            return f.read().strip() == want_opt
+    except OSError:
+        return False
 
 
 def write_opt_stamp(dst, opt):

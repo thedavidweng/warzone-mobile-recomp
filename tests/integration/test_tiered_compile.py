@@ -139,13 +139,15 @@ class TestTieredCompile(unittest.TestCase):
             os.utime(src, (1000, 1000))
             os.utime(dst, (2000, 2000))
 
-            # Pre-tiered legacy object (no .opt file) matches -O1 but must rebuild when promoted to -O2
-            self.assertTrue(build_wzm.is_obj_cached(str(src), str(dst), "-O1", True, 0.0))
+            # Unstamped object (missing .opt sidecar) must rebuild regardless of requested tier
+            self.assertFalse(build_wzm.is_obj_cached(str(src), str(dst), "-O0", True, 0.0))
+            self.assertFalse(build_wzm.is_obj_cached(str(src), str(dst), "-O1", True, 0.0))
             self.assertFalse(build_wzm.is_obj_cached(str(src), str(dst), "-O2", True, 0.0))
 
             build_wzm.write_opt_stamp(str(dst), "-O2")
             self.assertTrue(build_wzm.is_obj_cached(str(src), str(dst), "-O2", True, 0.0))
             self.assertFalse(build_wzm.is_obj_cached(str(src), str(dst), "-O1", True, 0.0))
+            self.assertFalse(build_wzm.is_obj_cached(str(src), str(dst), "-O0", True, 0.0))
 
     def test_build_452_macos_applies_all_three_tiers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -229,6 +231,40 @@ class TestTieredCompile(unittest.TestCase):
         hot_310, slow_310 = build_wzm.load_target_tiers(str(t310_dir), t310_cfg)
         self.assertGreater(len(hot_310), 50)
         self.assertGreater(len(slow_310), 0)
+
+    def test_sl_sites_pre_indexed_translates_before_load(self):
+        import types
+
+        sys.path.insert(0, str(REPO / "recompiler"))
+        import arm64rec
+
+        elf = types.SimpleNamespace(
+            fdes=lambda: (),
+            symtab_funcs=lambda: (),
+            dynsyms=lambda: (),
+            sections=(),
+            text=(0, 0x10000000),
+            rodata_read=lambda _a, _n: None,
+        )
+        tr = arm64rec.Translator(elf, [(0x3C8C650, 0x3C8F384)], {})
+        tr.sl_sites = {0x3C8F37C: 22, 0x3C8D53C: 9, 0x3C8C650: 0}
+        tr.sl_sites_done = set()
+        insns = [
+            (0x3C8C650, "add", "x0, x26, #0x14"),
+            (0x3C8D53C, "ldr", "w8, [x9], #0x14"),
+            (0x3C8F37C, "ldrb", "w8, [x22, #0x14]!"),
+            (0x3C8F380, "ret", ""),
+        ]
+        _, body = tr.translate_function(0x3C8C650, 0x3C8F384, insns)
+        by_addr = {a: " ".join(ls) for a, ls in body}
+
+        # Pre-indexed load translates ea_ BEFORE ld8(ea_) so both loaded byte and writeback reg see external text
+        self.assertIn("ea_ = rt_sl_translate((R22 + (uint64_t)(int64_t)20));", by_addr[0x3C8F37C])
+        self.assertNotIn("R22 = rt_sl_translate(R22);", by_addr[0x3C8F37C])
+        # Post-indexed load reads header at node+0 first, then translates written-back R9 (node+0x14)
+        self.assertIn("R9 = rt_sl_translate(R9);", by_addr[0x3C8D53C])
+        # Direct add translates destination register R0
+        self.assertIn("R0 = rt_sl_translate(R0);", by_addr[0x3C8C650])
 
 
 if __name__ == "__main__":
