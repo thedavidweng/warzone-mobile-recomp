@@ -21,6 +21,7 @@
 1621ab0  # party host start
 15d8a74  # party data buffer setup
 1b2fee8  # force loopback flag (a2 |= 2)
+3abaf4c  # LAN Client uses synchronous CL_Connect_Party level loading
 3badfa0  # loopback packet route rewrite
 3ba1708  # NET_OutOfBandPrint: strt* route tracker & LAN inforesponse \wzm\ append (3.10: 0x24491cc)
 3b8d19c  # OOB token capture
@@ -29,6 +30,7 @@
 3cc9780  # server startup sp+8 byte clear
 2b0e1c4  # omnvar registry init (seed 0x750bd5872bb1d322)
 138456c  # UI restart omnvar re-seed
+1730230  # NetConstStrings deserializer: retain global_stream_cfwd across LAN level loading
 19a9930  # DB_FindXAssetHeader (Lua asset cache type 0x4b)
 2b0cdf4  # omnvar lookup missing guard
 341db10  # Lua omnvar int fallback
@@ -56,6 +58,7 @@
 2679648  # SV_BotSystem_Frame2 null guard (IMG+0x74a93e0 == 0 during room->match teardown)
 5043c68  # hkReferencedObject::removeReference unmapped shape guard during room->match teardown
 3d025e8  # SV snapshot/telemetry null guard (*(IMG+0x54be710)+8 == 0 during room->match teardown)
+3a55818  # Alternate fatal-error diagnostic
 3a55cc4  # Com_Error diagnostic log & DEV ERROR 0xAA561EA1 missing-asset survive
 4058628  # Null guard after suppressed DEV ERROR 0xAA561EA1 at 0x13baac8
 
