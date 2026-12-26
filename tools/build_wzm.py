@@ -15,11 +15,13 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 
@@ -210,31 +212,243 @@ def translate_module(elf_path, dis_path, out_dir, module_id, target_dir, target_
     subprocess.check_call(cmd)
 
 
-def compile_one(args):
-    compiler, flags, src, dst, allow_o0_fallback, dep_mtime = args
-    if (
+LARGE_CHUNK_O0_BYTES = 3_500_000
+_OPT_FLAGS = frozenset(("-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"))
+_DEFN_ADDR_RE = re.compile(
+    rb"^(?:RT_OPTNONE )?(?:static )?void (?:m\d+_)?(?:f|fb)_([0-9a-fA-F]+)\([^;{\n]*\)\s*\{",
+    re.M,
+)
+
+
+def load_addr_set(path):
+    """Load hex guest function starts from a hot_functions.txt or slow_files.txt list."""
+    if not path or not os.path.isfile(path):
+        return frozenset()
+    addrs = set()
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            tok = raw.split("#", 1)[0].strip()
+            if tok:
+                addrs.add(int(tok, 16))
+    return frozenset(addrs)
+
+
+def load_target_tiers(target_dir, target_cfg=None):
+    """Return (hot_addrs, slow_addrs) resolved from target_cfg or default filenames in target_dir."""
+    cfg = target_cfg or {}
+    hot_rel = cfg.get("hot_functions", "hot_functions.txt")
+    slow_rel = cfg.get("slow_files", "slow_files.txt")
+    hot_addrs = load_addr_set(os.path.join(target_dir, hot_rel)) if hot_rel else frozenset()
+    slow_addrs = load_addr_set(os.path.join(target_dir, slow_rel)) if slow_rel else frozenset()
+    return hot_addrs, slow_addrs
+
+
+def scan_defined_addrs(src):
+    """Return hex function starts defined (not merely prototyped) in a generated C chunk."""
+    if not os.path.isfile(src):
+        return frozenset()
+    with open(src, "rb") as f:
+        data = f.read()
+    return frozenset(int(m, 16) for m in _DEFN_ADDR_RE.findall(data))
+
+
+def replace_opt_flag(flags, opt):
+    """Return a copy of compiler flags with its -O* flag replaced by opt (or appended)."""
+    out = [opt if x in _OPT_FLAGS else x for x in flags]
+    if opt not in out:
+        out.append(opt)
+    return out
+
+
+def extract_opt_flag(flags, default="-O1"):
+    """Return the active -O* flag from a compiler flag list."""
+    for x in flags:
+        if x in _OPT_FLAGS:
+            return x
+    return default
+
+
+def resolve_chunk_opt_flags(
+    src,
+    base_flags,
+    hot_addrs=frozenset(),
+    slow_addrs=frozenset(),
+    allow_o0_fallback=True,
+    large_bytes=LARGE_CHUNK_O0_BYTES,
+):
+    """Resolve tiered (-O2 hot / baseline / -O0 slow or oversized) flags for a translated C file."""
+    base = os.path.basename(src)
+    if base.startswith("m1_rec_"):
+        # Protector VM uses direct-threaded tail calls; -O2 enables sibling tail-call optimization.
+        return replace_opt_flag(base_flags, "-O2"), "O2(m1)"
+
+    is_rec = base.startswith("rec_")
+    defined = None
+    if allow_o0_fallback and os.path.isfile(src):
+        if slow_addrs and is_rec:
+            defined = scan_defined_addrs(src)
+            if defined & slow_addrs:
+                return replace_opt_flag(base_flags, "-O0"), "O0(slow)"
+        if os.path.getsize(src) >= large_bytes:
+            return replace_opt_flag(base_flags, "-O0"), "O0(large)"
+
+    if hot_addrs and is_rec and os.path.isfile(src):
+        if defined is None:
+            defined = scan_defined_addrs(src)
+        if defined & hot_addrs:
+            return replace_opt_flag(base_flags, "-O2"), "O2(hot)"
+
+    return list(base_flags), ""
+
+
+def plan_translated_jobs(
+    compiler,
+    base_flags,
+    gen_srcs,
+    obj_dir,
+    hot_addrs=frozenset(),
+    slow_addrs=frozenset(),
+    max_workers=1,
+    large_bytes=LARGE_CHUNK_O0_BYTES,
+):
+    """Build compile jobs, object list, and tier counts for translated C sources."""
+    need_scan = bool(hot_addrs or slow_addrs)
+    cache_path = os.path.join(obj_dir, "tier_scan_cache.json") if (need_scan and obj_dir) else ""
+    scan_cache = {}
+    if cache_path and os.path.isfile(cache_path):
+        try:
+            with open(cache_path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                scan_cache = loaded
+        except (OSError, ValueError):
+            scan_cache = {}
+    cache_dirty = False
+    cache_lock = threading.Lock()
+
+    def _defined_for(src):
+        nonlocal cache_dirty
+        if not os.path.isfile(src):
+            return frozenset()
+        st = os.stat(src)
+        key = f"{os.path.basename(os.path.dirname(src))}/{os.path.basename(src)}"
+        with cache_lock:
+            entry = scan_cache.get(key)
+        if isinstance(entry, list) and len(entry) == 3 and entry[0] == st.st_mtime_ns and entry[1] == st.st_size:
+            return frozenset(entry[2])
+        addrs = scan_defined_addrs(src)
+        with cache_lock:
+            scan_cache[key] = [st.st_mtime_ns, st.st_size, sorted(addrs)]
+            cache_dirty = True
+        return addrs
+
+    def _resolve(src):
+        base = os.path.basename(src)
+        if base.startswith("m1_rec_"):
+            return replace_opt_flag(base_flags, "-O2"), "O2(m1)"
+        is_rec = base.startswith("rec_")
+        defined = None
+        if os.path.isfile(src):
+            if slow_addrs and is_rec:
+                defined = _defined_for(src)
+                if defined & slow_addrs:
+                    return replace_opt_flag(base_flags, "-O0"), "O0(slow)"
+            if os.path.getsize(src) >= large_bytes:
+                return replace_opt_flag(base_flags, "-O0"), "O0(large)"
+            if hot_addrs and is_rec:
+                if defined is None:
+                    defined = _defined_for(src)
+                if defined & hot_addrs:
+                    return replace_opt_flag(base_flags, "-O2"), "O2(hot)"
+        return list(base_flags), ""
+
+    if need_scan and max_workers > 1 and len(gen_srcs) > 16:
+        with cf.ThreadPoolExecutor(max_workers=max_workers) as ex:
+            resolved = list(ex.map(_resolve, gen_srcs))
+    else:
+        resolved = [_resolve(src) for src in gen_srcs]
+
+    if cache_dirty and cache_path and os.path.isdir(obj_dir):
+        tmp_cache = cache_path + ".tmp"
+        try:
+            with open(tmp_cache, "w", encoding="utf-8") as f:
+                json.dump(scan_cache, f)
+            os.replace(tmp_cache, cache_path)
+        except OSError:
+            pass
+
+    jobs = []
+    objs = []
+    counts = {"hot": 0, "slow": 0, "large": 0, "m1": 0, "baseline": 0}
+    for src, (use_flags, note) in zip(gen_srcs, resolved, strict=True):
+        tag = os.path.basename(os.path.dirname(src))
+        dst = os.path.join(obj_dir, f"{tag}_{os.path.basename(src)}.o")
+        jobs.append((compiler, use_flags, src, dst, True, 0.0, note))
+        objs.append(dst)
+        if note == "O2(hot)":
+            counts["hot"] += 1
+        elif note == "O0(slow)":
+            counts["slow"] += 1
+        elif note == "O0(large)":
+            counts["large"] += 1
+        elif note == "O2(m1)":
+            counts["m1"] += 1
+        else:
+            counts["baseline"] += 1
+    return jobs, objs, counts
+
+
+def is_obj_cached(src, dst, want_opt, allow_o0_fallback, dep_mtime):
+    """Check mtime and optimization-tier sidecar so tier promotions/demotions recompile cleanly."""
+    if not (
         os.path.exists(dst)
         and os.path.getmtime(dst) >= max(os.path.getmtime(src), dep_mtime)
         and os.path.getsize(dst) > 0
     ):
-        return (src, 0, "", "cached")
+        return False
+    if not allow_o0_fallback:
+        return True
+    opt_stamp = dst + ".opt"
+    if not os.path.exists(opt_stamp):
+        return False
+    try:
+        with open(opt_stamp, encoding="utf-8") as f:
+            return f.read().strip() == want_opt
+    except OSError:
+        return False
+
+
+def write_opt_stamp(dst, opt):
+    with open(dst + ".opt", "w", encoding="utf-8") as f:
+        f.write(opt + "\n")
+
+
+def compile_one(args):
+    compiler, flags, src, dst, allow_o0_fallback, dep_mtime, *rest = args
+    note = rest[0] if rest else ""
     use_flags = list(flags)
-    note = ""
-    base = os.path.basename(src)
-    if base.startswith("m1_rec_"):
-        # Protector VM uses direct-threaded tail calls; -O2 enables sibling tail-call optimization.
-        use_flags = ["-O2" if x in ("-O0", "-O1") else x for x in use_flags]
-    elif allow_o0_fallback and os.path.getsize(src) >= 3_500_000:
-        use_flags = ["-O0" if x in ("-O1", "-O2") else x for x in use_flags]
-        note = "O0(large)"
+    want_opt = extract_opt_flag(use_flags)
+    if is_obj_cached(src, dst, want_opt, allow_o0_fallback, dep_mtime):
+        return (src, 0, "", "cached")
     cmd = [compiler] + use_flags + ["-c", src, "-o", dst]
     try:
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=240)
+        if r.returncode == 0 and allow_o0_fallback:
+            write_opt_stamp(dst, want_opt)
         return (src, r.returncode, r.stdout, note)
     except subprocess.TimeoutExpired:
-        if allow_o0_fallback:
-            use_flags = ["-O0" if x in ("-O1", "-O2") else x for x in use_flags]
-            r = subprocess.run([compiler] + use_flags + ["-c", src, "-o", dst], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
+        if allow_o0_fallback and want_opt != "-O0":
+            use_flags = replace_opt_flag(use_flags, "-O0")
+            r = subprocess.run(
+                [compiler] + use_flags + ["-c", src, "-o", dst],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                timeout=300,
+            )
+            if r.returncode == 0:
+                write_opt_stamp(dst, "-O0")
             return (src, r.returncode, r.stdout, "O0(timeout)")
         return (src, 124, "compile timed out", "timeout")
 
@@ -426,11 +640,11 @@ def main():
         "shims_libm_str.c", "shims_sys.c", "shims_proc.c", "shims_io.c",
         "shims_android.c", "shims_audio.c", "shims_misc.c", "shims_vulkan.c",
         "shims_window.c", "inflate.c", "jni.c", "jni_table.c", "wzmnet.c",
-        "settings.c", "console.c", "gfx_settings.c", "overlay_vk.c", "bc7_encode.c", "fsr4.c",
+        "settings.c", "console.c", "gfx_settings.c", "overlay_vk.c", "sl_pool.c", "bc7_encode.c", "fsr4.c",
         os.path.join("fsr", "fsr_cpu.c"),
     ]
     if tid != "4.5.2":
-        rt_c_files += ["lab_offline.c", "sl_pool.c"]
+        rt_c_files += ["lab_offline.c"]
 
     rt_headers = (
         glob.glob(os.path.join(REPO, "runtime", "*.h"))
@@ -448,7 +662,7 @@ def main():
         objs.append(dst)
 
     if tid == "4.5.2":
-        for rel in ("hooks_452.c", "match_452.c", "stubs_452.c"):
+        for rel in ("hooks_452.c", "match_452.c", "bots_452.c", "stubs_452.c"):
             src = os.path.join(target_dir, rel)
             dst = os.path.join(rt_obj_dir, "t452_" + rel + ".o")
             jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
@@ -502,16 +716,27 @@ def main():
                 os.path.join(mdir, f"m{m}_imports_table.c"),
             ]
 
-    gjobs = []
-    for src in gen_srcs:
-        tag = os.path.basename(os.path.dirname(src))
-        dst = os.path.join(obj_dir, f"{tag}_{os.path.basename(src)}.o")
-        gjobs.append((cc, gen_cflags, src, dst, True, 0.0))
-        objs.append(dst)
+    hot_addrs, slow_addrs = load_target_tiers(target_dir, target_cfg)
+    gjobs, gen_objs, tier_counts = plan_translated_jobs(
+        cc,
+        gen_cflags,
+        gen_srcs,
+        obj_dir,
+        hot_addrs=hot_addrs,
+        slow_addrs=slow_addrs,
+        max_workers=a.jobs,
+    )
+    objs.extend(gen_objs)
 
     t1 = time.time()
     done, failed = 0, 0
-    print(f"[build] Compiling {len(gjobs)} translated C files ({opt_flag}, {a.jobs} workers)...", flush=True)
+    print(
+        f"[build] Compiling {len(gjobs)} translated C files "
+        f"(baseline {opt_flag}: {tier_counts['baseline']}, hot -O2: {tier_counts['hot']}, "
+        f"slow -O0: {tier_counts['slow']}, large -O0: {tier_counts['large']}, "
+        f"m1 -O2: {tier_counts['m1']}; {a.jobs} workers)...",
+        flush=True,
+    )
     with cf.ThreadPoolExecutor(max_workers=a.jobs) as ex:
         futs = [ex.submit(compile_one, j) for j in gjobs]
         for fut in cf.as_completed(futs):
@@ -522,6 +747,8 @@ def main():
                 print(f"[ERROR] {src}:\n{out[:1500]}", flush=True)
                 if failed >= 5:
                     return 1
+            if note and note not in ("cached", "O2(m1)"):
+                print(f"[build] {os.path.basename(src)}: {note}", flush=True)
             if done % 100 == 0 or done == len(gjobs):
                 print(f"[build] translated {done}/{len(gjobs)} ({time.time() - t1:.1f}s)", flush=True)
     if failed:

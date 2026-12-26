@@ -1,0 +1,27 @@
+# Script-string text accesses for Warzone Mobile 4.5.2 (build 22729281).
+# Each site forms string text address `node + 0x14` inside the SL FixedHeap (0xcdcc480).
+# arm64rec.py appends `xD = rt_sl_translate(xD)` after each instruction so strings whose
+# text runtime/sl_pool.c spills to external heap are read and written transparently.
+# <address> <instruction word> <destination register>
+3c8c650 91005340 0  # add x0, x26, #0x14
+3c8c6f0 91005340 0  # add x0, x26, #0x14
+3c8c8d0 91005000 0  # add x0, x0, #0x14
+3c8cc94 91005333 19  # add x19, x25, #0x14
+3c8cc9c 91005354 20  # add x20, x26, #0x14
+3c8cd3c 91005354 20  # add x20, x26, #0x14
+3c8ce4c 91005260 0  # add x0, x19, #0x14
+3c8ced4 91005278 24  # add x24, x19, #0x14
+3c8d158 91005320 0  # add x0, x25, #0x14
+3c8d294 910052a0 0  # add x0, x21, #0x14
+3c8d2dc 910052e1 1  # add x1, x23, #0x14
+3c8d314 910052b8 24  # add x24, x21, #0x14
+3c8d53c b8414528 9  # ldr w8, [x9], #0x14
+3c8d694 910052c0 0  # add x0, x22, #0x14
+3c8d6dc 91005301 1  # add x1, x24, #0x14
+3c8d714 910052d9 25  # add x25, x22, #0x14
+3c8dc28 91005261 1  # add x1, x19, #0x14
+3c8dc6c 91005340 0  # add x0, x26, #0x14
+3c8e9bc 91005120 0  # add x0, x9, #0x14
+3c8eac8 910052a2 2  # add x2, x21, #0x14
+3c8ecf8 91005100 0  # add x0, x8, #0x14
+3c8f37c 38414ec8 22  # ldrb w8, [x22, #0x14]!

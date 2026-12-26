@@ -29,9 +29,22 @@ static int64_t do_futex(uint64_t uaddr, int op, uint32_t val, uint64_t timeout) 
     int cmd = op & 0x7f;                                  /* strip FUTEX_PRIVATE_FLAG / CLOCK_REALTIME */
 #ifdef _WIN32
     if (cmd == 0 || cmd == 9) {                           /* WAIT / WAIT_BITSET */
-        DWORD ms = INFINITE;
-        if (timeout) ms = (DWORD)((int64_t)ld64(timeout) * 1000 + (int64_t)ld64(timeout + 8) / 1000000);
         if (__atomic_load_n((uint32_t *)HP(uaddr), __ATOMIC_SEQ_CST) != val) return -LX_EAGAIN;
+        DWORD ms = INFINITE;
+        if (timeout) {
+            int64_t sec = (int64_t)ld64(timeout), ns = (int64_t)ld64(timeout + 8);
+            if (cmd == 9) {   /* WAIT_BITSET takes a deadline, on CLOCK_REALTIME only with FUTEX_CLOCK_REALTIME */
+                struct timespec now;
+                clock_gettime((op & 256) ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now);
+                sec -= (int64_t)now.tv_sec;
+                ns -= (int64_t)now.tv_nsec;
+            }
+            if (sec > 1000000000) sec = 1000000000;   /* "forever" timeouts must not overflow the nanosecond count */
+            int64_t left_ns = sec < -1 ? 0 : sec * 1000000000 + ns;
+            if (left_ns <= 0) return -LX_ETIMEDOUT;
+            int64_t left_ms = (left_ns + 999999) / 1000000;
+            ms = left_ms >= (int64_t)(INFINITE - 1) ? (INFINITE - 1) : (DWORD)left_ms;
+        }
         return WaitOnAddress(HP(uaddr), &val, 4, ms) ? 0 : -LX_ETIMEDOUT;
     }
     if (cmd == 1 || cmd == 10) {                          /* WAKE / WAKE_BITSET */

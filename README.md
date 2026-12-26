@@ -6,34 +6,40 @@ Open-source, version-decoupled static recompiler and cross-platform native runti
 
 ## Highlights
 
-- **100% open-source pipeline**: AArch64-to-C static translator (`recompiler/`), cross-platform runtime (`runtime/`), version-specific target definitions (`targets/<version>/`), and offline asset tools (`tools/`).
-- **Unmodified official APK support**: Auto-detects the game build via SHA-256 / ELF GNU Build-ID (`tools/target_detect.py`). Supports final release **4.5.2.22729281** (primary target, verified end-to-end) and **3.10.0.19854920** (reference target).
+- **100% open-source pipeline**: Version-agnostic AArch64-to-C static translator (`recompiler/`), cross-platform native runtime (`runtime/`), version-specific target manifests and hooks (`targets/<version>/`), and offline asset tools (`tools/`).
+- **Unmodified official APK support**: Auto-detects the game build via SHA-256 and ELF GNU Build-ID (`tools/target_detect.py`). Supports final release **4.5.2.22729281** (primary target, verified end-to-end) and **3.10.0.19854920** (reference target). See [`docs/targets.md`](docs/targets.md).
 - **Cross-platform native execution**:
-  - **macOS (Apple Silicon / Intel)**: Native Vulkan via MoltenVK + SDL2 + hardware ASTC on Apple Silicon + automatic Metal3 Argument Buffer bindless SPIR-V compatibility.
+  - **macOS 14.4+ (Apple Silicon / Intel)**: Native Vulkan via MoltenVK + SDL2 + Retina HiDPI swapchain + hardware ASTC on Apple Silicon + automatic Metal3 Argument Buffer bindless SPIR-V rewrite + native `os_sync_wait_on_address` futexes.
   - **Linux (x86_64 / arm64)**: Native Vulkan + SDL2 + ASTC decode.
-  - **Windows (x86_64)**: Native Vulkan + Win32 + XInput/KBM via `llvm-mingw`.
+  - **Windows (x86_64)**: Native Vulkan + Win32 + XInput/KBM via `llvm-mingw` + fixed `do_futex` bitset wake handling.
 - **Full 4.5.2 offline gameplay & PC UX**:
-  - Local offline CDNi responder & streamed asset cache (zero Activision server dependency).
-  - Offline fence skip, local profile stats binding, 3-layer unlock-all (weapons, attachments, camos, operators, skins, perks, streaks, equipment), and starter loadout seeding.
-  - Local match hosting (Nuketown, Crash, Shipment, Hardhat, Downtown, Rebirth, Verdansk) with loopback packet routing, Demonware `bdNet` LAN mode, and native AI bot spawning.
-  - Native PC keyboard/mouse & gamepad support, live graphics Dvar controls (Native resolution preset, uncapped FPS, SMAA, CAS, 16x Aniso), 3rd-person camera toggle, and quick-launch hotkeys.
+  - **CDNi & boot stability**: Local offline CDNi responder and streamed asset cache with reliable cold-boot progression past `state=20` to `state=24(Idle)` and zero Activision server dependency.
+  - **Native PC controls**: Foreground 1:1 mouse aim with yaw/pitch clamping, `Esc` pause menu with clean cursor release/recapture, KBM HUD text prompts, and virtual/native gamepad movement support without KBM regression.
+  - **All 7 MP maps & Battle Royale**: Play `nuketown`, `crash`, `shipment` (`slaughterhouse`), `hardhat`, `downtown`, `rebirth`, and `verdansk` with single-PID multi-map switching, plus full **Verdansk** (`vanilla`) and **Rebirth Island** (`resurgence`) Battle Royale (fixed squad drops, armed bot starter loadouts, bot death weapon drops, downed protection, and clean BR exit back to the 3D lobby).
+  - **Cross-platform Vulkan Overlay & Visuals**: Pure-Vulkan `F10` Interactive Menu (`Graphics`, `Play` / Match Hub, and `LAN` tabs) and `Shift+F12` Performance HUD (FPS, frametime graph, CPU, RSS, swapchain/3D resolution) on macOS, Linux, and Windows; Retina HiDPI support; 19 INI-driven graphics Dvars (`wzm_settings.ini`) with default 16x anisotropic filtering; and Console HUD (`hud_style=console`) hiding mobile touch overlays.
+  - **Survival Wave Mode & BO6 Buy Station**: Embedded Lua survival director (`wzmSurvival.lua`) with wave progression, scaling, and kill/wave cash rewards, paired with the `[B]` BO6 Buy Station (`wzmShop.lua`) for weapons, equipment, and killstreaks.
+  - **4.5.2 LAN Multiplayer (WIP)**: All 5 LAN hooks, 2 partystate code patches, POSIX `getifaddrs`, native SystemLink `PartyJoin` (`members=2`), `SV_DirectConnect`, UDP `28960-28999` transport, and the `F10` Overlay LAN tab are implemented; inbound remote `netchan` server-channel delivery remains WIP/open (see [`docs/runbooks.md`](docs/runbooks.md#7-452-lan-multiplayer-status-and-diagnostics)).
+  - **Performance & Human-like Bots**: Multi-core `engine_workers` scaling, lock-free `_Thread_local` `rt_emutls` fast path, compact `sl_pool` string-list pooling, tiered `-O2`/`-O0` compilation (`hot_functions.txt` / `slow_files.txt`), and toggleable Human-like Bots (`[bots] humanlike=1/0`). See the [4.5.2 Before/After Benchmark](docs/runbooks.md#9-452-beforeafter-performance-benchmark) in `docs/runbooks.md`.
 
 ## Repository Layout
 
-- `recompiler/`: Version-agnostic AArch64-to-C static translator (`arm64rec.py`, `elfmodel.py`, `build.py`).
-- `runtime/`: Cross-platform Android/Bionic/POSIX/JNI/Vulkan/SDL2/Audio/ASTC/FSR runtime.
-- `targets/4.5.2/`: Build `4.5.2.22729281` manifest (`target.json`), hooks (`hooks.txt`, `insn_hooks.txt`, `known_entries.txt`), offline bridge (`hooks_452.c`), and local match/bot/graphics engine (`match_452.c`).
-- `targets/3.10/`: Build `3.10.0.19854920` reference target manifest, hooks, patches, and Lua scripts.
+- `recompiler/`: Version-agnostic AArch64-to-C static translator (`arm64rec.py`, `elfmodel.py`, `build.py`) and build-time external Lua header generator (`gen_lab_lua.py`).
+- `runtime/`: Cross-platform Android/Bionic/POSIX/JNI/Vulkan/SDL2/Audio/ASTC/FSR runtime, INI graphics router (`gfx_settings.c`), pure-Vulkan 2D overlay (`overlay_vk.c`), compact `sl_pool.c`, and UDP LAN transport (`wzmnet.c`).
+- `targets/4.5.2/`: Build `4.5.2.22729281` manifest (`target.json`), hook/patch/tier tables (`hooks.txt`, `insn_hooks.txt`, `code_patches.txt`, `known_entries.txt`, `sl_access_sites.txt`, `hot_functions.txt`, `slow_files.txt`), offline bridge (`hooks_452.c`), local match/BR/Survival/LAN/Dvar engine (`match_452.c`), Human-like Bots (`bots_452.c`), and Lua scripts (`lua/wzmSurvival.lua`, `lua/wzmShop.lua`).
+- `targets/3.10/`: Build `3.10.0.19854920` reference target manifest, hooks, patches, tiered compile lists (`hot_functions.txt`, `slow_files.txt`), and Lua scripts.
 - `tools/`:
-  - `build_wzm.py`: Unified cross-platform builder (macOS / Linux / Windows) accepting any `.apkm`/`.apks`/`.apk`.
+  - `build_wzm.py`: Unified cross-platform builder (macOS / Linux / Windows) with tiered `-O2`/`-O0` compilation and optional `--dev` diagnostic builds.
+  - `build_452_macos.py`: Incremental macOS arm64 builder for 4.5.2 with tiered `-O2`/`-O0` compilation and `--dev` support.
   - `target_detect.py`: Identifies target version from any APK bundle or `.so`.
   - `decode_cdn.py`: Pure-Python decoder for 3.10 `ENCRYPT_COMPRESS` manifests and 4.5.2 `ECCm` `meta_archive` packages.
   - `cdn_backup.py`: Multi-threaded downloader & SHA-1 verifier for CDNi shards and streamed `*_cdn.xpak` assets.
-  - `gen_mod_bridge.py`: Generates cross-module PLT forwarding bridges (`libgame.so` ↔ `libc++_shared.so` / `libvmpc.so` / `libeevsdgz.so`).
+  - `gen_mod_bridge.py`: Generates cross-module PLT forwarding bridges (`libgame.so` <-> `libc++_shared.so` / `libvmpc.so` / `libeevsdgz.so`).
+  - `gen_target_matrix.py`: Regenerates `docs/targets.md` from `targets/*/target.json`.
+  - `scrub_log.py`: Redacts local paths, IPs, emails, and tokens from `wzm_log.txt` before sharing.
 
 ## Prerequisites
 
-- **macOS** 14.4 or later:
+- **macOS** 14.4 or later (`os_sync_wait_on_address` futex support):
   ```sh
   brew install llvm sdl2 molten-vk vulkan-loader pkg-config python
   ```
@@ -63,7 +69,7 @@ python3 tools/cdn_backup.py --manifest ./meta_out/manifest.json --out /path/to/c
 
 ### 3. Recompile and build natively
 
-Place `--out` on a drive with at least ~10 GB free space (outside this git repo):
+Place `--out` on a drive with at least ~10 GB free space (outside this git repo). Default builds compile in Release mode (`-DWZM_RELEASE`) with tiered `-O2` (hot chunks) / `-O1` (baseline) / `-O0` (oversized slow chunks); pass `--dev` to include diagnostic screenshot capture:
 
 ```sh
 python3 tools/build_wzm.py \
@@ -83,35 +89,43 @@ python3 tools/build_wzm.py \
 C:\path\to\wzm-build\run\launch.bat
 ```
 
-## Controls & Hotkeys (4.5.2)
+## Controls, Hotkeys & Configuration (4.5.2)
 
 | Input / Trigger | Action |
 |---|---|
-| `WASD` + Mouse / Gamepad | Native PC movement & look (configurable in `wzm_settings.ini`) |
-| `F6` | Quick-launch offline **Nuketown TDM** (5 enemy + 2 ally AI bots) |
-| `F7` | Quick-launch offline **Crash TDM** |
-| `F8` | Quick-launch offline **Shipment TDM** |
+| `WASD` + Mouse / Gamepad | Native 1:1 PC movement & look (`Alt` frees cursor; keybinds configurable in `wzm_settings.ini`) |
+| `Esc` | Close active `F10` overlay (without opening game pause behind it), or toggle in-match Pause menu with cursor release |
+| `F10` | Toggle cross-platform **Interactive Vulkan Menu** (`Graphics`, `Play` / Match Hub, and `LAN` tabs) |
+| `Shift+F12` | Toggle cross-platform **Vulkan Performance HUD** (FPS, frametime sparkline, CPU %, RSS MB, swapchain & 3D resolution) |
+| `B` | Open/close **BO6 Buy Station** in Survival Wave mode (weapons, equipment, killstreaks) |
+| `F6` / `F7` / `F8` | Quick-launch offline **Nuketown** / **Crash** / **Shipment** TDM (5 enemy + 2 ally AI bots) |
 | `F9` | Toggle **3rd-Person Camera** |
-| `F10` | Open **Advanced Graphics** settings |
 | `F11` | Toggle **Fullscreen** |
-| `Shift+F12` | Toggle **Performance Overlay** (Windows) |
-| `WZM_AUTO_PLAY=map:mode:enemies:allies:diff` | Auto-launch offline match once main menu loads (e.g. `nuketown:tdm:5:2:2`) |
-| `wzm_play.flag` | Write `<map> <mode> <enemies> <allies> <diff>` into run dir to launch live |
+| `WZM_AUTO_PLAY=map:mode:enemies:allies:diff` | Auto-launch offline match once main menu reaches `state=24(Idle)` (e.g. `nuketown:tdm:5:2:2`, `verdansk:br:12:1:2`, `nuketown:survival:6:0:1`) |
+| `wzm_play.flag` | Write `<map> <mode> <enemies> <allies> <diff>` or `lobby` into run dir to switch matches live |
+| `WZM_LAN_ROLE` / `wzm_lan.flag` | Trigger LAN commands (`host`, `scan`, `join <ip>`, `leave`) on UDP `28960-28999` (inbound remote `netchan` delivery WIP) |
 
 Supported 4.5.2 maps: `nuketown`, `crash`, `shipment` (`slaughterhouse`), `hardhat`, `downtown`, `rebirth`, `verdansk`.
-Supported modes: `tdm`, `domination`, `hardpoint`, `kc` (`kill_confirmed`), `sd`, `frontline`.
-Bot difficulty (`diff`): `0` Recruit, `1` Regular, `2` Hardened, `3` Veteran.
+Supported modes: `tdm`, `domination`, `hardpoint`, `kc` (`kill_confirmed`), `sd`, `frontline`, `br` (Verdansk `vanilla` / Rebirth `resurgence`), `survival` (Wave mode + BO6 Shop).
+Bot difficulty (`diff`): `0` Recruit, `1` Regular, `2` Hardened, `3` Veteran. Toggle Human-like Bots in `wzm_settings.ini` with `[bots] humanlike=1` (or `0` for unmodified native AI).
+
+## Documentation & Benchmarks
+
+- [`docs/architecture.md`](docs/architecture.md): Pipeline overview, version-agnostic module boundaries, and runtime/target subsystems.
+- [`docs/runbooks.md`](docs/runbooks.md): Troubleshooting, tiered builds, honest LAN status, `wzm_settings.ini` tuning, and the [4.5.2 Before/After Performance Benchmark](docs/runbooks.md#9-452-beforeafter-performance-benchmark).
+- [`docs/targets.md`](docs/targets.md): Auto-generated matrix of supported target builds and manifest assets.
 
 ## Platform Notes
 
 - **Native Vulkan (Windows / Linux)**: Supports `SPV_EXT_descriptor_indexing` unbounded descriptor arrays directly without SPIR-V rewriting.
-- **macOS (Apple Silicon / MoltenVK 1.4.x)**: Verified end-to-end on Apple M3 with zero MoltenVK errors, zero pipeline failures, and zero `VK_ERROR_DEVICE_LOST`:
+- **macOS 14.4+ (Apple Silicon / MoltenVK 1.4.x)**: Verified end-to-end on Apple Silicon with zero MoltenVK errors, zero pipeline failures, and zero `VK_ERROR_DEVICE_LOST`:
+  - Enables `SDL_WINDOW_ALLOW_HIGHDPI` for Retina 2x swapchains (e.g. `2876x1616` swapchain / `2720x1536` 3D scene) and defaults sampler anisotropy to 16x.
   - Exposes Apple Silicon Metal Tier 2 Argument Buffer descriptor limits (`maxDescriptorSetSampledImages = 500000`) so the engine builds its full bindless descriptor set layout (`set=1`, 173 bindings).
   - Automatically rewrites top-level descriptor `OpTypeRuntimeArray` declarations to `OpTypeArray[N]` matching the exact `descriptorCount` declared per binding in `vkCreateDescriptorSetLayout` (`137216` for 4.5.2 `b=306`, `208896` for 3.10 `b=294`).
   - Advertises `VK_FORMAT_R8G8B8A8_UNORM` and hardware-blits `RGBA8 -> BGRA8` onto an opaque `CAMetalLayer` created on the AppKit main thread for accurate colors and full-screen compositing.
-- **4.5.2 Native AI Bots**: Spawns native AI bots (`SV_AddBot` + `SV_DirectConnect` + `sendGame` + `enterWorld` + team assignment + difficulty scaling) for full offline TDM/objective matches (default 5 enemies + 2 allies).
+  - Uses native `os_sync_wait_on_address` futex waits in `runtime/shims_sys.c` for reliable CDNi boot and low-overhead synchronization.
 
 ## Legal & Credits
 
 - Static recompiler architecture inspired by and built alongside upstream open-source research from `Warzone-Mobile-Recompiled` and `Pixelgamer4k/WZM-4.5.2-offline-source`.
-- All Call of Duty® / Warzone™ Mobile trademarks, binaries, and game assets remain the property of Activision Publishing, Inc.
+- All Call of Duty / Warzone Mobile trademarks, binaries, and game assets remain the property of Activision Publishing, Inc.

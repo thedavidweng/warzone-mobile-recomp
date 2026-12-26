@@ -1771,7 +1771,7 @@ static uint64_t rt_now_us(void) {
  * [perf] ui_async) free out of order and overflow it: "Memory Error: 12202 - 16" (0x171f040), seen on Worker4 while it
  * ran Lua during zone loading. Each such thread gets a stack of its own here (LIFO within the thread). The engine's
  * workers 0/1 and every other thread keep the engine's stack. WZM_PRIVATE_PMEM=0 / [debug] lui_stack=0 turn it off. */
-static __thread int lui_job_thread = 0, wx_extra_thread = 0, pstk_idx = -1;
+static __thread int lui_job_thread = 0, wx_extra_thread = 0, wx_extra_idx = -1, pstk_idx = -1;
 #define PSTK_N 8
 #define PSTK_SIZE (8ull << 20)
 static struct { uint8_t *base; volatile uint64_t top; } pstk[PSTK_N];
@@ -1816,22 +1816,26 @@ static const int wx_ctx[WX_MAX] = { 39, 40, 41, 42 };
 static uint8_t wx_ev[WX_MAX][0x60] __attribute__((aligned(64)));
 static char wx_name[WX_MAX][16] = { "Worker2", "Worker3", "Worker4", "Worker5" };
 static volatile int wx_spawned = 0;
+static volatile int g_wx_registered = 0;
 static int wx_want(void) {                         /* wanted active worker count, 2..6 (2 = the engine's own) */
-    static int v = -1; static uint32_t next = 0;
+    static int v = -1, sgen = -1; static uint32_t next = 0;
+    extern int rt_settings_gen(void);
+    int g = rt_settings_gen();
 #ifdef _WIN32
     uint32_t now = GetTickCount(); SYSTEM_INFO si; GetSystemInfo(&si); int ncpu = (int)si.dwNumberOfProcessors;
 #else
     uint32_t now = (uint32_t)time(NULL) * 1000u; int ncpu = (int)sysconf(_SC_NPROCESSORS_ONLN);
 #endif
-    if (v < 0 || (int32_t)(now - next) >= 0) {
+    if (v < 0 || g != sgen || (int32_t)(now - next) >= 0) {
         extern int rt_setting_int(const char *, const char *, int);
         const char *e = getenv("WZM_ENGINE_WORKERS");
-        int n = e ? atoi(e) : rt_setting_int("perf", "engine_workers", 6);
+        int def_w = __atomic_load_n(&g_wx_registered, __ATOMIC_ACQUIRE) ? 4 : 6;
+        int n = e ? atoi(e) : rt_setting_int("perf", "engine_workers", def_w);
         if (n < 2) n = 2;
         if (n > 2 + WX_MAX) n = 2 + WX_MAX;
         if (ncpu < n + 2) n = ncpu - 2 < 2 ? 2 : ncpu - 2;   /* leave the main thread and one more core free */
         if (!wx_spawned && n > 2) n = 2;           /* no extra threads (spawn failed or not yet): engine default */
-        v = n; next = now + 1000;
+        v = n; sgen = g; next = now + 1000;
     }
     return v;
 }
@@ -1865,13 +1869,141 @@ static void wx_event(Ctx *c, int idx, uint64_t fn) {   /* guest event call on ex
     memcpy(c->x, sv, sizeof sv);
 }
 
+/* Version-agnostic target-registered engine_workers support (used by targets that register RtWorkersConfig). */
+static RtWorkersConfig g_wx_cfg;
+static uint64_t g_wx_futex_ev[WX_MAX] __attribute__((aligned(64)));
+
+void rt_workers_register(const RtWorkersConfig *cfg) {
+    if (!cfg || !cfg->worker_fn || !cfg->thread_spawn || !cfg->desc_table) return;
+    g_wx_cfg = *cfg;
+    __atomic_store_n(&g_wx_registered, 1, __ATOMIC_RELEASE);
+}
+
+void rt_workers_on_boot(Ctx *c) {
+    if (!__atomic_load_n(&g_wx_registered, __ATOMIC_ACQUIRE) || wx_spawned) return;
+    extern int rt_setting_int(const char *, const char *, int);
+    const char *e = getenv("WZM_ENGINE_WORKERS");
+    int n = e ? atoi(e) : rt_setting_int("perf", "engine_workers", 4);
+    if (n <= 2) return;
+    uint64_t sv[31]; memcpy(sv, c->x, sizeof sv); uint64_t lr = c->x[30];
+    uint64_t w0 = IMG(g_wx_cfg.desc_table) + 2ull * g_wx_cfg.desc_stride;
+    int ok = 0;
+    for (int i = 0; i < WX_MAX; i++) {
+        if (g_wx_cfg.use_futex_wake) {
+            __atomic_store_n(&g_wx_futex_ev[i], 0ull, __ATOMIC_RELEASE);
+        } else if (g_wx_cfg.event_init_fn) {
+            c->x[0] = 0; c->x[1] = 0; c->x[2] = (uint64_t)(uintptr_t)wx_ev[i]; c->x[30] = 0;
+            rt_call(c, IMG(g_wx_cfg.event_init_fn));
+        }
+        uint64_t d = IMG(g_wx_cfg.desc_table) + (uint64_t)g_wx_cfg.ctx_ids[i] * g_wx_cfg.desc_stride;
+        st64(d + 8, (uint64_t)(uintptr_t)wx_name[i]);
+        if (g_wx_cfg.desc_copy_len > 0) {
+            memcpy(HP(d + g_wx_cfg.desc_copy_off), HP(w0 + g_wx_cfg.desc_copy_off), g_wx_cfg.desc_copy_len);
+        }
+        c->x[0] = d; c->x[1] = IMG(g_wx_cfg.worker_fn); c->x[2] = 1; c->x[30] = 0;
+        rt_call(c, IMG(g_wx_cfg.thread_spawn));
+        if (c->x[0] & 1) ok++;
+        else fprintf(stderr, "[workers] could not start extra worker %d (context %d)\n", i + 2, g_wx_cfg.ctx_ids[i]);
+    }
+    memcpy(c->x, sv, sizeof sv); c->x[30] = lr;
+    if (ok == WX_MAX) {
+        wx_spawned = 1;
+        fprintf(stderr, "[workers] %d extra engine workers started (contexts %d, %d, %d, %d); active count follows [perf] engine_workers = %d\n",
+                WX_MAX, g_wx_cfg.ctx_ids[0], g_wx_cfg.ctx_ids[1], g_wx_cfg.ctx_ids[2], g_wx_cfg.ctx_ids[3], n);
+        fflush(stderr);
+    }
+}
+
+void rt_workers_on_frame(Ctx *c) {
+    (void)c;
+    if (!__atomic_load_n(&g_wx_registered, __ATOMIC_ACQUIRE) || !g_wx_cfg.dvar_got) return;
+    int n = wx_want();
+    uint64_t slot = ld64(IMG(g_wx_cfg.dvar_got));
+    if (!slot || IsBadReadPtr((void *)(uintptr_t)slot, 8)) return;
+    uint64_t node = ld64(slot);
+    if (!node || IsBadWritePtr((void *)(uintptr_t)(node + 0x28), 0x18)) return;
+    static int raised = 0;
+    if (n > 2 && (int32_t)ld32(node + 0x28) != n) {
+        st32(node + 0x28, (uint32_t)n);
+        st32(node + 0x38, (uint32_t)n);
+        raised = 1;
+    } else if (n <= 2 && raised && (int32_t)ld32(node + 0x28) > 2) {
+        st32(node + 0x28, 2);
+        st32(node + 0x38, 2);
+        raised = 0;
+    }
+}
+
+int rt_workers_on_entry(Ctx *c) {
+    if (!__atomic_load_n(&g_wx_registered, __ATOMIC_ACQUIRE)) return 0;
+    for (int i = 0; i < WX_MAX; i++) {
+        if ((uint32_t)c->x[0] == (uint32_t)g_wx_cfg.ctx_ids[i]) {
+            c->x[0] = (uint64_t)(4 + i);
+            wx_extra_thread = 1;
+            wx_extra_idx = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int rt_workers_extra_index(void) { return wx_extra_idx; }
+
+int rt_workers_on_wake(Ctx *c, int op) {
+    if (!__atomic_load_n(&g_wx_registered, __ATOMIC_ACQUIRE)) return 0;
+    int idx = (int32_t)c->x[0];
+    if (idx < 2) return 0;
+    if (idx >= 2 + WX_MAX || !wx_spawned) return 1;
+    if (g_wx_cfg.use_futex_wake) {
+        uint64_t *ev = &g_wx_futex_ev[idx - 2];
+        if (op == 0) { /* wait */
+            __atomic_add_fetch((volatile uint32_t *)HP(IMG(g_wx_cfg.sleep_cnt)), 1, __ATOMIC_SEQ_CST);
+            uint64_t prev = __atomic_fetch_and(ev, ~1ull, __ATOMIC_ACQ_REL);
+            if (!(prev & 1ull) && g_wx_cfg.wake_wait_fn) {
+                uint64_t sv[31]; memcpy(sv, c->x, sizeof sv);
+                c->x[0] = (uint64_t)(uintptr_t)ev; c->x[30] = 0;
+                rt_call(c, IMG(g_wx_cfg.wake_wait_fn));
+                memcpy(c->x, sv, sizeof sv);
+            }
+            __atomic_sub_fetch((volatile uint32_t *)HP(IMG(g_wx_cfg.sleep_cnt)), 1, __ATOMIC_SEQ_CST);
+        } else if (op == 1) { /* set */
+            uint64_t prev = __atomic_fetch_or(ev, 1ull, __ATOMIC_ACQ_REL);
+            if ((prev >> 32) != 0 && g_wx_cfg.wake_set_fn) {
+                uint64_t sv[31]; memcpy(sv, c->x, sizeof sv);
+                c->x[0] = (uint64_t)(uintptr_t)ev; c->x[30] = 0;
+                rt_call(c, IMG(g_wx_cfg.wake_set_fn));
+                memcpy(c->x, sv, sizeof sv);
+            }
+        } else { /* reset */
+            __atomic_fetch_and(ev, ~1ull, __ATOMIC_ACQ_REL);
+        }
+        return 1;
+    }
+    if (op == 0) {
+        __atomic_add_fetch((volatile uint32_t *)HP(IMG(g_wx_cfg.sleep_cnt)), 1, __ATOMIC_SEQ_CST);
+        wx_event(c, idx, g_wx_cfg.wake_wait_fn);
+        __atomic_sub_fetch((volatile uint32_t *)HP(IMG(g_wx_cfg.sleep_cnt)), 1, __ATOMIC_SEQ_CST);
+    } else {
+        wx_event(c, idx, op == 1 ? g_wx_cfg.wake_set_fn : g_wx_cfg.wake_reset_fn);
+    }
+    return 1;
+}
+
 /* bl __emutls_get_address from translated code (arm64rec.py): only x0 in and out, no register write-back around it.
- * The compiler-runtime helper follows the AArch64 ABI (it clobbers only caller-saved registers and keeps sp). */
+ * The compiler-runtime helper follows the AArch64 ABI (it clobbers only caller-saved registers and keeps sp).
+ * Lock-free _Thread_local fast path: single atomic-acquire index load + direct thread-local table index. */
 uint64_t rt_emutls(Ctx *c, uint64_t k) {
 #ifdef WZM_TARGET_452
     (void)c;
     struct EmutlsCtrl { uint64_t size, align, offset; uint64_t value; };
     struct EmutlsCtrl *ctrl = (struct EmutlsCtrl *)HP(k);
+    static _Thread_local uint64_t *tls_arr;
+    static _Thread_local size_t tls_cap;
+
+    uint64_t idx = __atomic_load_n(&ctrl->offset, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(idx != 0 && idx < tls_cap && tls_arr[idx] != 0, 1))
+        return tls_arr[idx];
+
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     static pthread_key_t tls_key;
     static int key_ready;
@@ -1880,32 +2012,31 @@ uint64_t rt_emutls(Ctx *c, uint64_t k) {
         if (!key_ready) { pthread_key_create(&tls_key, free); __atomic_store_n(&key_ready, 1, __ATOMIC_RELEASE); }
         pthread_mutex_unlock(&mu);
     }
-    uint64_t idx = __atomic_load_n(&ctrl->offset, __ATOMIC_ACQUIRE);
     if (!idx) {
         static uint64_t next_idx = 1;
         pthread_mutex_lock(&mu);
         if (!(idx = ctrl->offset)) { idx = next_idx++; __atomic_store_n(&ctrl->offset, idx, __ATOMIC_RELEASE); }
         pthread_mutex_unlock(&mu);
     }
-    uint64_t **arr = (uint64_t **)pthread_getspecific(tls_key);
-    size_t cap = arr ? (size_t)(uintptr_t)arr[0] : 0;
-    if (idx >= cap) {
-        size_t ncap = cap ? cap * 2 : 64;
+    if (idx >= tls_cap) {
+        size_t ncap = tls_cap ? tls_cap * 2 : 64;
         while (ncap <= idx) ncap *= 2;
-        uint64_t **narr = calloc(ncap, sizeof *narr);
-        if (arr) { memcpy(narr, arr, cap * sizeof *arr); free(arr); }
-        narr[0] = (uint64_t *)(uintptr_t)ncap;
+        uint64_t *narr = calloc(ncap, sizeof *narr);
+        if (tls_arr) { memcpy(narr, tls_arr, tls_cap * sizeof *tls_arr); free(tls_arr); }
+        tls_arr = narr;
+        tls_cap = ncap;
         pthread_setspecific(tls_key, narr);
-        arr = narr;
     }
-    if (!arr[idx]) {
+    if (!tls_arr[idx]) {
         size_t align = ctrl->align ? (size_t)ctrl->align : 8;
         if (align < sizeof(void *)) align = sizeof(void *);
-        uint8_t *obj = rt_galloc((size_t)ctrl->size, align);
-        if (ctrl->value) memcpy(obj, HP(ctrl->value), (size_t)ctrl->size);
-        arr[idx] = (uint64_t *)obj;
+        size_t sz = (size_t)ctrl->size;
+        uint8_t *obj = rt_galloc(sz, align);
+        if (ctrl->value) memcpy(obj, HP(ctrl->value), sz);
+        else if (sz) memset(obj, 0, sz);
+        tls_arr[idx] = (uint64_t)(uintptr_t)obj;
     }
-    return (uint64_t)(uintptr_t)arr[idx];
+    return tls_arr[idx];
 #else
     static __thread uint64_t ek[64], ev[64];
     unsigned h = (unsigned)(k >> 4) & 63;
