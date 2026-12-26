@@ -110,6 +110,8 @@ static volatile int g_slot_copied;
 static volatile int g_seen_cl_state4;
 static volatile int g_gamestate_armed;
 static volatile uint64_t g_gamestate_client;
+static volatile int g_remote_gs_armed;
+static volatile uint64_t g_remote_gs_client;
 static volatile int g_ui_restart_armed;
 static double g_enter_world_ms;
 static volatile int g_ui_restarted;
@@ -122,13 +124,48 @@ static __thread int g_route_strt;
 static __thread int g_native_remote_oob;
 static __thread uint64_t g_oob_buf;
 static char g_oob_tok[64];
-static char g_party_oob_tok[64];
-static uint64_t g_host_oob_packet;
 static char g_strt_resp_str[] = "strt_resp";
 static char g_conn_resp_str[] = "connectResponse";
 static char g_class_sel_str[] = "class_select";
 
 static __thread int g_in_hook_fn;
+static uint64_t g_global_ncs_header;
+static uint8_t g_global_ncs_asset[0x28];
+static int g_global_ncs_saved;
+static void save_global_ncs_asset_452(void) {
+    if (g_global_ncs_saved || !g_global_ncs_header ||
+        IsBadReadPtr((void *)(uintptr_t)g_global_ncs_header, 0x28)) return;
+    uint32_t count = ld32(g_global_ncs_header + 20);
+    uint64_t table = ld64(g_global_ncs_header + 32);
+    if (!count || count > 4096 || !table ||
+        IsBadReadPtr((void *)(uintptr_t)table, (size_t)count * 8)) return;
+    size_t bytes = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const char *s = (const char *)(uintptr_t)ld64(table + (uint64_t)i * 8);
+        if (!s || IsBadReadPtr((void *)(uintptr_t)s, 1)) return;
+        size_t len = strnlen(s, 1024);
+        if (len == 1024) return;
+        bytes += len + 1;
+    }
+    uint64_t *table_copy = malloc((size_t)count * 8);
+    char *string_copy = malloc(bytes);
+    if (!table_copy || !string_copy) { free(table_copy); free(string_copy); return; }
+    size_t pos = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const char *s = (const char *)(uintptr_t)ld64(table + (uint64_t)i * 8);
+        size_t len = strlen(s) + 1;
+        table_copy[i] = (uint64_t)(uintptr_t)(string_copy + pos);
+        memcpy(string_copy + pos, s, len);
+        pos += len;
+    }
+    memcpy(g_global_ncs_asset, (const void *)(uintptr_t)g_global_ncs_header, 0x28);
+    uint64_t table_addr = (uint64_t)(uintptr_t)table_copy;
+    memcpy(g_global_ncs_asset + 32, &table_addr, 8);
+    g_global_ncs_saved = 1;
+    fprintf(stderr, "[452-lan] retained global_stream_cfwd NCS data (%u strings)\n", count);
+    fflush(stderr);
+}
+
 static __thread int g_omnvar_missing_thr;
 static __thread uint64_t g_null_ent_fallback;
 static __thread int g_in_bot_add;
@@ -657,6 +694,9 @@ typedef struct {
     char state[16];
     int  match_id;
     int  bdnet_port;
+    int  max_clients;
+    int  max_agents;
+    int  max_agents_cap;
     char host_name[48];
     char raw[256];
 } Lan452Sync;
@@ -879,16 +919,30 @@ static int lan452_xsession_nonzero(const uint8_t *xs) {
 }
 
 static void lan452_refresh_host_payload(const char *state_override) {
-    const char *st = state_override ? state_override : ((g_pending_match || wzm452_is_in_match()) ? "match" : "lobby");
+    int host_match_ready = (!g_frontend_room && g_human_entered && wzm452_is_in_match());
+    const char *st = state_override ? state_override : (host_match_ready ? "match" : "lobby");
     const char *smap = lan452_short_map(g_req_map);
     const char *mode = g_req_mode_id[0] ? g_req_mode_id : "tdm";
     int en = g_req_enemies > 0 ? g_req_enemies : 5;
     int al = g_req_allies >= 0 ? g_req_allies : 2;
     int df = (g_req_diff >= 0 && g_req_diff <= 3) ? g_req_diff : 1;
     int bp = g_lan_bdnet_port_bound ? g_lan_bdnet_port_bound : lan452_bdnet_start_port();
+    uint32_t maxc = 0, maxa = 0, maxe = 0;
+    if (host_match_ready) {
+        uint64_t cnt_p = ld64(IMG(0x54cafa8ull));
+        if (cnt_p && !IsBadReadPtr((void *)(uintptr_t)cnt_p, 4)) maxc = ld32(cnt_p);
+        uint64_t svpp = ld64(IMG(0x54d1118ull));
+        if (svpp && !IsBadReadPtr((void *)(uintptr_t)svpp, 8)) {
+            uint64_t svp = ld64(svpp);
+            if (svp && !IsBadReadPtr((void *)(uintptr_t)(svp + 88), 2)) {
+                maxa = ld16(svp + 80);
+                maxe = ld16(svp + 88);
+            }
+        }
+    }
     snprintf(g_lan_host_payload, sizeof g_lan_host_payload,
-             "map=%s;mode=%s;enemies=%d;allies=%d;diff=%d;state=%s;match_id=%d;port=%d",
-             smap, mode, en, al, df, st, g_lan_match_id, bp);
+             "map=%s;mode=%s;enemies=%d;allies=%d;diff=%d;state=%s;match_id=%d;port=%d;maxc=%u;maxa=%u;maxe=%u",
+             smap, mode, en, al, df, st, g_lan_match_id, bp, maxc, maxa, maxe);
     if (g_lan_role == LAN452_HOST) {
         int act = 0, hst = 0;
         int mem = lan452_lobby_party_members(&act, &hst);
@@ -944,6 +998,9 @@ static void lan452_parse_wzm_payload(const char *wzm, size_t wlen, const char *h
             else if (!strcmp(k, "state"))    snprintf(g_lan_sync.state, sizeof g_lan_sync.state, "%s", v);
             else if (!strcmp(k, "match_id")) g_lan_sync.match_id = atoi(v);
             else if (!strcmp(k, "port"))     g_lan_sync.bdnet_port = atoi(v);
+            else if (!strcmp(k, "maxc"))     g_lan_sync.max_clients = atoi(v);
+            else if (!strcmp(k, "maxa"))     g_lan_sync.max_agents = atoi(v);
+            else if (!strcmp(k, "maxe"))     g_lan_sync.max_agents_cap = atoi(v);
         }
         if (!semi) break;
         p = semi + 1;
@@ -1123,8 +1180,8 @@ static void lan452_on_match_queued(void) {
     if (g_lan_role != LAN452_HOST) return;
     g_lan_match_id++;
     g_lan_pending_host_party = 1;
-    lan452_refresh_host_payload("match");
-    fprintf(stderr, "[452-lan] host match_id=%d queued (payload='%s')\n", g_lan_match_id, g_lan_host_payload);
+    lan452_refresh_host_payload("lobby");
+    fprintf(stderr, "[452-lan] host match_id=%d queued (waiting for SV_SpawnServer before advertising state=match)\n", g_lan_match_id);
     fflush(stderr);
 }
 
@@ -1385,10 +1442,34 @@ static void lan452_session_tick(Ctx *c) {
                 st64(mdv + 0x28, (uint64_t)(uintptr_t)s_map_cl);
         }
 
-        fprintf(stderr, "[452-lan] client invoking real engine CL_Connect_Party 0x15e465c(0, host_xs, map='%s', mode='%s' hash=%#llx, 0)\n",
-                s_map_cl, s_mode_cl, (unsigned long long)mhash);
-        fflush(stderr);
         Ctx sv = *c;
+        if (mhash) {
+            c->x[0] = mhash; c->x[30] = 0;
+            rt_call(c, IMG(0x1e51c3cull));
+            *c = sv;
+        }
+        /* Match Host's SV_SpawnServer (maxClients, maxAgents, maxAgentsCap) so CL_ParseGamestate
+         * (0x15f29e0/0x15f29ec/0x15f29fc) passes cls+424/428/436 validation without DEV ERROR. */
+        if (g_lan_sync.max_clients > 0) {
+            uint64_t mcpp = ld64(IMG(0x54be870ull));
+            if (mcpp && !IsBadReadPtr((void *)(uintptr_t)mcpp, 8)) {
+                uint64_t mcdv = ld64(mcpp);
+                if (mcdv && !IsBadWritePtr((void *)(uintptr_t)(mcdv + 40), 4))
+                    st32(mcdv + 40, (uint32_t)g_lan_sync.max_clients);
+            }
+            if (!IsBadWritePtr((void *)(uintptr_t)(IMG(0x6ba3db0ull) + 0x4b4a), 2))
+                st16(IMG(0x6ba3db0ull) + 0x4b4a, (uint16_t)g_lan_sync.max_agents);
+            uint64_t ecpp = ld64(IMG(0x54be868ull));
+            if (ecpp && !IsBadReadPtr((void *)(uintptr_t)ecpp, 8)) {
+                uint64_t ecdv = ld64(ecpp);
+                if (ecdv && !IsBadWritePtr((void *)(uintptr_t)(ecdv + 40), 4))
+                    st32(ecdv + 40, (uint32_t)g_lan_sync.max_agents_cap);
+            }
+        }
+        fprintf(stderr, "[452-lan] client invoking real engine CL_Connect_Party 0x15e465c(0, host_xs, map='%s', mode='%s' hash=%#llx, 0) sync(maxc=%d maxa=%d maxe=%d)\n",
+                s_map_cl, s_mode_cl, (unsigned long long)mhash,
+                g_lan_sync.max_clients, g_lan_sync.max_agents, g_lan_sync.max_agents_cap);
+        fflush(stderr);
         c->x[0] = 0;
         c->x[1] = (uint64_t)(uintptr_t)s_xs_cl;
         c->x[2] = (uint64_t)(uintptr_t)s_map_cl;
@@ -1397,6 +1478,49 @@ static void lan452_session_tick(Ctx *c) {
         c->x[30] = 0;
         rt_call(c, IMG(0x15e465cull));
         *c = sv;
+        /* CL_Connect_Party passes sync=0 to 0x15e4588 -> 0x3abaf54, deferring level fastfile
+         * loading to Com_Frame while Host's UDP gamestate arrives within ~1s. Synchronously load
+         * & sync the level zones (0x199efac(map, 0) -> 0x19addf4(1) -> 0x199ef98), return the
+         * loader to idle (0x3abb0d8(0)), clear dvar 0x54bd408 so ncs_xcm_global_shared_mp is
+         * hashed like Host, and rebuild NetConstStrings so CL_ParseGamestate matches Host (c1, c2). */
+        {
+            st8(IMG(0xb23c87cull), 0);
+            c->x[0] = (uint64_t)(uintptr_t)s_map_cl; c->x[1] = 2; c->x[30] = 0;
+            rt_call(c, IMG(0x199efacull));
+            *c = sv;
+            c->x[0] = 1; c->x[30] = 0;
+            rt_call(c, IMG(0x19addf4ull));
+            *c = sv;
+            c->x[30] = 0;
+            rt_call(c, IMG(0x199ef98ull));
+            *c = sv;
+            c->x[0] = (uint64_t)(uintptr_t)s_map_cl; c->x[30] = 0;
+            rt_call(c, IMG(0x15fb6e0ull));
+            *c = sv;
+            c->x[30] = 0;
+            rt_call(c, IMG(0x19ade38ull));
+            *c = sv;
+            c->x[0] = 0; c->x[30] = 0;
+            rt_call(c, IMG(0x3abb0d8ull));
+            *c = sv;
+            c->x[30] = 0;
+            rt_call(c, IMG(0x367964cull));
+            *c = sv;
+            c->x[0] = (uint64_t)(uintptr_t)s_map_cl; c->x[30] = 0;
+            rt_call(c, IMG(0x367baecull));
+            *c = sv;
+            c->x[30] = 0; rt_call(c, IMG(0x1e2e18cull));
+            c->x[30] = 0; rt_call(c, IMG(0x2b0efccull));
+            *c = sv;
+            uint64_t clsp = ld64(IMG(0x54bb7f8ull));
+            if (clsp && !IsBadReadPtr((void *)(uintptr_t)(clsp + 424), 16)) {
+                fprintf(stderr, "[452-lan] client post-CL_Connect_Party cls: maxc=%u maxa=%u maxe=%u ncs(lists=%u ents=%u c1=%#x c2=%#x)\n",
+                        ld32(clsp + 424), ld32(clsp + 428), ld32(clsp + 436),
+                        (unsigned)ld16(IMG(0xb23c884ull)), (unsigned)ld16(IMG(0xb23c888ull)),
+                        ld32(IMG(0xb23d0e4ull)), ld32(IMG(0xb23c88cull)));
+                fflush(stderr);
+            }
+        }
     }
 
     /* 4. Client/Host: real engine Party_Leave (0x1610b78) + clean disconnect */
@@ -1405,7 +1529,6 @@ static void lan452_session_tick(Ctx *c) {
         int was_remote = g_lan_remote_connect;
         int was_client = (g_lan_role == LAN452_CLIENT);
         int was_host = (g_lan_role == LAN452_HOST);
-        g_lan_role = LAN452_OFF;
         g_lan_pending_host_party = 0;
         g_lan_party_join_sent = 0;
         g_lan_host_xsession_valid = 0;
@@ -1413,7 +1536,6 @@ static void lan452_session_tick(Ctx *c) {
         g_lan_found_ip[0] = 0;
         g_lan_join_explicit_ip = 0;
         g_lan_client_match_id = 0;
-        g_lan_remote_connect = 0;
         g_remote_party_present = 0;
         g_remote_human_entered = 0;
         if (was_client || was_host) {
@@ -1446,6 +1568,8 @@ static void lan452_session_tick(Ctx *c) {
                 wzm452_queue_lobby();
             }
         }
+        g_lan_role = LAN452_OFF;
+        g_lan_remote_connect = 0;
         snprintf(g_lan_status, sizeof g_lan_status, "LEFT LAN (OFFLINE)");
     }
 }
@@ -2904,7 +3028,7 @@ void wzm452_poll_match_triggers(Ctx *c) {
     wzm452_ensure_packs_installed();
     lan452_tick(c);
     /* Apply party bot request once on LUI thread after local player enters world */
-    if (g_human_entered && !g_frontend_room && !g_party_applied) {
+    if (g_lan_role == LAN452_OFF && !g_pending_lobby && g_human_entered && !g_frontend_room && !g_party_applied) {
         g_party_applied = 1;
         Ctx sv = *c;
         c->x[30] = 0; rt_call(c, IMG(0x1601ffcull)); /* getParty */
@@ -3126,6 +3250,8 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             g_seen_cl_state4 = 0;
             g_gamestate_armed = 0;
             g_gamestate_client = 0;
+            g_remote_gs_armed = 0;
+            g_remote_gs_client = 0;
             g_ui_restart_armed = 0;
             g_ui_restarted = 0;
             fprintf(stderr, "[452-room] Local FrontEnd server starting (flow + connect steer enabled)\n");
@@ -3166,6 +3292,8 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             g_seen_cl_state4 = 0;
             g_gamestate_armed = 0;
             g_gamestate_client = 0;
+            g_remote_gs_armed = 0;
+            g_remote_gs_client = 0;
             g_ui_restart_armed = 0;
             g_ui_restarted = 0;
             g_class_sent = 0;
@@ -3238,6 +3366,8 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         g_seen_cl_state4 = 0;
         g_gamestate_armed = 0;
         g_gamestate_client = 0;
+        g_remote_gs_armed = 0;
+        g_remote_gs_client = 0;
         g_ui_restart_armed = 0;
         g_ui_restarted = 0;
         g_class_sent = 0;
@@ -3475,6 +3605,14 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
+    case 0x3abaf4cull: { /* CL_Connect_Party asynchronous-loading predicate */
+        if (g_lan_role == LAN452_CLIENT && g_lan_remote_connect &&
+            (lr == 0x15e45b0ull || lr == 0x15e46bcull)) {
+            c->x[0] = 0;
+            return 1;
+        }
+        return 0;
+    }
     case 0x15e465cull: { /* CL_Connect_Party */
         const char *m = (c->x[2] && !IsBadReadPtr((void *)(uintptr_t)c->x[2], 1)) ? (const char *)(uintptr_t)c->x[2] : "<null>";
         fprintf(stderr, "[452-lan] hook 0x15e465c (CL_Connect_Party): lc=%u host_rec=%#llx map='%.48s' mode_hash=%#llx flags=%u lr=%#llx\n",
@@ -3614,6 +3752,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             fflush(stderr);
             return 0;
         }
+
         if (g_in_hook_fn || !g_flow_active) return 0;
         int is_strt = (c->x[2] && !IsBadReadPtr((void *)(uintptr_t)c->x[2], 4) &&
                        !strncmp((const char *)(uintptr_t)c->x[2], "strt", 4));
@@ -3699,24 +3838,6 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 0;
     }
     case 0x3b8d19cull: { /* OOB token capture from 0x3cefc4c */
-        if (!g_in_hook_fn && g_lan_role != LAN452_OFF && lr == 0x1397238ull) {
-            uint64_t out = c->x[1];
-            g_in_hook_fn = 1;
-            rt_call(c, IMG(0x3b8d19cull));
-            g_in_hook_fn = 0;
-            if (out && !IsBadReadPtr((void *)(uintptr_t)out, 1)) {
-                const char *s = (const char *)(uintptr_t)out;
-                size_t i = 0;
-                while (s[i] && s[i] != '\n' && s[i] != '\r' && s[i] != ' ' && s[i] != '\t' &&
-                       i + 1 < sizeof g_party_oob_tok) {
-                    g_party_oob_tok[i] = s[i];
-                    i++;
-                }
-                g_party_oob_tok[i] = 0;
-
-            }
-            return 1;
-        }
         if (g_in_hook_fn || !g_flow_active || lr != 0x3cefc4cull) return 0;
         uint64_t out = c->x[1];
         g_in_hook_fn = 1;
@@ -3731,10 +3852,10 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             g_oob_tok[i] = 0;
             if (!strncmp(g_oob_tok, "strt_cmd", 8)) strcpy(g_oob_tok, "strt_cmd");
             if (g_lan_role == LAN452_HOST && !g_frontend_room && g_human_entered) {
-
                 if (!g_native_remote_oob && !strcmp(g_oob_tok, "strt_cmd") && g_gamestate_client) {
                     g_gamestate_armed = 1;
-
+                } else if (g_native_remote_oob && !strcmp(g_oob_tok, "strt_cmd") && g_remote_gs_client) {
+                    g_remote_gs_armed = 1;
                 }
             }
         }
@@ -3765,6 +3886,18 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
     case 0x138456cull: {
         seed_omnvar_452();
         return 0;
+    }
+    case 0x1730230ull: { /* Retain the exact global_stream_cfwd NCS asset across level loading. */
+        if (g_in_hook_fn || !c->x[1] || IsBadReadPtr((void *)(uintptr_t)c->x[1], 8)) return 0;
+        uint64_t stream = c->x[1];
+        g_in_hook_fn = 1; rt_call(c, IMG(off)); g_in_hook_fn = 0;
+        uint64_t after = ld64(stream);
+        uint64_t resolved = after && !IsBadReadPtr((void *)(uintptr_t)after, 8) ? ld64(after) : 0;
+        if (resolved == 0x7f731c3bf434eec2ull) {
+            g_global_ncs_header = after;
+            save_global_ncs_asset_452();
+        }
+        return 1;
     }
     case 0x19a9930ull: { /* DB_FindXAssetHeader Lua cache fallback */
         if (g_in_hook_fn || !g_lua_cache_ready || (int)c->x[0] != 0x4b) return 0;
@@ -3819,10 +3952,22 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 1;
     }
     /* Connect / OOB return overrides */
-    case 0x3ba1518ull: if (!g_native_remote_oob && !g_in_hook_fn && g_flow_active && lr == 0x3ccd738ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=(g_in_ai_create || g_in_bot_add) ? 1 : 0; return 1; } return 0;
-    case 0x3f02e0cull: if (!g_native_remote_oob && !g_in_hook_fn && g_flow_active && (lr == 0x3ccf028ull || ((g_in_ai_create || g_in_bot_add) && lr == 0x3ccd198ull))) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=1; return 1; } return 0;
-    case 0x3ba22a4ull: if (!g_native_remote_oob && !g_in_hook_fn && g_flow_active && lr == 0x3ccd860ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=1; return 1; } return 0;
-    case 0x3f0a088ull: if (!g_native_remote_oob && !g_in_hook_fn && g_flow_active && lr == 0x3ccebbcull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=0; return 1; } return 0;
+    case 0x3ba1518ull:
+
+        if (!g_native_remote_oob && !g_in_hook_fn && g_flow_active && lr == 0x3ccd738ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=(g_in_ai_create || g_in_bot_add) ? 1 : 0; return 1; } return 0;
+    case 0x3f02e0cull:
+        if (g_native_remote_oob && !g_in_hook_fn && lr == 0x3ccf028ull) {
+            g_in_hook_fn = 1; rt_call(c, IMG(off)); g_in_hook_fn = 0;
+            c->x[0] = 1;
+            return 1;
+        }
+        if (!g_native_remote_oob && !g_in_hook_fn && g_flow_active && (lr == 0x3ccf028ull || ((g_in_ai_create || g_in_bot_add) && lr == 0x3ccd198ull))) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=1; return 1; } return 0;
+    case 0x3ba22a4ull:
+
+        if (!g_native_remote_oob && !g_in_hook_fn && g_flow_active && lr == 0x3ccd860ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=1; return 1; } return 0;
+    case 0x3f0a088ull:
+
+        if (!g_native_remote_oob && !g_in_hook_fn && g_flow_active && lr == 0x3ccebbcull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=0; return 1; } return 0;
     case 0x3a566d4ull: if (!g_in_hook_fn && g_flow_active && lr == 0x3cf0908ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=1; return 1; } return 0;
     case 0x3a5670cull: if (!g_in_hook_fn && g_flow_active && lr == 0x3cf0910ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=0; return 1; } return 0;
     case 0x3ba2388ull: if (!g_in_hook_fn && g_flow_active && g_start_released) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; if ((c->x[0]&1)==0) c->x[0]=1; return 1; } return 0;
@@ -3844,12 +3989,6 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 0;
     }
     case 0x3cf10e0ull: { /* SV_Frame: one-shot gamestate + server-thread AI bot queue */
-        if (g_lan_role == LAN452_HOST && g_human_entered) {
-            Ctx sv = *c;
-            c->x[30] = 0;
-            rt_call(c, IMG(0x1397098ull));
-            *c = sv;
-        }
         if (g_frontend_room) g_frontend_sv_frames++;
         if (g_gamestate_armed && g_gamestate_client) {
             g_gamestate_armed = 0;
@@ -3860,6 +3999,31 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             *c = sv;
             fprintf(stderr, "[452-match] sent one-shot gamestate to client %#llx\n", (unsigned long long)cl);
             fflush(stderr);
+        }
+        if (g_remote_gs_armed && g_remote_gs_client) {
+            g_remote_gs_armed = 0;
+            uint64_t cl = g_remote_gs_client;
+            if (!IsBadReadPtr((void *)(uintptr_t)(cl + 8), 1)) {
+                uint8_t st0 = ld8(cl + 8);
+                if (st0 >= 1 && st0 <= 5) {
+                    Ctx sv = *c;
+                    c->x[30] = 0; rt_call(c, IMG(0x3d160c0ull));
+                    c->x[0] = cl; c->x[30] = 0; rt_call(c, IMG(0x3cd53bcull));
+                    *c = sv;
+                    uint8_t st1 = ld8(cl + 8);
+                    fprintf(stderr, "[452-lan] sent gamestate to remote client %#llx (state %u -> %u)\n",
+                            (unsigned long long)cl, st0, st1);
+                    fflush(stderr);
+                } else {
+                    static int s_rgs_skip;
+                    if (s_rgs_skip < 5) {
+                        s_rgs_skip++;
+                        fprintf(stderr, "[452-lan] skipped remote gamestate for %#llx (state=%u)\n",
+                                (unsigned long long)cl, st0);
+                        fflush(stderr);
+                    }
+                }
+            }
         }
         if (g_human_entered && !g_frontend_room && !g_ui_restarted && g_enter_world_ms > 0 && now_ms_452() - g_enter_world_ms >= 6000.0) {
             g_ui_restart_armed = 1;
@@ -3898,6 +4062,14 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                                 if (ld32(m + 0x1e0) == 0) st32(m + 0x1e0, 2);
                             }
                         }
+                    }
+                    if (g_lan_role == LAN452_HOST) {
+                        lan452_refresh_host_payload("match");
+                        fprintf(stderr, "[452-lan] host match_id=%d live -> advertising payload='%s' ncs(lists=%u ents=%u c1=%#x c2=%#x)\n",
+                                g_lan_match_id, g_lan_host_payload,
+                                (unsigned)ld16(IMG(0xb23c884ull)), (unsigned)ld16(IMG(0xb23c888ull)),
+                                ld32(IMG(0xb23d0e4ull)), ld32(IMG(0xb23c88cull)));
+                        fflush(stderr);
                     }
                 }
             }
@@ -4004,6 +4176,18 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (c->x[0] == 0) return 1;
         return 0;
     }
+    case 0x3a55818ull: /* Alternate fatal-error entry sharing the Com_Error longjmp tail */
+        if (g_lobby_clean_return || (g_pending_lobby && c->x[0] == 1 && c->x[1] == 0x05a08cb6dbd090c0ull)) {
+            g_lobby_clean_return = 0;
+            fprintf(stderr, "[452-room] clean disconnect requested\n");
+            fflush(stderr);
+            return 0;
+        }
+        fprintf(stderr, "[452-err] fatal error(code=%u, lr=0x%llx, value=%#llx, args=%#llx)\n",
+                (unsigned)c->x[0], (unsigned long long)lr,
+                (unsigned long long)c->x[1], (unsigned long long)c->x[2]);
+        fflush(stderr);
+        return 0;
     case 0x3a55cc4ull: { /* Com_Error(code, fmt, ...): log exact error & backtrace */
         if (lr == 0x13baac0ull && (uint32_t)c->x[2] == 0xaa561ea1u) {
             static int n_aa;
@@ -4367,6 +4551,41 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
 int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
     if (mod != 0) return 0;
 
+    if (off == 0x15db3dcull) {
+        /* Party_RequestStart can time out after the remote match is already live. */
+        if (g_lan_role == LAN452_CLIENT && g_lan_remote_connect && wzm452_client0_state() >= 7) {
+            static int logged;
+            if (!logged) {
+                logged = 1;
+                fprintf(stderr, "[452-lan] ignoring redundant party-start request on established remote route\n");
+                fflush(stderr);
+            }
+            c->x[0] = 0;
+            return 1;
+        }
+        return 0;
+    }
+
+    if (off == 0x367bde0ull) {
+        /* The frontend-to-level transition may recycle global_stream_cfwd_mp's DB entry.
+         * Include its retained NCS asset in the native sort list without overwriting the new entry. */
+        if (g_lan_role == LAN452_CLIENT && g_global_ncs_saved && c->x[21] < 0x44c) {
+            int found = 0;
+            for (uint32_t i = 0; i < (uint32_t)c->x[21]; i++) {
+                uint64_t asset = ld64(c->sp + 0x88 + (uint64_t)i * 8);
+                if (asset && !IsBadReadPtr((void *)(uintptr_t)asset, 8) &&
+                    ld64(asset) == 0x7f731c3bf434eec2ull) { found = 1; break; }
+            }
+            if (!found) {
+                st64(c->sp + 0x88 + c->x[21] * 8, (uint64_t)(uintptr_t)g_global_ncs_asset);
+                c->x[21]++;
+                fprintf(stderr, "[452-lan] included retained global_stream_cfwd in native NCS build\n");
+                fflush(stderr);
+            }
+        }
+        return 0;
+    }
+
     if (off == 0x4d597a0ull) {
         /* Havok LtRemoveBodies: when tearing down mp_frontend_mgl into a match, the frontend fastfile
          * containing hknpShape* (x0) may already be unmapped. Clear body->m_shape so removeReference
@@ -4402,7 +4621,7 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
         return 0;
     }
     if (off == 0x3a564bcull || off == 0x3a5666cull) {
-        if (g_ui_restart_armed && !g_ui_restarted && !g_lan_remote_connect) {
+        if (g_ui_restart_armed && !g_ui_restarted && !g_lan_remote_connect && !g_pending_lobby) {
             g_ui_restart_armed = 0;
             g_ui_restarted = 1;
             Ctx sv = *c;
@@ -4415,47 +4634,52 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
         return 0;
     }
 
+    if (off == 0x3cf0998ull) {
+        /* 3.10 parity (0x2234568): restore SV_PacketEvent Loop 1 draining remote DemonWare/bdNet
+         * packets via NET_GetRouterPacket (0x3bae068) into SV_PacketDispatch (0x3cefbe0).
+         * Non-server OOB packets (infoRequest, joinParty, partyHeartbeat, etc.) are deferred
+         * natively by 0x3cefbe0 -> 0x3ba1558 to CL_PacketPump (0x3ba15f8) on the main thread. */
+        if (g_lan_role == LAN452_HOST && (c->x[22] & 1) && !g_in_hook_fn) {
+            uint64_t sv_dvar = ld64(IMG(0xbeae000ull) + 3576);
+            int sv_running = (sv_dvar && !IsBadReadPtr((void *)(uintptr_t)(sv_dvar + 40), 1) &&
+                              (ld8(sv_dvar + 40) & 1));
+            if (sv_running) {
+                uint64_t pkt = c->x[0];
+                Ctx sv = *c;
+                for (int iter = 0; iter < 64; iter++) {
+                    c->x[0] = pkt;
+                    c->x[1] = 0x800ull;
+                    c->x[30] = 0;
+                    rt_call(c, IMG(0x3babb00ull));
+                    c->x[0] = pkt;
+                    c->x[30] = 0;
+                    rt_call(c, IMG(0x3bae068ull));
+                    int r = (int32_t)c->x[0];
+                    if (r <= 0) break;
+
+                    c->x[0] = pkt;
+                    c->x[30] = 0;
+                    g_native_remote_oob = 1;
+                    rt_call(c, IMG(0x3cefbe0ull));
+                    g_native_remote_oob = 0;
+                }
+                *c = sv;
+            }
+        }
+        return 0;
+    }
+
     if (!g_flow_active) return 0;
 
     switch (off) {
     case 0x3a26c0cull: { /* A closing remote-party menu can leave this Lua context table null. */
         uint64_t address = c->x[8] + 0x20c0;
         if (g_lan_role == LAN452_HOST && IsBadReadPtr((void *)(uintptr_t)address, 8)) {
-
             c->x[0] = 0;
             return 1;
         }
         return 0;
     }
-    case 0x139714cull: { /* Allow DemonWare fallback queue dequeue on Host after local human enters. */
-        if (g_lan_role == LAN452_HOST && g_human_entered) c->x[0] = 0;
-        return 0;
-    }
-    case 0x1397238ull:
-        if (g_lan_role == LAN452_HOST &&
-            (!strcmp(g_party_oob_tok, "getchallenge") || !strcmp(g_party_oob_tok, "connect") ||
-             !strcmp(g_party_oob_tok, "stats") || !strncmp(g_party_oob_tok, "strt_cmd", 8)))
-            g_host_oob_packet = c->x[20];
-        return 0;
-    case 0x13973f8ull: { /* Route genuine Host remote handshake OOB packets to server dispatcher 0x3cefbe0. */
-        int handshake = !strcmp(g_party_oob_tok, "getchallenge") ||
-            !strcmp(g_party_oob_tok, "connect") || !strcmp(g_party_oob_tok, "strt_cmd");
-        if (handshake && g_lan_role == LAN452_HOST && g_host_oob_packet && !g_in_hook_fn) {
-            Ctx sv = *c;
-            c->x[0] = g_host_oob_packet;
-            g_host_oob_packet = 0;
-            g_native_remote_oob = 1;
-            rt_call(c, IMG(0x3cefbe0ull));
-            g_native_remote_oob = 0;
-            *c = sv;
-
-            return 2;
-        }
-        return 0;
-    }
-    case 0x13973fcull:
-        g_party_oob_tok[0] = 0;
-        return 0;
     case 0x337f800ull:
         if (c->x[0] == 0) return 2; /* skip bl 0x333af54 on null entity */
         return 0;
@@ -4469,8 +4693,7 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
         }
         return 0;
     case 0x3ccca68ull:
-        if (!g_native_remote_oob &&
-            (g_connect_steer_on || g_in_ai_create || g_in_bot_add ||
+        if ((g_connect_steer_on || g_in_ai_create || g_in_bot_add ||
              (g_lan_role == LAN452_HOST && !g_frontend_room)) && (c->x[26] & 0xff) == 0)
             c->x[26] = 1;
         return 0;
@@ -4492,6 +4715,14 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
         if (!g_native_remote_oob && g_connect_steer_on && c->x[22] && !IsBadWritePtr((void *)(uintptr_t)(c->x[22] + 8), 1)) {
             st8(c->x[22] + 8, 5);
             g_gamestate_client = c->x[22];
+        } else if (g_native_remote_oob && g_lan_role == LAN452_HOST && !g_frontend_room && c->x[22] &&
+                   !IsBadWritePtr((void *)(uintptr_t)(c->x[22] + 8), 1)) {
+            uint8_t st = ld8(c->x[22] + 8);
+            g_remote_gs_client = c->x[22];
+            st8(c->x[22] + 8, 5);
+            fprintf(stderr, "[452-lan] SV_DirectConnect remote slot %#llx (state=%u -> 5)\n",
+                    (unsigned long long)c->x[22], st);
+            fflush(stderr);
         } else if ((g_in_ai_create || g_in_bot_add) && c->x[22] && !IsBadWritePtr((void *)(uintptr_t)(c->x[22] + 8), 1)) {
             st8(c->x[22] + 8, 5);
         }
@@ -4526,12 +4757,17 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
     }
     case 0x3ccf884ull: {
         uint8_t b = (uint8_t)(c->x[20] & 0xff);
-        if ((b == 5 || b == 7) && (!g_start_released || g_world_byte)) c->x[20] = 0;
-        else if (g_connect_steer_on && b >= 5) c->x[20] = 0;
+        if (!g_gamestate_client || c->x[0] == g_gamestate_client) {
+            if ((b == 5 || b == 7) && (!g_start_released || g_world_byte)) c->x[20] = 0;
+            else if (g_connect_steer_on && b >= 5) c->x[20] = 0;
+        }
         return 0;
     }
     case 0x3ccf91cull:
-        if (g_start_released && !g_world_byte) { c->x[8] = 7; g_world_byte = 1; }
+        if ((!g_gamestate_client || c->x[19] == g_gamestate_client) && g_start_released && !g_world_byte) {
+            c->x[8] = 7;
+            g_world_byte = 1;
+        }
         return 0;
     case 0x3d0cf84ull:
         if (g_start_released && !g_gamestate_armed && c->x[20] && !IsBadReadPtr((void *)(uintptr_t)(c->x[20] + 8), 1)) {

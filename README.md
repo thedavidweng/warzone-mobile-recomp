@@ -18,7 +18,7 @@ Open-source, version-decoupled static recompiler and cross-platform native runti
   - **All 7 MP maps & Battle Royale**: Play `nuketown`, `crash`, `shipment` (`slaughterhouse`), `hardhat`, `downtown`, `rebirth`, and `verdansk` with single-PID multi-map switching, plus full **Verdansk** (`vanilla`) and **Rebirth Island** (`resurgence`) Battle Royale (fixed squad drops, armed bot starter loadouts, bot death weapon drops, downed protection, and clean BR exit back to the 3D lobby).
   - **Cross-platform Vulkan Overlay & Visuals**: Pure-Vulkan `F10` Interactive Menu (`Graphics`, `Play` / Match Hub, and `LAN` tabs) and `Shift+F12` Performance HUD (FPS, frametime graph, CPU, RSS, swapchain/3D resolution) on macOS, Linux, and Windows; Retina HiDPI support; 19 INI-driven graphics Dvars (`wzm_settings.ini`) with default 16x anisotropic filtering; and Console HUD (`hud_style=console`) hiding mobile touch overlays.
   - **Survival Wave Mode & BO6 Buy Station**: Embedded Lua survival director (`wzmSurvival.lua`) with wave progression, scaling, and kill/wave cash rewards, paired with the `[B]` BO6 Buy Station (`wzmShop.lua`) for weapons, equipment, and killstreaks.
-  - **4.5.2 LAN Multiplayer (WIP)**: All 5 LAN hooks, 2 partystate code patches, POSIX `getifaddrs`, native SystemLink `PartyJoin` (`members=2`), `SV_DirectConnect`, UDP `28960-28999` transport, and the `F10` Overlay LAN tab are implemented; inbound remote `netchan` server-channel delivery remains WIP/open (see [`docs/runbooks.md`](docs/runbooks.md#7-452-lan-multiplayer-status-and-diagnostics)).
+  - **4.5.2 LAN Multiplayer**: Host and Client discover and join through the `F10` Overlay LAN tab, then enter the same live 3D match on the Host server over UDP `28960-28999`. Native SystemLink parties, remote `SV_DirectConnect`, shared gamestate/NCS loading, clean leave, and abrupt-Client disconnect survival are verified without a Client-local solo-match fallback (see [`docs/runbooks.md`](docs/runbooks.md#7-452-lan-multiplayer-status-and-diagnostics)).
   - **Performance & Human-like Bots**: Multi-core `engine_workers` scaling, lock-free `_Thread_local` `rt_emutls` fast path, compact `sl_pool` string-list pooling, tiered `-O2`/`-O0` compilation (`hot_functions.txt` / `slow_files.txt`), and toggleable Human-like Bots (`[bots] humanlike=1/0`). See the [4.5.2 Before/After Benchmark](docs/runbooks.md#9-452-beforeafter-performance-benchmark) in `docs/runbooks.md`.
 
 ## Repository Layout
@@ -103,7 +103,7 @@ C:\path\to\wzm-build\run\launch.bat
 | `F11` | Toggle **Fullscreen** |
 | `WZM_AUTO_PLAY=map:mode:enemies:allies:diff` | Auto-launch offline match once main menu reaches `state=24(Idle)` (e.g. `nuketown:tdm:5:2:2`, `verdansk:br:12:1:2`, `nuketown:survival:6:0:1`) |
 | `wzm_play.flag` | Write `<map> <mode> <enemies> <allies> <diff>` or `lobby` into run dir to switch matches live |
-| `WZM_LAN_ROLE` / `wzm_lan.flag` | Trigger LAN commands (`host`, `scan`, `join <ip>`, `leave`) on UDP `28960-28999` (inbound remote `netchan` delivery WIP) |
+| `WZM_LAN_ROLE` / `wzm_lan.flag` | Trigger LAN commands (`host`, `scan`, `join <ip>`, `leave`) on UDP `28960-28999`; the same actions are available through the `F10` Overlay LAN tab |
 
 Supported 4.5.2 maps: `nuketown`, `crash`, `shipment` (`slaughterhouse`), `hardhat`, `downtown`, `rebirth`, `verdansk`.
 Supported modes: `tdm`, `domination`, `hardpoint`, `kc` (`kill_confirmed`), `sd`, `frontline`, `br` (Verdansk `vanilla` / Rebirth `resurgence`), `survival` (Wave mode + BO6 Shop).
