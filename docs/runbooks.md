@@ -50,9 +50,13 @@ Both `tools/build_wzm.py` and `tools/build_452_macos.py` read `hot_functions.txt
 - **Implemented and verified**:
   - All 5 4.5.2 LAN hooks (`0x3b66f1c`, `0x1623de0`, `0x16140c8`, `0x3ba1708`, `0x3f244bc`) and 2 partystate code patches (`targets/4.5.2/code_patches.txt`).
   - Version-agnostic POSIX `getifaddrs` (`runtime/shims_io.c`) and UDP `28960-28999` transport (`runtime/wzmnet.c`, `bdNet` game port remapping).
-  - Native SystemLink lobby hosting (`PartyHost_StartLobby`), encrypted DemonWare `bdDTLS` negotiation, genuine `PartyJoin` state 9 (`members=2`), native OOB handshake (`getchallenge` / `connect` / `connectResponse` / `strt_cmd` / `strt_resp`), Host `SV_DirectConnect` remote client allocation, and the `F10` Overlay `LAN` tab (`Host`, `Scan`, `Join`, `Leave`) with zero fake solo-match fallback.
-- **WIP / Open**:
-  - Inbound remote `netchan` server-channel delivery from Client to Host remains open: incoming remote DTLS game-channel datagrams decrypt cleanly on Host, but miss the empty `bdSocketRouter` source table (`0x42cbd80`) and drop at `NetConnection` (`0x3b9f120`) before reaching `SV_ExecuteClientMessage` (`0x3cd4c1c`). Two-human shared-world entry and shared-match disconnect testing depend on completing this server-channel binding.
+  - Native SystemLink lobby hosting (`PartyHost_StartLobby`), encrypted DemonWare `bdDTLS` negotiation, genuine `PartyJoin` state 9 (`members=2`), and the native OOB handshake (`getchallenge` / `connect` / `connectResponse` / `strt_cmd` / `strt_resp`).
+  - Host `SV_PacketEvent` (`0x3cf0998`) drains remote router packets into `SV_PacketDispatch`; `SV_DirectConnect` allocates the remote client and the Host records remote `clientEnterWorld`. The Client advances through the real connection state machine and sends `class_select`; it never calls the local match queue to imitate LAN play.
+  - LAN Client level loading is synchronous through `0x3abaf4c`, with the loader returned to idle through `0x3abb0d8(0)`. The retained `global_stream_cfwd` NCS asset (`0x1730230` + `0x367bde0`) produces exact Host/Client checksum parity. The instruction hook at `0x15db3dc` rejects redundant party-start requests after the remote route is established.
+  - The complete Overlay flow (`HOST` -> `SCAN` / `JOIN` -> Host `Play` / `LAUNCH MATCH` -> Client `LEAVE`) enters the same live Nuketown TDM match. In final-source validation, Host remained rendering for 35 seconds after both clean leave (`32.1 fps`) and abrupt Client `SIGTERM` (`56.8 fps`), with no fatal/crash lines.
+- **Validation orchestration**:
+  - On the 16 GB dual-instance test machine, pause Client before Host level loading and resume it when Host accepts `strt_resp`; this avoids simultaneous peak level-load memory and late join after Host class selection. It does not replace any LAN or Overlay action.
+  - Restrict the solo party bot request to non-LAN matches. Submitting the seven-bot solo request on a two-member LAN Host was the root cause of Host rendering dropping to 0 FPS.
 
 ### Diagnostic Commands
 

@@ -8,6 +8,7 @@
 3ccee30  # *(u8*)(x22+8)=5, capture gamestate client
 15e169c  # if x23 == 0xf -> x23 = 0
 15d9f58  # skip client reset (return immediately)
+15db3dc  # ignore redundant party-start timeout after LAN Client enters the remote match
 15e58cc  # if x9 == 3 -> x9 = 5
 15e58e0  # store 5 to *(u32*)(x8+8) and skip original store
 15e1100  # client state 3->5 after seeing 4
@@ -28,8 +29,6 @@
 4d597a0  # LtRemoveBodies: guard unmapped frontend hknpShape* before [x0+0x18]
 4d597ac  # LtRemoveBodies: skip shape vtable call when x0 == 0 (jumps to next body)
 # --- Native LAN party / OOB dispatch ---
+367bde0  # NetConstStrings: include retained global_stream_cfwd asset before native sort on LAN Client
 3a26c0c  # Return null when a closing party menu has no Lua context table
-139714c  # Party frame pump secondary predicate (allow DemonWare fallback dequeue on Host)
-1397238  # Preserve the raw remote OOB packet before the party parser advances
-13973f8  # Route genuine Host remote handshake OOB packets to server dispatcher 0x3cefbe0
-13973fc  # Clear captured OOB token after routing
+3cf0998  # SV_PacketEvent Loop 1: drain DemonWare/bdNet packets via NET_GetRouterPacket (0x3bae068) -> SV_PacketDispatch (0x3cefbe0) (3.10: 0x2234568)
