@@ -38,6 +38,17 @@
 #define OFF452_CURL_SETOPT_B     0x52085b4ull
 #define OFF452_BDNET_SETSTATUS   0x4222158ull
 #define OFF452_BDNET_PUMP        0x42226a0ull
+#define OFF452_SYS_INIT_WORKERS  0x3bdb63cull
+#define OFF452_SYS_WORKER_THREAD 0x3bdb79cull
+#define OFF452_SYS_CHECK_WORKERS 0x3bdbb54ull
+#define OFF452_WORKER_WAKE_WAIT  0x3bef550ull
+#define OFF452_WORKER_WAKE_SET   0x3bef5b8ull
+#define OFF452_WORKER_WAKE_RESET 0x3bef5e8ull
+#define OFF452_WORKER_SLOT_INDEX 0x25385f8ull
+#define OFF452_FIXEDHEAP_RESET   0x365d340ull
+#define OFF452_FIXEDHEAP_ALLOC   0x365d3ccull
+#define OFF452_FIXEDHEAP_FREE    0x365e05cull
+#define OFF452_SL_FROM_STRING    0x3c8ed50ull
 
 /* Embedded offline fence-skip + unlock Lua chunks (ported from WZM-4.5.2-offline-source). */
 static const char LUA_452_SKIP_FENCES[] =
@@ -772,8 +783,73 @@ void rt_target_boot_status(void) {
             rt_fd_path_open("/shadercache/pipeline_cache.psob") ? "open" : "closed", rt_pcache_game_state());
 }
 
+static void init_perf_452_once(void) {
+    static volatile int done;
+    if (__builtin_expect(__atomic_load_n(&done, __ATOMIC_ACQUIRE), 1)) return;
+    if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL) == 0) {
+        static const RtWorkersConfig wcfg = {
+            .worker_fn      = 0x3bdb79cull,
+            .thread_spawn   = 0x3ed21c8ull,
+            .desc_table     = 0xc309fe8ull,
+            .desc_stride    = 0x30u,
+            .desc_copy_off  = 0x18u,
+            .desc_copy_len  = 0x11u,
+            .dvar_got       = 0x54d4788ull,
+            .sleep_cnt      = 0xc30aa94ull,
+            .wake_wait_fn   = 0x3ed2350ull,
+            .wake_set_fn    = 0x3ed2f18ull,
+            .wake_reset_fn  = 0ull,
+            .event_init_fn  = 0ull,
+            .use_futex_wake = 1,
+            .ctx_ids        = { 40, 41, 42, 43 },
+        };
+        static const RtSlHeapConfig slcfg = {
+            .pool_obj    = 0xcdcc480ull,
+            .alloc_fn    = 0x365d3ccull,
+            .free_fn     = 0x365e05cull,
+            .reset_fn    = 0x365d340ull,
+            .from_str_fn = 0x3c8ed50ull,
+            .unit_bytes  = 8u,
+            .hdr_reserve = 0x40u,
+            .text_offset = 0x14u,
+        };
+        rt_workers_register(&wcfg);
+        rt_sl_heap_register(&slcfg);
+    }
+}
+
 int rt_fn_hook_452(Ctx *c, uint64_t off) {
+    init_perf_452_once();
     switch (off) {
+    case OFF452_SYS_INIT_WORKERS:
+        rt_workers_on_boot(c);
+        return 0;
+    case OFF452_SYS_CHECK_WORKERS:
+        rt_workers_on_frame(c);
+        return 0;
+    case OFF452_SYS_WORKER_THREAD:
+        rt_workers_on_entry(c);
+        return 0;
+    case OFF452_WORKER_WAKE_WAIT:
+        return rt_workers_on_wake(c, 0);
+    case OFF452_WORKER_WAKE_SET:
+        return rt_workers_on_wake(c, 1);
+    case OFF452_WORKER_WAKE_RESET:
+        return rt_workers_on_wake(c, 2);
+    case OFF452_WORKER_SLOT_INDEX: {
+        int ex = rt_workers_extra_index();
+        if (ex >= 0 && ex < 4) {
+            static const uint64_t extra_slots[4] = { 7, 4, 3, 2 };
+            c->x[0] = extra_slots[ex];
+            return 1;
+        }
+        return 0;
+    }
+    case OFF452_FIXEDHEAP_ALLOC:
+    case OFF452_FIXEDHEAP_FREE:
+    case OFF452_FIXEDHEAP_RESET:
+    case OFF452_SL_FROM_STRING:
+        return rt_sl_pool_hook(c, off);
     case OFF452_ARXAN_BOOT_GUARD: {
         static int once;
         if (!once) {

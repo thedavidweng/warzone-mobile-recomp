@@ -536,7 +536,44 @@ int  rt_target_overlay_action(const char *cmd);
 void rt_target_overlay_status(char *buf, size_t cap);
 int rt_fd_path_open(const char *suffix);   /* shims_io.c: a guest descriptor is open on a path ending in suffix */
 const char *rt_pcache_game_state(void);    /* shims_vulkan.c: progress of the game's own vkCreatePipelineCache */
-uint64_t rt_emutls(Ctx *c, uint64_t k);   /* bl __emutls_get_address fast path (arm64rec.py) */   /* non-zero: the hook answered for the function (result in x0) */
+typedef struct {
+    uint64_t worker_fn;       /* guest offset of worker thread function */
+    uint64_t thread_spawn;    /* guest offset of engine Thread_Spawn(desc, fn, start) */
+    uint64_t desc_table;      /* guest offset of thread descriptor array */
+    uint32_t desc_stride;     /* bytes per descriptor (0x28 on 3.10, 0x30 on 4.5.2) */
+    uint32_t desc_copy_off;   /* byte offset in Worker0 descriptor to copy attributes from */
+    uint32_t desc_copy_len;   /* number of attribute bytes to copy */
+    uint64_t dvar_got;        /* guest offset of GOT slot -> Dvar* pointer */
+    uint64_t sleep_cnt;       /* guest offset of atomic sleeping-worker counter */
+    uint64_t wake_wait_fn;    /* guest offset of wake wait function */
+    uint64_t wake_set_fn;     /* guest offset of wake set/notify function */
+    uint64_t wake_reset_fn;   /* guest offset of wake reset function (0 for futex events) */
+    uint64_t event_init_fn;   /* guest offset of event init function (0 for futex events) */
+    int      use_futex_wake;  /* 1 = 8-byte futex wake events, 0 = 0x60-byte mutex/cond events */
+    int      ctx_ids[4];      /* 4 unused thread context IDs for extra workers 2..5 */
+} RtWorkersConfig;
+
+void rt_workers_register(const RtWorkersConfig *cfg);
+void rt_workers_on_boot(Ctx *c);
+void rt_workers_on_frame(Ctx *c);
+int  rt_workers_on_entry(Ctx *c);          /* call at worker_fn entry: remaps ctx_ids[i] -> 4+i */
+int  rt_workers_extra_index(void);         /* 0..3 on extra worker threads, -1 otherwise */
+int  rt_workers_on_wake(Ctx *c, int op);   /* op: 0=wait, 1=set, 2=reset; returns 1 if handled */
+
+typedef struct {
+    uint64_t pool_obj;      /* guest offset of FixedHeap* object for SL pool */
+    uint64_t alloc_fn;      /* guest offset of FixedHeap::Alloc(pool, bytes) */
+    uint64_t free_fn;       /* guest offset of FixedHeap::Free(pool, ptr) */
+    uint64_t reset_fn;      /* guest offset of FixedHeap::Reset(pool) */
+    uint64_t from_str_fn;   /* guest offset of SL_ConvertFromString(text) */
+    uint32_t unit_bytes;    /* allocation alignment unit (8) */
+    uint32_t hdr_reserve;   /* reserved header bytes at start of pool buffer (0x40) */
+    uint32_t text_offset;   /* string text offset from node start (0x14) */
+} RtSlHeapConfig;
+
+void rt_sl_heap_register(const RtSlHeapConfig *cfg);
+
+uint64_t rt_emutls(Ctx *c, uint64_t k);   /* bl __emutls_get_address fast path (arm64rec.py) */
 uint64_t rt_sl_translate(uint64_t p);   /* sl_pool.c: script-string text address (node + 0x14 or its external copy) */
 int rt_sl_pool_hook(Ctx *c, uint64_t off);
 int rt_guest_format(Ctx *c, char *out, size_t n, int fmtreg);

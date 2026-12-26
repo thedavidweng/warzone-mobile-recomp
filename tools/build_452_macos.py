@@ -12,6 +12,19 @@ import sys
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "tools"))
+from build_wzm import (  # noqa: E402
+    extract_opt_flag,
+    is_obj_cached,
+    load_target_tiers,
+    plan_translated_jobs,
+    replace_opt_flag,
+    write_opt_stamp,
+)
+from build_wzm import LARGE_CHUNK_O0_BYTES as LARGE_CHUNK_O0_BYTES  # noqa: E402
+from build_wzm import load_addr_set as load_addr_set  # noqa: E402
+from build_wzm import resolve_chunk_opt_flags as resolve_chunk_opt_flags  # noqa: E402
+from build_wzm import scan_defined_addrs as scan_defined_addrs  # noqa: E402
 
 
 def pkg(cmd):
@@ -31,20 +44,12 @@ def find_llvm_tool(llvm_bin, name):
 
 
 def compile_one(args):
-    compiler, flags, src, dst, allow_o0_fallback, dep_mtime = args
-    if (
-        os.path.exists(dst)
-        and os.path.getmtime(dst) >= max(os.path.getmtime(src), dep_mtime)
-        and os.path.getsize(dst) > 0
-    ):
-        return (src, 0, "", "cached")
+    compiler, flags, src, dst, allow_o0_fallback, dep_mtime, *rest = args
+    note = rest[0] if rest else ""
     use_flags = list(flags)
-    note = ""
-    if allow_o0_fallback and not os.path.basename(src).startswith("m1_") and os.path.getsize(src) >= 3_500_000:
-        use_flags = ["-O0" if x == "-O1" else x for x in use_flags]
-        note = "O0(large)"
-    elif os.path.basename(src).startswith("m1_rec_"):
-        use_flags = ["-O2" if x == "-O1" else x for x in use_flags]
+    want_opt = extract_opt_flag(use_flags)
+    if is_obj_cached(src, dst, want_opt, allow_o0_fallback, dep_mtime):
+        return (src, 0, "", "cached")
     cmd = [compiler] + use_flags + ["-c", src, "-o", dst]
     try:
         r = subprocess.run(
@@ -55,10 +60,12 @@ def compile_one(args):
             errors="replace",
             timeout=180 if allow_o0_fallback else 300,
         )
+        if r.returncode == 0 and allow_o0_fallback:
+            write_opt_stamp(dst, want_opt)
         return (src, r.returncode, r.stdout, note)
     except subprocess.TimeoutExpired:
-        if allow_o0_fallback and "-O1" in use_flags:
-            use_flags = ["-O0" if x == "-O1" else x for x in use_flags]
+        if allow_o0_fallback and want_opt != "-O0":
+            use_flags = replace_opt_flag(use_flags, "-O0")
             r = subprocess.run(
                 [compiler] + use_flags + ["-c", src, "-o", dst],
                 stdout=subprocess.PIPE,
@@ -67,6 +74,8 @@ def compile_one(args):
                 errors="replace",
                 timeout=300,
             )
+            if r.returncode == 0:
+                write_opt_stamp(dst, "-O0")
             return (src, r.returncode, r.stdout, "O0(timeout-fallback)")
         return (src, 124, "compile timed out", "timeout")
 
@@ -138,7 +147,7 @@ def main():
         "shims_libm_str.c", "shims_sys.c", "shims_proc.c", "shims_io.c",
         "shims_android.c", "shims_audio.c", "shims_misc.c", "shims_vulkan.c",
         "shims_window.c", "inflate.c", "jni.c", "jni_table.c", "wzmnet.c",
-        "settings.c", "console.c", "gfx_settings.c", "overlay_vk.c", "bc7_encode.c", "fsr4.c",
+        "settings.c", "console.c", "gfx_settings.c", "overlay_vk.c", "sl_pool.c", "bc7_encode.c", "fsr4.c",
         os.path.join("fsr", "fsr_cpu.c"),
     ]
     rt_headers = (
@@ -157,7 +166,7 @@ def main():
         jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
         objs.append(dst)
 
-    for rel in ("hooks_452.c", "match_452.c", "stubs_452.c"):
+    for rel in ("hooks_452.c", "match_452.c", "bots_452.c", "stubs_452.c"):
         src = os.path.join(REPO, "targets", "4.5.2", rel)
         dst = os.path.join(rt_obj_dir, "t452_" + rel + ".o")
         jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
@@ -212,17 +221,28 @@ def main():
                 os.path.join(mdir, f"m{m}_imports_table.c"),
             ]
 
-    gjobs = []
-    for src in gen_srcs:
-        tag = os.path.basename(os.path.dirname(src))
-        dst = os.path.join(obj_dir, f"{tag}_{os.path.basename(src)}.o")
-        gjobs.append((cc, gen_cflags, src, dst, True, 0.0))
-        objs.append(dst)
+    hot_addrs, slow_addrs = load_target_tiers(target_dir, target_cfg)
+    gjobs, gen_objs, tier_counts = plan_translated_jobs(
+        cc,
+        gen_cflags,
+        gen_srcs,
+        obj_dir,
+        hot_addrs=hot_addrs,
+        slow_addrs=slow_addrs,
+        max_workers=a.jobs,
+    )
+    objs.extend(gen_objs)
 
     t1 = time.time()
     done = 0
     failed = 0
-    print(f"[build] Compiling {len(gjobs)} translated C files (-O1, {a.jobs} workers)...", flush=True)
+    print(
+        f"[build] Compiling {len(gjobs)} translated C files "
+        f"(baseline -O1: {tier_counts['baseline']}, hot -O2: {tier_counts['hot']}, "
+        f"slow -O0: {tier_counts['slow']}, large -O0: {tier_counts['large']}, "
+        f"m1 -O2: {tier_counts['m1']}; {a.jobs} workers)...",
+        flush=True,
+    )
     with cf.ThreadPoolExecutor(max_workers=a.jobs) as ex:
         futs = [ex.submit(compile_one, j) for j in gjobs]
         for fut in cf.as_completed(futs):
@@ -233,7 +253,7 @@ def main():
                 print(f"[ERROR] {src}:\n{out[:1500]}", flush=True)
                 if failed >= 5:
                     return 1
-            if note and note != "cached":
+            if note and note not in ("cached", "O2(m1)"):
                 print(f"[build] {os.path.basename(src)}: {note}", flush=True)
             if done % 50 == 0 or done == len(gjobs):
                 print(f"[build] translated {done}/{len(gjobs)} ({time.time() - t1:.1f}s)", flush=True)

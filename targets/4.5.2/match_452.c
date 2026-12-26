@@ -147,6 +147,8 @@ static int is_br_mode_name(const char *mode_id) {
 }
 
 static void br452_reset(const char *eng_map, int total_bots, int allies);
+extern int bots452_usercmd_hook(Ctx *c, int is_br);
+extern void bots452_reset(int is_br);
 
 /* ---------------- Public match trigger API ---------------- */
 static void lan452_on_lobby_queued(void);
@@ -216,6 +218,7 @@ int wzm452_queue_match(const char *map_id, const char *mode_id, int enemies, int
     g_pending_lobby = 0;
     g_pending_match = 1;
     br452_reset(eng_map, enemies + allies, allies);
+    bots452_reset(is_br);
     surv452_reset(is_surv);
     lan452_on_match_queued();
     fprintf(stderr, "[452-match] queued offline %s match: map=%s mode=%s (idx=%u hash=%#llx) enemies=%d allies=%d diff=%d\n",
@@ -2933,6 +2936,7 @@ void wzm452_poll_match_triggers(Ctx *c) {
             g_mp_active = 0;
             g_is_br = 0;
             g_br_cfg[0] = 0;
+            bots452_reset(0);
             surv452_reset(0);
             g_human_entered = 0;
             g_flow_active = 0;
@@ -3148,6 +3152,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             g_mp_active = 0;
             g_is_br = 0;
             g_br_cfg[0] = 0;
+            bots452_reset(0);
             surv452_reset(0);
             g_frontend_room = 0;
             g_from_room = 0;
@@ -4249,6 +4254,10 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         *c = sv;
         if (nc) c->x[1] = nc;
         return 0;
+    }
+    case 0x265d564ull: { /* Bot_BuildUserCmd(sv_client_t *client, usercmd_s *cmd) — Human-like Bots */
+        if (!g_mp_active || g_frontend_room) return 0;
+        return bots452_usercmd_hook(c, g_is_br);
     }
     case 0x2a64c80ull: { /* G_Damage(targ, inflictor, attacker, ..., w5=damage) — Survival scaling & BR downed protection */
         if (g_surv.active && c->x[0] && !IsBadReadPtr((void *)(uintptr_t)c->x[0], 0x180)) {

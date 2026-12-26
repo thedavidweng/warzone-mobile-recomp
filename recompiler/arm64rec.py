@@ -354,8 +354,16 @@ class Translator:
                 if len(self.samples[mn]) < 3: self.samples[mn].append('%x: %s %s' % (a, mn, ops))
                 lines = ['STORE_ALL(); rt_trap(c, IMG(0x%x), "%s %s");' % (a, mn, ops.replace('\\', '\\\\').replace('"', "'"))]
             if a in getattr(self, 'sl_sites', {}):
-                # script-string text access (tools/sl_access_sites.txt): redirect node+0x14 to external text
-                lines = lines + ['R%d = rt_sl_translate(R%d);' % (self.sl_sites[a], self.sl_sites[a])]
+                # script-string text access (sl_access_sites.txt): redirect node+0x14 to external text.
+                # Pre-indexed loads/stores (e.g. `ldrb w8, [x22, #0x14]!`) dereference `ea_` before
+                # writeback, so translate `ea_` at initialization so both the memory access and the
+                # written-back register use the external text address.
+                if ops.rstrip().endswith('!') and len(lines) == 1 and 'uint64_t ea_ = ' in lines[0]:
+                    head, rest = lines[0].split('uint64_t ea_ = ', 1)
+                    ea_expr, tail = rest.split(';', 1)
+                    lines = [f'{head}uint64_t ea_ = rt_sl_translate({ea_expr});{tail}']
+                else:
+                    lines = lines + ['R%d = rt_sl_translate(R%d);' % (self.sl_sites[a], self.sl_sites[a])]
                 self.sl_sites_done.add(a)
             if a in getattr(self, 'insn_hooks', ()):
                 lines = ['STORE_ALL(); { int ih_ = rt_insn_hook(c, %d, 0x%x); LOAD_ALL(); if (ih_ == 1) return; if (ih_ == 2) goto ih_skip_%x; }' % (MODULE, a, a)] + lines + ['ih_skip_%x:;' % a]
