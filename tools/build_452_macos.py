@@ -14,11 +14,14 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tools"))
 from build_wzm import (  # noqa: E402
+    HOT_OPT_FLAG,
     extract_opt_flag,
     is_obj_cached,
     load_target_tiers,
+    native_cpu_flags,
     plan_translated_jobs,
     replace_opt_flag,
+    resolve_pgo_flags,
     write_opt_stamp,
 )
 from build_wzm import LARGE_CHUNK_O0_BYTES as LARGE_CHUNK_O0_BYTES  # noqa: E402
@@ -58,25 +61,30 @@ def compile_one(args):
             stderr=subprocess.STDOUT,
             text=True,
             errors="replace",
-            timeout=180 if allow_o0_fallback else 300,
+            timeout=240 if allow_o0_fallback else 300,
         )
         if r.returncode == 0 and allow_o0_fallback:
             write_opt_stamp(dst, want_opt)
         return (src, r.returncode, r.stdout, note)
     except subprocess.TimeoutExpired:
         if allow_o0_fallback and want_opt != "-O0":
-            use_flags = replace_opt_flag(use_flags, "-O0")
-            r = subprocess.run(
-                [compiler] + use_flags + ["-c", src, "-o", dst],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                timeout=300,
-            )
-            if r.returncode == 0:
-                write_opt_stamp(dst, "-O0")
-            return (src, r.returncode, r.stdout, "O0(timeout-fallback)")
+            ladder = ("-O1", "-O0") if want_opt in ("-O3", "-O2") else ("-O0",)
+            for fb_opt in ladder:
+                fb_flags = replace_opt_flag(use_flags, fb_opt)
+                try:
+                    r = subprocess.run(
+                        [compiler] + fb_flags + ["-c", src, "-o", dst],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        errors="replace",
+                        timeout=300,
+                    )
+                    if r.returncode == 0:
+                        write_opt_stamp(dst, fb_opt)
+                    return (src, r.returncode, r.stdout, f"{fb_opt.lstrip('-')}(timeout-fallback)")
+                except subprocess.TimeoutExpired:
+                    continue
         return (src, 124, "compile timed out", "timeout")
 
 
@@ -88,14 +96,25 @@ def main():
     ap.add_argument("--llvm-bin", default="", help="path to Homebrew LLVM bin directory")
     ap.add_argument("--jobs", type=int, default=6, help="parallel compiler jobs")
     ap.add_argument("--dev", action="store_true", help="development build: omit -DWZM_RELEASE and compile in diagnostic capture (wzm_shot.flag, WZM_DIAG_SHOT)")
+    ap.add_argument("--pgo-gen", action="store_true", help="instrument runtime and hot chunks with -fprofile-instr-generate")
+    ap.add_argument("--pgo-use", default="", help="optimize runtime and hot chunks using merged LLVM .profdata")
     a = ap.parse_args()
+
+    try:
+        pgo_cflags, pgo_ldflags, pgo_subdir = resolve_pgo_flags(a.pgo_gen, a.pgo_use)
+    except (ValueError, FileNotFoundError) as exc:
+        ap.error(str(exc))
 
     cc = find_llvm_tool(a.llvm_bin, "clang")
     cxx = find_llvm_tool(a.llvm_bin, "clang++")
     obj_dir = os.path.join(a.out, "obj")
-    # runtime/target objects depend on WZM_RELEASE and are cached by mtime; translated C does not use it
+    # runtime/target objects depend on WZM_RELEASE and PGO mode and are cached by mtime
     rt_obj_dir = os.path.join(obj_dir, "dev") if a.dev else obj_dir
-    os.makedirs(rt_obj_dir, exist_ok=True)
+    hot_obj_dir = os.path.join(obj_dir, pgo_subdir) if pgo_subdir else ""
+    if pgo_subdir:
+        rt_obj_dir = os.path.join(rt_obj_dir, pgo_subdir)
+    for d in (obj_dir, rt_obj_dir, *([hot_obj_dir] if hot_obj_dir else [])):
+        os.makedirs(d, exist_ok=True)
 
     sdl_cflags = pkg(["pkg-config", "--cflags", "sdl2"])
     sdl_libs = pkg(["pkg-config", "--libs", "sdl2"])
@@ -118,6 +137,7 @@ def main():
         ])
         lua_inc_flags = ["-I", lua_out_dir]
         lua_hdrs = glob.glob(os.path.join(lua_out_dir, "*.h"))
+    cpu_flags = native_cpu_flags()
     common_cflags = [
         "-w",
         "-DWZM_TARGET_452",
@@ -126,15 +146,16 @@ def main():
         "-ffp-contract=off",
         "-fno-strict-aliasing",
         "-fwrapv",
+        *cpu_flags,
         "-I", os.path.join(REPO, "runtime"),
         "-I", os.path.join(REPO, "runtime", "fsr"),
         *lua_inc_flags,
         "-I", gen_dir,
     ]
-    rt_cflags = common_cflags + ["-O2"] + sdl_cflags
+    rt_cflags = common_cflags + ["-O2"] + pgo_cflags + sdl_cflags
     gen_cflags = common_cflags + ["-O1"]
     cxxflags = [
-        "-w", "-O2", "-std=c++20",
+        "-w", "-O2", "-std=c++20", *cpu_flags,
         "-DASTCENC_DECOMPRESS_ONLY",
         "-DASTCENC_SSE=0", "-DASTCENC_AVX=0",
         "-DASTCENC_POPCNT=0", "-DASTCENC_F16C=0",
@@ -230,6 +251,8 @@ def main():
         hot_addrs=hot_addrs,
         slow_addrs=slow_addrs,
         max_workers=a.jobs,
+        hot_extra_flags=pgo_cflags,
+        hot_obj_dir=hot_obj_dir,
     )
     objs.extend(gen_objs)
 
@@ -238,7 +261,7 @@ def main():
     failed = 0
     print(
         f"[build] Compiling {len(gjobs)} translated C files "
-        f"(baseline -O1: {tier_counts['baseline']}, hot -O2: {tier_counts['hot']}, "
+        f"(baseline -O1: {tier_counts['baseline']}, hot {HOT_OPT_FLAG}: {tier_counts['hot']}, "
         f"slow -O0: {tier_counts['slow']}, large -O0: {tier_counts['large']}, "
         f"m1 -O2: {tier_counts['m1']}; {a.jobs} workers)...",
         flush=True,
@@ -265,7 +288,7 @@ def main():
     with open(rsp, "w") as f:
         for o in objs:
             f.write(f'"{o}"\n')
-    link_cmd = [cxx, f"@{rsp}", "-o", exe, "-lm", "-lpthread", "-lz"] + sdl_libs
+    link_cmd = [cxx, f"@{rsp}", "-o", exe] + pgo_ldflags + ["-lm", "-lpthread", "-lz"] + sdl_libs
     print(f"[build] Linking {exe} ({len(objs)} objects)...", flush=True)
     t2 = time.time()
     r = subprocess.run(link_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

@@ -1,5 +1,5 @@
 # Function starts (hex) identified by live macOS `sample` profiling in 4.5.2 3D lobby and Nuketown TDM.
-# Generated chunks containing any of these functions are compiled at -O2 (excluding slow_files.txt).
+# Generated chunks containing any of these functions are compiled at -O3 (excluding slow_files.txt).
 12d5950
 1da59e4
 1da6d78
@@ -120,6 +120,7 @@
 449e44c
 44a43c4
 44d47f4
+459d960
 4c24270
 4c37c3c
 4c3eabc
