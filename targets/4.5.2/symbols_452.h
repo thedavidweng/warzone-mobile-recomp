@@ -216,6 +216,10 @@
 
 /* Assets */
 #define FN_DB_FindXAssetHeader                         0x19a9930ull
+#define FN_DB_LinkXAsset                               0x19ab1f8ull  /* w0 = asset type; holds the asset table's write lock */
+#define GOT_streamingLock                              0x54befa8ull  /* -> recursive lock word: owner | depth << 12 | waiters << 30 | held << 31 */
+#define FN_RecursiveLock_Acquire                       0x4395998ull
+#define FN_RecursiveLock_WakeNext                      0x4395ad8ull
 #define FN_DB_LoadZonesForMap                          0x199efacull
 #define FN_DB_LoadXAssets                              0x1aafb68ull
 #define FN_Load_XAsset                                 0x17a7880ull

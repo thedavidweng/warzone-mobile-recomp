@@ -3908,6 +3908,30 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 1;
     }
+    case FN_DB_LinkXAsset: { /* The link callbacks of asset types 165 and 167 take the streaming lock under the asset table's write
+                              * lock. The main thread takes them the other way round (streaming update, then an asset lookup),
+                              * so both froze when a map loaded at that moment: take the streaming lock first here too. */
+        static __thread int linking;
+        if (linking || ((uint32_t)c->x[0] != 165 && (uint32_t)c->x[0] != 167)) return 0;
+        uint64_t lock = ld64(IMG(GOT_streamingLock));
+        Ctx args = *c;
+        c->x[0] = lock;
+        rt_call(c, IMG(FN_RecursiveLock_Acquire));
+        *c = args;
+        linking = 1; rt_call(c, IMG(FN_DB_LinkXAsset)); linking = 0;
+        uint32_t *word = (uint32_t *)(uintptr_t)lock;
+        uint32_t held = __atomic_sub_fetch(word, 0x1000, __ATOMIC_SEQ_CST);
+        if (!(held & 0x3ffff000)) {
+            uint32_t no_waiters = (held & 0xfff) | 0x80000000u;
+            if (!__atomic_compare_exchange_n(word, &no_waiters, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+                Ctx result = *c;
+                c->x[0] = lock;
+                rt_call(c, IMG(FN_RecursiveLock_WakeNext));
+                *c = result;
+            }
+        }
+        return 1;
+    }
     case FN_Omnvar_IsRegistryActive: { /* Missing omnvar lookup guard */
         if (g_in_hook_fn || !g_flow_active || lr != 0x341db50ull) return 0;
         uint64_t name_h = c->x[22];
