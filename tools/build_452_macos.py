@@ -265,7 +265,7 @@ def main():
     failed = 0
     print(
         f"[build] Compiling {len(gjobs)} translated C files "
-        f"(baseline -O1: {tier_counts['baseline']}, hot {HOT_OPT_FLAG}: {tier_counts['hot']}, "
+        f"(baseline {BASELINE_OPT_FLAG}: {tier_counts['baseline']}, hot {HOT_OPT_FLAG}: {tier_counts['hot']}, "
         f"slow {SLOW_OPT_FLAG}: {tier_counts['slow']}, large {SLOW_OPT_FLAG}: {tier_counts['large']}, "
         f"m1 -O2: {tier_counts['m1']}; {a.jobs} workers)...",
         flush=True,
