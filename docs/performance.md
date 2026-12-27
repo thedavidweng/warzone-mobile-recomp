@@ -40,15 +40,17 @@ What changed in each step:
 
 ## Compiling shaders on macOS
 
-The first start with an empty shader cache, in the first 60 seconds of Nuketown (5 enemies, 2 allies) on the same M3. Other programs were running, so compare the rows with each other and not with the tables above.
+The first 60 seconds after entering Nuketown (5 enemies, 2 allies) on the same M3, one run per row. The computer was swapping and other programs were open, so compare the rows with each other and not with the tables above.
 
-| Build | Shader cache | Median FPS | Worst frame per 5 seconds, median |
-| --- | --- | --- | --- |
-| Before `pso_async.c` | Empty | 1.4 | 3300 ms |
-| With `pso_async.c` | Empty | 14.6–16.5 | 188–474 ms |
-| With `pso_async.c` | Second start | 14.5–14.9 | 289–612 ms |
+| Shader cache | Build | Median FPS | Longest frame | Longest frame per 5 seconds, median |
+| --- | --- | --- | --- | --- |
+| Empty | Before `pso_async.c` | 1.2 | 23.6 s | 1636 ms |
+| Empty | With `pso_async.c` | 15.4 | 1.8 s | 575 ms |
+| Second start | With `pso_async.c` | 14.4 | 3.5 s | 733 ms |
+| Filled by many starts | Before `pso_async.c` | 22.1 | 1.9 s | 298 ms |
+| Filled by many starts | With `pso_async.c` | 22.0 | 1.6 s | 191 ms |
 
-With an empty cache, frames waited for the compiler for 5 to 8 seconds in total, at most 1.1 seconds at a time. On the second start it was 0.7 to 1.2 seconds in total, at most 0.2 seconds at a time. Single frames of up to 3.5 seconds remain. In the ones we sampled, the main thread was running the game's Lua interpreter, not waiting for a shader.
+With an empty cache, the frame waited for the compiler for 5.1 seconds in total and 0.7 seconds at most. On the second start it was 0.6 seconds in total and 0.06 seconds at most. The other long frames are not shader waits. In the ones we sampled, the main thread was running the game's Lua interpreter.
 
 ## How to measure
 

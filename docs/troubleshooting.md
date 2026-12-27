@@ -44,7 +44,7 @@ A few error lines are normal. The game's copy protection causes two or three rec
 
 The graphics driver compiles a map's shaders the first time you load it. Later starts are faster because the results are saved in the `run` folder.
 
-On macOS the game keeps running meanwhile. Walls, ground and objects are grey or missing at first and appear one after another. On an M3 most of Nuketown was there after a little over a minute. The results are saved every minute and when the game exits, so it does not matter if you close it early.
+On macOS the game keeps running meanwhile. Walls, ground and objects are grey or missing at first and appear one after another. On an M3 most of Nuketown was there after about a minute. The results are saved every minute and when the game exits, so it does not matter if you close it early.
 
 macOS keeps its own copy of the compiled shaders and discards it after a system update. The first start after an update is therefore slow again.
 
