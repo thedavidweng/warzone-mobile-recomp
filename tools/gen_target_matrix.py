@@ -31,6 +31,7 @@ def render_targets_markdown(repo_root: Path = REPO) -> str:
                 "insn_hooks",
                 "code_patches",
                 "known_entries",
+                "br_targets",
                 "sl_access_sites",
                 "hot_functions",
                 "slow_files",

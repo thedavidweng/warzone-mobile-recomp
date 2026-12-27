@@ -348,6 +348,8 @@ def _build_cfg(fc, insns):
     return idx, succs, exits, direct_targets, has_br, br_sites
 
 def _restricted_br_targets(tr, start, fc_addrs, direct_targets, br_sites):
+    listed = tr.listed_br_targets.get(start)
+    if listed: return listed
     bt = getattr(tr, 'br_targets', {})
     if not br_sites or not all(b in bt for b in br_sites):
         return None
@@ -506,6 +508,7 @@ class Translator:
             set(d['value'] for d in elf.dynsyms() if d['type'] == 2 and d['shndx'] != 0)
         self.code_lo = min([s for s, _ in self.funcs] + list(plt_map)) if self.funcs else 0
         self.code_hi = max([e for _, e in self.funcs] + [a + 16 for a in plt_map]) if self.funcs else 0   # PLT sits after .text
+        self.listed_br_targets = {}  # --br-targets: function start -> set of addresses
         self.extra_entries = collections.defaultdict(set)  # containing func start -> set(entry addrs)
         self.entry_owner = {}                          # entry addr -> containing func start
         starts = [s for s, _ in self.funcs]
@@ -2545,17 +2548,12 @@ def emit_function(tr, start, end, insns, out):
         return EncFunc()
     fc, body = tr.translate_function(start, end, insns)
     if fc.has_br:
-        # every br of the function is a bounded jump table whose targets are instructions of this function: dispatch
-        # over those targets only. Otherwise every instruction is a possible target, the dispatch switch turns the
+        # every br of the function is a bounded jump table whose targets are instructions of this function, or its
+        # targets are listed (--br-targets): dispatch over those only. Otherwise every instruction is a possible target, the dispatch switch turns the
         # whole function into single-instruction blocks, and big ones must be compiled unoptimised (optnone_fn).
-        bt = getattr(tr, 'br_targets', {}); tg = set()
-        if all(b in bt for b in fc.br_sites):
-            for b in fc.br_sites: tg |= bt[b][0]
-            entries = fc.targets | tg | set(tr.extra_entries.get(start, ()))
-            # the bound was found scanning in address order: it holds only if nothing can enter the code between the
-            # range check and the br (no branch target, extra entry or table target in between)
-            straight = all(bt[b][1] < b and not any(x in entries for x in fc.addrs if bt[b][1] < x <= b) for b in fc.br_sites)
-            if tg and straight and all(x in fc.addrs for x in tg): fc.restricted = tg
+        # The bound of a jump table was found scanning in address order: it holds only if nothing can enter the code
+        # between the range check and the br (no branch target, extra entry or table target in between).
+        fc.restricted = _restricted_br_targets(tr, start, fc.addrs, fc.targets, fc.br_sites)
         tr.stats['info:br-functions-%s' % ('table-dispatch' if fc.restricted is not None else 'full-dispatch')] += 1
     xs, vs = fc.xs, fc.vs   # regs_used(insns) plus the registers of inlined leaves
     extra = sorted(tr.extra_entries.get(start, ()))
@@ -2621,7 +2619,7 @@ def emit_function(tr, start, end, insns, out):
         if CGOTO and disp_targets and all((a & 3) == 0 for a in disp_targets):
             lo, hi = disp_targets[0], disp_targets[-1]
             span = ((hi - lo) >> 2) + 1
-            dense_ok = span <= 8192 and (fc.restricted is None or span <= max(len(disp_targets) * 4, 64))
+            dense_ok = span <= 8192 and (fc.restricted is None or start in tr.listed_br_targets or span <= max(len(disp_targets) * 4, 64))
             # Guard against LLVM indirectbr compile-time blowup on >512-target optimized functions;
             # RT_OPTNONE (-O0) functions skip optimization passes so computed goto compiles instantly.
             target_budget_ok = is_optnone or len(disp_targets) <= CGOTO_MAX_TARGETS
@@ -2712,6 +2710,7 @@ def parse_args(argv=None):
     ap.add_argument('--ins-per-file', type=int, default=120000)
     ap.add_argument('--only', help='comma list of hex function starts')
     ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--br-targets', help='file with the possible targets of the indirect jumps of a function ("<start>: <address> ...", hex)')
     ap.add_argument('--known-entries', help='file of extra entry addresses (hex, one per line) found at run time')
     ap.add_argument('--hooks', help='file of function starts (hex or m<N>:<hex>, one per line) that call rt_fn_hook/rt_mod_fn_hook on entry')
     ap.add_argument('--insn-hooks', help='file of instruction addresses (hex or m<N>:<hex>, one per line) that call rt_insn_hook before executing')
@@ -2777,6 +2776,12 @@ def setup(args, pre=None, quiet=False):
     tr = Translator(elf, funcs, plt, extra)
     tr.br_targets = getattr(elf, 'br_targets', {})
     tr.plt_slot = elf.plt_slots() if MODULE else {}
+    if args.br_targets and not MODULE:
+        for line in open(args.br_targets):
+            line = line.split('#')[0].strip()
+            if line:
+                fn, tg = line.split(':')
+                tr.listed_br_targets[int(fn, 16)] = {int(x, 16) for x in tg.split()}
     tr.hooks = set()
     if args.hooks and os.path.exists(args.hooks):
         for line in open(args.hooks):

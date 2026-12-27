@@ -198,6 +198,7 @@ def translate_module(elf_path, dis_path, out_dir, module_id, target_dir, target_
         for key, flag in (
             ("insn_hooks", "--insn-hooks"),
             ("known_entries", "--known-entries"),
+            ("br_targets", "--br-targets"),
             ("sl_access_sites", "--sl-sites"),
         ):
             rel = target_cfg.get(key)
