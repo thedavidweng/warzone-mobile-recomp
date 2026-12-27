@@ -15,6 +15,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tools"))
 from build_wzm import (  # noqa: E402
     HOT_OPT_FLAG,
+    SLOW_OPT_FLAG,
     extract_opt_flag,
     is_obj_cached,
     load_target_tiers,
@@ -22,9 +23,10 @@ from build_wzm import (  # noqa: E402
     plan_translated_jobs,
     replace_opt_flag,
     resolve_pgo_flags,
+    translated_cpu_flags,
     write_opt_stamp,
 )
-from build_wzm import LARGE_CHUNK_O0_BYTES as LARGE_CHUNK_O0_BYTES  # noqa: E402
+from build_wzm import LARGE_CHUNK_BYTES as LARGE_CHUNK_BYTES  # noqa: E402
 from build_wzm import load_addr_set as load_addr_set  # noqa: E402
 from build_wzm import resolve_chunk_opt_flags as resolve_chunk_opt_flags  # noqa: E402
 from build_wzm import scan_defined_addrs as scan_defined_addrs  # noqa: E402
@@ -153,7 +155,7 @@ def main():
         "-I", gen_dir,
     ]
     rt_cflags = common_cflags + ["-O2"] + pgo_cflags + sdl_cflags
-    gen_cflags = common_cflags + ["-O1"]
+    gen_cflags = common_cflags + translated_cpu_flags() + ["-O1"]
     cxxflags = [
         "-w", "-O2", "-std=c++20", *cpu_flags,
         "-DASTCENC_DECOMPRESS_ONLY",
@@ -263,7 +265,7 @@ def main():
     print(
         f"[build] Compiling {len(gjobs)} translated C files "
         f"(baseline -O1: {tier_counts['baseline']}, hot {HOT_OPT_FLAG}: {tier_counts['hot']}, "
-        f"slow -O0: {tier_counts['slow']}, large -O0: {tier_counts['large']}, "
+        f"slow {SLOW_OPT_FLAG}: {tier_counts['slow']}, large {SLOW_OPT_FLAG}: {tier_counts['large']}, "
         f"m1 -O2: {tier_counts['m1']}; {a.jobs} workers)...",
         flush=True,
     )

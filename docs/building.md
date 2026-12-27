@@ -104,7 +104,7 @@ Compiling all of the generated C at full optimization takes too long, and some f
 | Files | Level |
 | --- | --- |
 | Copy-protection virtual machine (`m1_rec_*.c`) | `-O2`, needed for its tail calls |
-| Files with a function listed in `slow_files.txt`, or of 3.5 MB and more | `-O0` |
+| Files with a function listed in `slow_files.txt`, or of 3.5 MB and more | `-O0`; `-O1` on Apple Silicon |
 | Files that define a function listed in `hot_functions.txt` | `-O3`, plus `-mcpu=native` on Apple Silicon |
 | Everything else | `-O1`, or the value of `--opt` |
 

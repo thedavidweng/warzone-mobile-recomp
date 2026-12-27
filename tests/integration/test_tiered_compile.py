@@ -95,10 +95,8 @@ class TestTieredCompile(unittest.TestCase):
         self.assertEqual(cold_note, "")
 
         slow_flags, slow_note = recorded["rec_0003.c"]
-        self.assertIn("-O0", slow_flags)
-        self.assertNotIn("-O2", slow_flags)
-        self.assertNotIn("-O1", slow_flags)
-        self.assertEqual(slow_note, "O0(slow)")
+        self.assertEqual(build_wzm.extract_opt_flag(slow_flags), build_wzm.SLOW_OPT_FLAG)
+        self.assertEqual(slow_note, build_wzm.SLOW_OPT_FLAG[1:] + "(slow)")
 
         m1_flags, m1_note = recorded["m1_rec_0000.c"]
         self.assertIn("-O2", m1_flags)
@@ -127,8 +125,8 @@ class TestTieredCompile(unittest.TestCase):
 
             self.assertEqual((f_hot, n_hot), (["-w", "-O3"], "O3(hot)"))
             self.assertEqual((f_cold, n_cold), (["-w", "-O1"], ""))
-            self.assertEqual((f_slow, n_slow), (["-w", "-O0"], "O0(slow)"))
-            self.assertEqual((f_big, n_big), (["-w", "-O0"], "O0(large)"))
+            self.assertEqual((f_slow, n_slow), (["-w", build_wzm.SLOW_OPT_FLAG], build_wzm.SLOW_OPT_FLAG[1:] + "(slow)"))
+            self.assertEqual((f_big, n_big), (["-w", build_wzm.SLOW_OPT_FLAG], build_wzm.SLOW_OPT_FLAG[1:] + "(large)"))
 
     def test_opt_sidecar_invalidates_cache_on_tier_change(self):
         with tempfile.TemporaryDirectory() as tmp:

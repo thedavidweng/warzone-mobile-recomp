@@ -2029,7 +2029,8 @@ def vec_movi(tr, fc, a, mn, o):
         else: raise Unsupported('movi ' + k)
     if mn == 'mvni': v = ~v
     v &= (1 << es) - 1
-    return ['{ V128 t_ = vzero(); for (int i = 0; i < %d; i++) t_.%s[i] = 0x%xull; %s }' % (n, UF[es], v, vfinish(vd, es, n))]
+    v *= ((1 << 64) - 1) // ((1 << es) - 1)
+    return ['{ V128 t_; t_.d[0] = 0x%xull; t_.d[1] = 0x%xull; %s = t_; }' % (v, v if es * n == 128 else 0, vd)]
 
 def vec_ins(tr, fc, a, mn, o):
     return Translator.i_mov(tr, fc, a, o)
@@ -2258,15 +2259,15 @@ _SIMD_WRITE = frozenset('''fadd fsub fmul fdiv fnmul fmax fmin fmaxnm fminnm fab
     usubl ssubl usubl2 ssubl2 uabdl sabdl uabdl2 sabdl2 uaddw saddw uaddw2 saddw2 usubw ssubw usubw2 ssubw2 ushll sshll
     ushll2 sshll2 uxtl sxtl uxtl2 sxtl2 shll shll2 xtn sqxtn uqxtn sqxtun shrn rshrn sqshrn uqshrn sqshrun sqrshrun
     sqrshrn uqrshrn addhn subhn raddhn rsubhn shl ushr sshr urshr srshr sqshlu zip1 zip2 uzp1 uzp2 trn1 trn2 ext dup
-    addv umaxv uminv smaxv sminv uaddlv saddlv addp umaxp uminp smaxp sminp uaddlp saddlp'''.split())
+    addv umaxv uminv smaxv sminv uaddlv saddlv addp umaxp uminp smaxp sminp uaddlp saddlp tbl'''.split())
 _SIMD_UPDATE = frozenset('''fmla fmls mla mls uaba saba umlal smlal umlal2 smlal2 umlsl smlsl umlsl2 smlsl2 uabal sabal
     uabal2 sabal2 bsl bit bif usra ssra ursra srsra sli sri uadalp sadalp xtn2 sqxtn2 uqxtn2 sqxtun2 shrn2 rshrn2
-    sqshrn2 uqshrn2 sqshrun2 sqrshrun2 sqrshrn2 uqrshrn2 addhn2 subhn2 raddhn2 rsubhn2 fcvtn2 fcvtxn2'''.split())
+    sqshrn2 uqshrn2 sqshrun2 sqrshrun2 sqrshrn2 uqrshrn2 addhn2 subhn2 raddhn2 rsubhn2 fcvtn2 fcvtxn2 tbx'''.split())
 
 def native_simd(mn, o):
     """The operands of an asm statement that runs this SIMD or FP instruction as it is, or None to use the C model."""
     update = mn in _SIMD_UPDATE
-    if not (update or mn in _SIMD_WRITE) or not any(is_vec(t) or is_vel(t) or is_fpr(t) for t in o): return None
+    if not (update or mn in _SIMD_WRITE) or not any(t[0] == 'v' or is_fpr(t) for t in o): return None
     if mn in ('orr', 'bic') and is_imm(o[1]): update = True
     # encrypted words can decode to forms of newer extensions, which the assembler refuses
     if mn.startswith('fcvt') and len(o) > 2 and not is_imm(o[2]): return None
@@ -2275,8 +2276,9 @@ def native_simd(mn, o):
     for i, t in enumerate(o):
         if i and (is_imm(t) or t in ('wzr', 'xzr') or re.match(r'(lsl|msl) #', t)):
             text.append(t); continue
-        if is_vec(t) or is_vel(t):
-            m = re.match(r'v(\d+)(\..+)', t); reg = 'V%s.n' % m.group(1); text.append('%%%d%s' % (len(args), m.group(2)))
+        if is_vec(t.strip('{ }')) or is_vel(t):   # a list of one register is the table of tbl
+            m = re.match(r'(\{ ?)?v(\d+)(\..+)', t); reg = 'V%s.n' % m.group(2)
+            text.append('%s%%%d%s' % (m.group(1) or '', len(args), m.group(3)))
             # an indexed halfword multiplier can only be v0-v15
             cons = 'x' if is_vel(t) and '.h[' in t and mn != 'dup' else 'w'
         elif is_fpr(t):
