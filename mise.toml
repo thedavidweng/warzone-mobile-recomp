@@ -10,6 +10,7 @@ postinstall = "hk install --mise"
 
 [tasks.check-hygiene]
 run = '''
+[ "$(wc -c < AGENTS.md)" -le 1600 ] || { echo "AGENTS.md exceeds 1600 bytes: move or trim content, do not raise the limit"; exit 1; }
 bad=$(git ls-files | grep -E '\.(apk|apks|apkm|xapk|so|ff|xpak|shard|profdata|profraw)$|^gen/' || true)
 if [ -n "$bad" ]; then
   echo "Proprietary or generated files tracked in git:"
