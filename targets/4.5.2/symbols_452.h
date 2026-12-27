@@ -228,6 +228,10 @@
 #define FN_SwappyVkGoogleDisplayTiming_doQueuePresent  0x52ca930ull
 #define FN_hkReferencedObject_removeReference          0x5043c68ull
 
+/* File streaming */
+#define FN_FileStream_SubmitReads                      0x1cd4e3cull  /* returns at once while another thread submits */
+#define G_fileStreamManager                            0x6a9ffb8ull
+
 /* Threads, events and workers */
 #define FN_Sys_SpawnThread                             0x3ed21c8ull
 #define FN_Sys_RequestThreadStop                       0x3ed2140ull

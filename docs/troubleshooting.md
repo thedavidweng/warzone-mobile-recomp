@@ -11,7 +11,7 @@ On Windows, use `launch.bat > wzm_log.txt 2>&1` in a command prompt.
 - [The APK is not recognized](#the-apk-is-not-recognized)
 - [The build fails or runs out of memory](#the-build-fails-or-runs-out-of-memory)
 - [The game does not reach the lobby](#the-game-does-not-reach-the-lobby)
-- [The picture freezes while loading a map](#the-picture-freezes-while-loading-a-map)
+- [Parts of a new map are missing or slow](#parts-of-a-new-map-are-missing-or-slow)
 - [Graphics errors on macOS](#graphics-errors-on-macos)
 - [Textures stay blurry](#textures-stay-blurry)
 - [The frame rate is low](#the-frame-rate-is-low)
@@ -41,11 +41,13 @@ A successful start reaches `state=24(Idle)` in the log. On an M3 this takes abou
 
 A few error lines are normal. The game's copy protection causes two or three recovered faults at every start, logged as `faulted (SIGSEGV ...) -> recovering`, `[loaddiag] ... ABORTED` and `[drm] ... aborted its call`.
 
-## The picture freezes while loading a map
+## Parts of a new map are missing or slow
 
-The graphics driver compiles a map's shaders the first time you load it. Give it a few minutes. Later starts are faster because the results are saved in the `run` folder.
+The graphics driver compiles a map's shaders the first time you load it. Later starts are faster because the results are saved in the `run` folder.
 
-On macOS, switching from one match straight to another map can stop the picture for minutes ([#17](https://github.com/thedavidweng/warzone-mobile-recomp/issues/17)). If that happens, restart the game and load the new map from the lobby.
+On macOS the game keeps running meanwhile. Walls, ground and objects are grey or missing at first and appear one after another. On an M3 most of Nuketown was there after a little over a minute. The results are saved every minute and when the game exits, so it does not matter if you close it early.
+
+macOS keeps its own copy of the compiled shaders and discards it after a system update. The first start after an update is therefore slow again.
 
 ## Graphics errors on macOS
 

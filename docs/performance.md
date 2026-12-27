@@ -38,6 +38,18 @@ What changed in each step:
 2. **Presets.** `native60`, `balanced` and `ultra` were added.
 3. **Generated code.** Indirect jumps use computed goto, unused CPU flags are no longer calculated, register scratch space moved to the stack, and frequently used files are compiled with `-O3 -mcpu=native`. Profile-guided builds were added.
 
+## Compiling shaders on macOS
+
+The first start with an empty shader cache, in the first 60 seconds of Nuketown (5 enemies, 2 allies) on the same M3. Other programs were running, so compare the rows with each other and not with the tables above.
+
+| Build | Shader cache | Median FPS | Worst frame per 5 seconds, median |
+| --- | --- | --- | --- |
+| Before `pso_async.c` | Empty | 1.4 | 3300 ms |
+| With `pso_async.c` | Empty | 14.6–16.5 | 188–474 ms |
+| With `pso_async.c` | Second start | 14.5–14.9 | 289–612 ms |
+
+With an empty cache, frames waited for the compiler for 5 to 8 seconds in total, at most 1.1 seconds at a time. On the second start it was 0.7 to 1.2 seconds in total, at most 0.2 seconds at a time. Single frames of up to 3.5 seconds remain. In the ones we sampled, the main thread was running the game's Lua interpreter, not waiting for a shader.
+
 ## How to measure
 
 Use a normal build, not `--dev`, and the same `wzm_settings.ini` for every run: `vsync=0`, `fps_limit=120`, `render_scale=100`, `fov=90`, a fixed `preset` and `anisotropy`, `hud_style=console`, `humanlike=1`. Close other heavy programs and keep the game window in front.

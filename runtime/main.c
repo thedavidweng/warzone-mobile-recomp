@@ -568,7 +568,7 @@ static void stage4(Ctx *c) {
             fflush(stderr);
             { extern void rt_net_report(void); rt_net_report(); }
             if ((int)(now_s() - t0 + 0.5) % 30 == 0) { extern void rt_io_report(void); rt_io_report(); extern void rt_sleep_report(void); rt_sleep_report(); extern void rt_vk_report(void); rt_vk_report();
-                extern void rt_pcache_report(char *, size_t); char pc[200]; rt_pcache_report(pc, sizeof pc); fprintf(stderr, "[pcache] %s\n", pc); }
+                extern void rt_pcache_report(char *, size_t); char pc[400]; rt_pcache_report(pc, sizeof pc); fprintf(stderr, "[pcache] %s\n", pc); }
             if ((int)(now_s() - t0 + 0.5) % 60 == 0) { extern void rt_bg_minute(void); rt_bg_minute(); }   /* cache save + PGO flush on their own thread: this loop delivers input
             /* thread dump + 1 s sampling profile (blocks this loop, i.e. input and the looper, for a second): WZM_PROFILE=1 */
             static int prof = -1; if (prof < 0) { const char *e = getenv("WZM_PROFILE"); prof = WZM_DEV && e && *e && strcmp(e, "0"); }
@@ -1316,7 +1316,21 @@ static DWORD WINAPI bg_prof_thread(LPVOID a) { (void)a; rt_dump_threads(); rt_sa
 void rt_bg_minute(void) { if (InterlockedExchange(&bg_busy_min, 1) == 0) { HANDLE t = CreateThread(NULL, 0, bg_minute_thread, NULL, 0, NULL); if (t) CloseHandle(t); else bg_busy_min = 0; } }
 void rt_bg_profile(void) { if (InterlockedExchange(&bg_busy_prof, 1) == 0) { HANDLE t = CreateThread(NULL, 0, bg_prof_thread, NULL, 0, NULL); if (t) CloseHandle(t); else bg_busy_prof = 0; } }
 #else
-void rt_bg_minute(void) { extern void rt_pcache_save(void); extern void rt_pgo_flush(const char *); rt_pcache_save(); rt_pgo_flush("every minute"); }
+static void *bg_minute_thread(void *a) { extern void rt_pcache_save(void); extern void rt_pgo_flush(const char *); rt_pcache_save(); rt_pgo_flush("every minute"); return a; }
+void rt_bg_minute(void) { pthread_t t; if (pthread_create(&t, NULL, bg_minute_thread, NULL) == 0) pthread_detach(t); }
+/* SIGTERM (kill, logout, Ctrl+C in the terminal as SIGINT): keep the shaders compiled since the last save */
+static int term_pipe[2];
+static void on_term(int sig) { (void)sig; (void)!write(term_pipe[1], "", 1); }
+static void *term_thread(void *a) {
+    extern void rt_pcache_save(void); extern void rt_pgo_flush(const char *); extern void rt_log_flush(void);
+    char b; while (read(term_pipe[0], &b, 1) != 1) ;
+    fprintf(stderr, "[boot] terminated: exiting\n"); rt_pcache_save(); rt_pgo_flush("terminated"); rt_log_flush(); _exit(0);
+    return a;
+}
+void rt_save_on_term(void) {
+    pthread_t t; if (pipe(term_pipe) || pthread_create(&t, NULL, term_thread, NULL)) return;
+    pthread_detach(t); signal(SIGTERM, on_term); signal(SIGINT, on_term);
+}
 void rt_bg_profile(void) { rt_dump_threads(); rt_sample_threads(1000); }
 #endif
 /* [device] lines at the top of wzm_log.txt (2026-12-05): what the PC is, so a bug report shows the CPU, GPU, RAM,
@@ -1637,6 +1651,9 @@ int main(int argc, char **argv) {
               rt_asset_to_guest_file(files[i], g);
           }
       } }
+#endif
+#ifndef _WIN32
+    rt_save_on_term();
 #endif
     stage4(c);
     { extern void rt_pcache_save(void); rt_pcache_save(); extern void rt_log_flush(void); rt_log_flush(); }

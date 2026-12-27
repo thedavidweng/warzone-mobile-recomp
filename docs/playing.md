@@ -144,7 +144,7 @@ WZM_AUTO_PLAY=verdansk:br:12:1:2 ./launch.sh
 | Mode | `tdm`, `domination`, `hardpoint`, `kc`, `sd`, `frontline`, `br`, `survival` |
 | Difficulty | `0` Recruit, `1` Regular, `2` Hardened, `3` Veteran |
 
-While the game is running, write the same values, separated by spaces, to `wzm_play.flag` in the `run` folder to change the match. Write `lobby` to leave it.
+While the game is running, write the same values, separated by spaces, to `wzm_play.flag` in the `run` folder to change the match. The game returns to the lobby and starts the new match from there. Write `lobby` to stay in the lobby.
 
 ```sh
 echo "crash domination 5 5 1" > wzm_play.flag

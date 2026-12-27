@@ -102,7 +102,7 @@ static DWORD WINAPI console_thread(LPVOID arg) {
                 char mem[200], astc[256]; rt_mem_line(mem, sizeof mem); rt_astc_report(astc, sizeof astc);
                 int nth = 0; for (int i = 0; i < 1100; i++) { int t; if (rt_thread_info(i, &t, NULL)) nth++; }
                 extern double rt_cpu_percent(int, int *); int ncores; double cpu = rt_cpu_percent(0, &ncores);
-                extern void rt_pcache_report(char *, size_t); char pc[200]; rt_pcache_report(pc, sizeof pc);
+                extern void rt_pcache_report(char *, size_t); char pc[400]; rt_pcache_report(pc, sizeof pc);
                 char out[1400];
                 int n = snprintf(out, sizeof out, "\x1b[90m%6.1f\x1b[0m \x1b[35m[perf] %.1f fps (frame %.1f ms avg, %.0f ms worst) | %lld frames | CPU %.0f%% (%d cores = %d00%%) | %d threads%s\x1b[0m\r\n"
                                  "\x1b[90m%6.1f\x1b[0m \x1b[35m[perf] textures: %s | %s\x1b[0m\r\n",
