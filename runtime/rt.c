@@ -3631,8 +3631,7 @@ __attribute__((weak)) void rt_target_request_resize(void) {
     uint64_t p = ld64(IMG(0x5657488));
     if (!p) return;
     __atomic_fetch_or((uint32_t *)HP(p + 0xe550), 0x40u, __ATOMIC_SEQ_CST);
-    fprintf(stderr, "[gfx] render resolution change requested (%d%%)
-", rt_gfx_render_scale());
+    fprintf(stderr, "[gfx] render resolution change requested (%d%%)\n", rt_gfx_render_scale());
 #endif
 }
 __attribute__((weak)) int rt_target_fps_apply(Ctx *c, int fps_limit) {
