@@ -106,7 +106,7 @@ Controllers work too. [Playing](docs/playing.md) lists every key and setting.
 
 ## Known issues
 
-- The first time you load a map, its shaders are compiled. Expect a low frame rate, and on macOS possibly a long freeze when you switch maps mid-match ([#17](https://github.com/thedavidweng/warzone-mobile-recomp/issues/17)). Returning to the lobby first avoids the case we saw.
+- The first time you load a map, its shaders are compiled. Expect a low frame rate for a minute or two. On macOS, parts of the map stay invisible until their shaders are ready.
 - Multiplayer matches are limited by the CPU, so lowering the render scale barely helps.
 - With the console HUD on, battle royale keeps the armor plate button, because it is also the plate counter. Buttons for rarer situations, such as stairs or scopes, may still appear.
 - LAN play has only been tested with two copies on one Mac, not between two computers.

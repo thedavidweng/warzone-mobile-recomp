@@ -708,6 +708,8 @@ def main():
     ]
     if tid != "4.5.2":
         rt_c_files += ["lab_offline.c"]
+    if sys_name == "Darwin":
+        rt_c_files += ["pso_async.c"]
 
     rt_headers = (
         glob.glob(os.path.join(REPO, "runtime", "*.h"))
