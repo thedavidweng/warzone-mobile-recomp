@@ -70,7 +70,7 @@ In multiplayer matches the CPU is the limit, so a lower render scale makes littl
 
 ## Touch buttons are visible
 
-Set the in-match HUD to **Console** in `F10`, **Graphics**. Battle royale still shows a few touch buttons, such as the jump button in the plane.
+Set the in-match HUD to **Console** in `F10`, **Graphics**. Battle royale keeps the armor plate button, because it is also the plate counter. Buttons for rarer situations, such as stairs or scopes, may still appear.
 
 ## Report a problem
 
