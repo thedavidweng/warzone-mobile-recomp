@@ -2,6 +2,7 @@
  * Addresses verified against Pixelgamer4k/WZM-4.5.2-offline-source (docs/05_ADDRESSES_4.5.2.md)
  * and local static analysis of libgame.so (sha256 c8f5e9df...b7d7). */
 #include "rt.h"
+#include "symbols_452.h"
 #include "rt_dev.h"
 #include "wzm_surv_lua.h"
 #ifndef _WIN32
@@ -14,41 +15,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
-
-/* Core 4.5.2 offsets */
-#define OFF452_ARXAN_BOOT_GUARD  0x10e3710ull
-#define OFF452_IS_GPU_SUPPORTED  0x127e054ull
-#define OFF452_IS_MEM_SUPPORTED  0x127ee28ull
-#define OFF452_SHARD_XXHASH      0x1330108ull
-#define OFF452_LUI_FRAME         0x337c1c0ull
-#define OFF452_LUA_SLOT          0x54bcd08ull
-#define OFF452_LUA_LOAD          0x4490778ull
-#define OFF452_LUA_PCALL         0x4486bc4ull
-#define OFF452_LUA_TOLSTRING     0x4483720ull
-#define OFF452_FENCE_PASS_CHECK  0x36ae29cull
-#define OFF452_FRONTEND_PASS_A   0x3aae2a0ull
-#define OFF452_FRONTEND_PASS_B   0x3aae2b0ull
-#define OFF452_SESSION_MGR_TICK  0x1617e74ull
-#define OFF452_FATAL_ERROR       0x12a1104ull
-#define OFF452_CAM3P_PRED        0x1f6e840ull
-#define OFF452_CAM3P_CALLSITE    0x2326aacull
-#define OFF452_SCENE_SIZE_CALL   0x2eaf78cull
-#define OFF452_MANIFEST_DECODE   0x12fa95cull
-#define OFF452_CURL_SETOPT_A     0x46caa04ull
-#define OFF452_CURL_SETOPT_B     0x52085b4ull
-#define OFF452_BDNET_SETSTATUS   0x4222158ull
-#define OFF452_BDNET_PUMP        0x42226a0ull
-#define OFF452_SYS_INIT_WORKERS  0x3bdb63cull
-#define OFF452_SYS_WORKER_THREAD 0x3bdb79cull
-#define OFF452_SYS_CHECK_WORKERS 0x3bdbb54ull
-#define OFF452_WORKER_WAKE_WAIT  0x3bef550ull
-#define OFF452_WORKER_WAKE_SET   0x3bef5b8ull
-#define OFF452_WORKER_WAKE_RESET 0x3bef5e8ull
-#define OFF452_WORKER_SLOT_INDEX 0x25385f8ull
-#define OFF452_FIXEDHEAP_RESET   0x365d340ull
-#define OFF452_FIXEDHEAP_ALLOC   0x365d3ccull
-#define OFF452_FIXEDHEAP_FREE    0x365e05cull
-#define OFF452_SL_FROM_STRING    0x3c8ed50ull
 
 /* Embedded offline fence-skip + unlock Lua chunks (ported from WZM-4.5.2-offline-source). */
 static const char LUA_452_SKIP_FENCES[] =
@@ -675,16 +641,16 @@ static void run_lua_chunk_452_out(Ctx *c, uint64_t L, const char *src, const cha
     c->x[3] = (uint64_t)(uintptr_t)gname;
     c->x[4] = 0;
     c->x[30] = 0;
-    rt_call(c, IMG(OFF452_LUA_LOAD));
+    rt_call(c, IMG(FN_lua_load));
     int load_rc = (int)c->x[0];
     int pcall_rc = -1;
     if (load_rc == 0) {
         c->x[0] = L; c->x[1] = 0; c->x[2] = 1; c->x[3] = 0; c->x[30] = 0;
-        rt_call(c, IMG(OFF452_LUA_PCALL));
+        rt_call(c, IMG(FN_lua_pcall));
         pcall_rc = (int)c->x[0];
     }
     c->x[0] = L; c->x[1] = (uint64_t)(int64_t)-1; c->x[2] = 0; c->x[30] = 0;
-    rt_call(c, IMG(OFF452_LUA_TOLSTRING));
+    rt_call(c, IMG(FN_lua_tolstring));
     uint64_t sptr = c->x[0];
     if (sptr && !IsBadReadPtr((void *)(uintptr_t)sptr, 1)) {
         const char *msg = (const char *)(uintptr_t)sptr;
@@ -707,7 +673,7 @@ static void run_lua_chunk_452(Ctx *c, uint64_t L, const char *src, const char *n
 }
 
 static uint64_t get_lua_state_452(void) {
-    uint64_t slot_addr = IMG(OFF452_LUA_SLOT);
+    uint64_t slot_addr = IMG(GOT_luaState);
     if (IsBadReadPtr((void *)(uintptr_t)slot_addr, 8)) return 0;
     uint64_t holder = ld64(slot_addr);
     if (!holder || IsBadReadPtr((void *)(uintptr_t)holder, 8)) return 0;
@@ -767,16 +733,16 @@ static void check_auto_shot_452(uint64_t frame) {
 /* The engine main thread alone ticks CDNi, and it waits for the fastfile loader while that reads the PSO cache and
  * hands it to vkCreatePipelineCache: the CDNi line then keeps showing state=20 although its tick has finished. */
 void rt_target_boot_status(void) {
-    uint64_t cdni = IMG(0x5759db8ull);
+    uint64_t cdni = IMG(G_cdniState);
     uint32_t st = ld32(cdni), nst = ld32(cdni + 4), pst = ld32(cdni + 8);
     uint8_t b0 = ld8(IMG(0x5759db0ull)), b1 = ld8(IMG(0x5759db1ull));
     uint8_t f1 = ld8(IMG(0x57599e1ull)), f4 = ld8(IMG(0x57599e4ull)), f6 = ld8(IMG(0x57599e6ull));
-    uint64_t np = (st < 34) ? ld64(IMG(0x5337bf0ull) + (uint64_t)st * 8) : 0;
+    uint64_t np = (st < 34) ? ld64(IMG(G_cdniStateNames) + (uint64_t)st * 8) : 0;
     const char *sname = (np >= rt_img_base && np - rt_img_base < 0x10000000ull) ? (const char *)(uintptr_t)np : "?";
     const char *sub = (const char *)(uintptr_t)(cdni + 0x20);
     const char *hist = (const char *)(uintptr_t)(cdni + 0x90);
-    const char *prompt = (const char *)(uintptr_t)IMG(0x575a590ull);
-    const char *errstr = (const char *)(uintptr_t)IMG(0x5998a68ull);
+    const char *prompt = (const char *)(uintptr_t)IMG(G_cdniPrompt);
+    const char *errstr = (const char *)(uintptr_t)IMG(G_cdniError);
     fprintf(stderr, "[452-cdni] state=%u(%s) next=%u prev=%u sub=\"%.48s\" hist=\"%.48s\" prompt=\"%.64s\" err=\"%.64s\" flags(db0=%u db1=%u 9e1=%u 9e4=%u 9e6=%u)\n",
             st, sname, nst, pst, sub, hist, prompt, errstr, b0, b1, f1, f4, f6);
     fprintf(stderr, "[452-loader] psob=%s game-pso-cache=%s\n",
@@ -788,27 +754,27 @@ static void init_perf_452_once(void) {
     if (__builtin_expect(__atomic_load_n(&done, __ATOMIC_ACQUIRE), 1)) return;
     if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL) == 0) {
         static const RtWorkersConfig wcfg = {
-            .worker_fn      = 0x3bdb79cull,
-            .thread_spawn   = 0x3ed21c8ull,
-            .desc_table     = 0xc309fe8ull,
+            .worker_fn      = FN_Sys_WorkerThread,
+            .thread_spawn   = FN_Sys_SpawnThread,
+            .desc_table     = G_workerDescs,
             .desc_stride    = 0x30u,
             .desc_copy_off  = 0x18u,
             .desc_copy_len  = 0x11u,
-            .dvar_got       = 0x54d4788ull,
-            .sleep_cnt      = 0xc30aa94ull,
-            .wake_wait_fn   = 0x3ed2350ull,
-            .wake_set_fn    = 0x3ed2f18ull,
+            .dvar_got       = GOT_dvar_workerCount,
+            .sleep_cnt      = G_workerSleepCount,
+            .wake_wait_fn   = FN_Sys_FutexWait,
+            .wake_set_fn    = FN_Sys_FutexWake,
             .wake_reset_fn  = 0ull,
             .event_init_fn  = 0ull,
             .use_futex_wake = 1,
             .ctx_ids        = { 40, 41, 42, 43 },
         };
         static const RtSlHeapConfig slcfg = {
-            .pool_obj    = 0xcdcc480ull,
-            .alloc_fn    = 0x365d3ccull,
-            .free_fn     = 0x365e05cull,
-            .reset_fn    = 0x365d340ull,
-            .from_str_fn = 0x3c8ed50ull,
+            .pool_obj    = G_scriptStringHeap,
+            .alloc_fn    = FN_FixedHeap_Alloc,
+            .free_fn     = FN_FixedHeap_Free,
+            .reset_fn    = FN_FixedHeap_Reset,
+            .from_str_fn = FN_SL_ConvertFromString,
             .unit_bytes  = 8u,
             .hdr_reserve = 0x40u,
             .text_offset = 0x14u,
@@ -821,22 +787,22 @@ static void init_perf_452_once(void) {
 int rt_fn_hook_452(Ctx *c, uint64_t off) {
     init_perf_452_once();
     switch (off) {
-    case OFF452_SYS_INIT_WORKERS:
+    case FN_Sys_InitWorkers:
         rt_workers_on_boot(c);
         return 0;
-    case OFF452_SYS_CHECK_WORKERS:
+    case FN_Sys_CheckWorkerCount:
         rt_workers_on_frame(c);
         return 0;
-    case OFF452_SYS_WORKER_THREAD:
+    case FN_Sys_WorkerThread:
         rt_workers_on_entry(c);
         return 0;
-    case OFF452_WORKER_WAKE_WAIT:
+    case FN_WorkerWakeWait:
         return rt_workers_on_wake(c, 0);
-    case OFF452_WORKER_WAKE_SET:
+    case FN_WorkerWakeSet:
         return rt_workers_on_wake(c, 1);
-    case OFF452_WORKER_WAKE_RESET:
+    case FN_WorkerWakeReset:
         return rt_workers_on_wake(c, 2);
-    case OFF452_WORKER_SLOT_INDEX: {
+    case FN_Sys_GetWorkerSlot: {
         int ex = rt_workers_extra_index();
         if (ex >= 0 && ex < 4) {
             static const uint64_t extra_slots[4] = { 7, 4, 3, 2 };
@@ -845,12 +811,12 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case OFF452_FIXEDHEAP_ALLOC:
-    case OFF452_FIXEDHEAP_FREE:
-    case OFF452_FIXEDHEAP_RESET:
-    case OFF452_SL_FROM_STRING:
+    case FN_FixedHeap_Alloc:
+    case FN_FixedHeap_Free:
+    case FN_FixedHeap_Reset:
+    case FN_SL_ConvertFromString:
         return rt_sl_pool_hook(c, off);
-    case OFF452_ARXAN_BOOT_GUARD: {
+    case FN_ArxanBootGuard: {
         static int once;
         if (!once) {
             once = 1;
@@ -859,12 +825,12 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         }
         return 1;
     }
-    case OFF452_IS_GPU_SUPPORTED:
-    case OFF452_IS_MEM_SUPPORTED: {
+    case FN_CDNi_IsGpuSupported:
+    case FN_CDNi_IsMemorySupported: {
         c->x[0] = 1;
         return 1;
     }
-    case OFF452_SHARD_XXHASH: {
+    case FN_CDNi_ShardXxh64: {
         extern int rt_fd_host_handle(int fd);
         int gfd = (int)c->x[0];
         uint64_t expected = c->x[1];
@@ -880,7 +846,7 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         c->x[0] = got;
         return 1;
     }
-    case OFF452_LUI_FRAME: {
+    case FN_LUI_Frame: {
         g_lui_frames++;
         if (g_lui_frames == 1) {
             fprintf(stderr, "[452] first LUI frame reached!\n");
@@ -1026,11 +992,11 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
                 if (g_lui_frames == 30 || g_lui_frames == 90 || g_lui_frames == 180 || (g_lui_frames % 300) == 0) {
                     run_lua_chunk_452(c, L, LUA_452_MENU_STATUS, "wzm452_status");
                     uint32_t clc0 = 0xffffffffu;
-                    uint64_t c0p = ld64(IMG(0x54bb7e8ull));
+                    uint64_t c0p = ld64(IMG(GOT_clientConnections));
                     if (c0p && !IsBadReadPtr((void *)(uintptr_t)c0p, 16)) clc0 = ld32(c0p + 8);
                     fprintf(stderr, "[452-state] frame=%llu level=%d clc0=%u net=%u cls=%u mode=%u in_match=%d\n",
                             (unsigned long long)g_lui_frames, (int32_t)ld32(IMG(0xc11a688ull)),
-                            clc0, ld32(IMG(0x67efe20ull)), ld32(IMG(0xcdcd768ull)), (unsigned)ld8(IMG(0xc115ea8ull)), in_match);
+                            clc0, ld32(IMG(G_networkState)), ld32(IMG(G_clsState)), (unsigned)ld8(IMG(G_gameMode)), in_match);
                     fflush(stderr);
                 }
                 g_in_lua = 0;
@@ -1039,16 +1005,16 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case OFF452_FENCE_PASS_CHECK: {
+    case FN_Fence_PassCheck: {
         uint64_t lr = c->x[30] - rt_img_base;
-        if (lr == OFF452_FRONTEND_PASS_A || lr == OFF452_FRONTEND_PASS_B) {
+        if (lr == SITE_FrontEndFenceReturnA || lr == SITE_FrontEndFenceReturnB) {
             if (hook_log_on()) fprintf(stderr, "[452] frontend fence check @%#llx -> pass\n", (unsigned long long)lr);
             c->x[0] = 1;
             return 1;
         }
         return 0;
     }
-    case OFF452_FATAL_ERROR: {
+    case FN_Com_FatalError: {
         fprintf(stderr, "[452] fatal error hook hit (x0=%#llx x1=%#llx x2=%#llx lr=%#llx)\n",
                 (unsigned long long)c->x[0], (unsigned long long)c->x[1],
                 (unsigned long long)c->x[2], (unsigned long long)(c->x[30] - rt_img_base));
@@ -1058,7 +1024,7 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         if (c->x[2] && !IsBadReadPtr((void *)(uintptr_t)c->x[2], 1)) {
             fprintf(stderr, "[452] fatal x2: %.240s\n", (const char *)(uintptr_t)c->x[2]);
         }
-        uint64_t errbuf = IMG(0xbeb489cull);
+        uint64_t errbuf = IMG(G_comErrorText);
         if (!IsBadReadPtr((void *)(uintptr_t)errbuf, 1) && *(const char *)(uintptr_t)errbuf) {
             fprintf(stderr, "[452] Com_Error buf: %.500s\n", (const char *)(uintptr_t)errbuf);
         }
@@ -1079,12 +1045,12 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         fflush(stderr);
         return 0;
     }
-    case OFF452_MANIFEST_DECODE: {
+    case FN_CDNi_DecodeManifest: {
         if (hook_log_on()) fprintf(stderr, "[452] manifest decode called (len=%llu)\n", (unsigned long long)c->x[1]);
         return 0;
     }
-    case OFF452_CURL_SETOPT_A:
-    case OFF452_CURL_SETOPT_B: {
+    case FN_curl_easy_setopt:
+    case FN_curl_easy_setopt_2: {
         extern int rt_net_is_offline(void);
         unsigned opt = (unsigned)c->x[1];
         uint64_t v = c->x[2];
@@ -1118,7 +1084,7 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         if (opt == 13 && v == 20 && rt_net_is_offline()) c->x[2] = 1800;
         return 0;
     }
-    case OFF452_BDNET_SETSTATUS: {
+    case FN_bdNet_SetStatus: {
         extern int rt_net_is_offline(void);
         if (rt_net_is_offline() && (int32_t)c->x[1] == -2) {
             static int nlog;
@@ -1130,7 +1096,7 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case OFF452_BDNET_PUMP: {
+    case FN_bdNet_Pump: {
         extern int rt_net_is_offline(void);
         if (rt_net_is_offline() && c->x[0] && !IsBadWritePtr((void *)(uintptr_t)(c->x[0] + 0x5618), 0x640)) {
             int32_t st = (int32_t)ld32(c->x[0] + 0x5c48);

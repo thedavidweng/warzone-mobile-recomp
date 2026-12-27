@@ -1,6 +1,7 @@
 /* targets/4.5.2/match_452.c — Offline local match hosting, loopback routing, AI bot manager,
  * third-person camera, and live graphics dvar controls for Warzone Mobile 4.5.2 (build 22729281). */
 #include "rt.h"
+#include "symbols_452.h"
 #ifndef _WIN32
 #include "linux_compat.h"
 #include <arpa/inet.h>
@@ -266,7 +267,7 @@ int wzm452_queue_match(const char *map_id, const char *mode_id, int enemies, int
 }
 
 uint32_t wzm452_client0_state(void) {
-    uint64_t p = IMG(0x54bb7e8ull);
+    uint64_t p = IMG(GOT_clientConnections);
     if (IsBadReadPtr((void *)(uintptr_t)p, 8)) return 0xffffffffu;
     uint64_t c0 = ld64(p);
     if (!c0 || IsBadReadPtr((void *)(uintptr_t)c0, 16)) return 0xffffffffu;
@@ -322,9 +323,9 @@ int rt_mod_fn_hook(Ctx *c, int mod, uint64_t off) {
 /* ---------------- Omnvar seed & Lua asset cache ---------------- */
 static void seed_omnvar_452(void) {
     const uint64_t hash = 0x750bd5872bb1d322ull;
-    uint64_t buckets = IMG(0x7b12880ull);
-    uint64_t entries = IMG(0x7b6d880ull);
-    uint64_t descs   = IMG(0x7b16880ull);
+    uint64_t buckets = IMG(G_omnvarBuckets);
+    uint64_t entries = IMG(G_omnvarEntries);
+    uint64_t descs   = IMG(G_omnvarDescs);
     if (IsBadWritePtr((void *)(uintptr_t)buckets, 0x4000) ||
         IsBadWritePtr((void *)(uintptr_t)entries, 1800 * 16) ||
         IsBadWritePtr((void *)(uintptr_t)descs, 1800 * 0x30)) return;
@@ -379,7 +380,7 @@ void wzm452_capture_lua_assets(Ctx *c) {
     Ctx sv = *c;
     c->x[0] = 0x4b; c->x[1] = 0x56794f44b636e9f1ull; c->x[2] = 0; c->x[30] = 0;
     g_in_hook_fn = 1;
-    rt_call(c, IMG(0x19a9930ull));
+    rt_call(c, IMG(FN_DB_FindXAssetHeader));
     g_in_hook_fn = 0;
     uint64_t anchor = c->x[0];
     *c = sv;
@@ -453,11 +454,11 @@ static uint64_t lookup_lua_cache(uint64_t hash) {
 void wzm452_bind_local_profile(Ctx *c) {
     static int done;
     if (done) return;
-    uint64_t tptr = IMG(0x54bcb10ull);
+    uint64_t tptr = IMG(GOT_statsBuffers);
     if (IsBadReadPtr((void *)(uintptr_t)tptr, 8)) return;
     uint64_t table = ld64(tptr);
     if (!table || IsBadWritePtr((void *)(uintptr_t)table, 0x500)) return;
-    uint32_t sz = ld32(IMG(0xc13b090ull));
+    uint32_t sz = ld32(IMG(G_statsBufferSize));
     for (int g = 0; g < 2; g++) {
         uint64_t ent = table + (uint64_t)g * 0x248;
         if (ld64(ent) == 0) {
@@ -471,15 +472,15 @@ void wzm452_bind_local_profile(Ctx *c) {
     }
     Ctx sv = *c;
     for (int g = 0; g < 14; g++) {
-        int32_t slot = (int32_t)ld32(IMG(0xc1df528ull) + (uint64_t)g * 16);
+        int32_t slot = (int32_t)ld32(IMG(G_statsSlots) + (uint64_t)g * 16);
         if (slot >= 0 && slot < 64) {
-            st32(IMG(0xc1de450ull) + (uint64_t)slot * 0x68 + 0x18, 2);
+            st32(IMG(G_statsTasks) + (uint64_t)slot * 0x68 + 0x18, 2);
         }
-        if (ld64(IMG(0xc1df520ull) + (uint64_t)g * 16) != 0) {
+        if (ld64(IMG(G_statsHandles) + (uint64_t)g * 16) != 0) {
             c->x[0] = 0; c->x[1] = 0; c->x[2] = (uint64_t)g; c->x[30] = 0;
-            rt_call(c, IMG(0x331aaecull));
+            rt_call(c, IMG(FN_Stats_BindDdl));
             c->x[0] = 0; c->x[1] = 1; c->x[2] = (uint64_t)g; c->x[30] = 0;
-            rt_call(c, IMG(0x331aaecull));
+            rt_call(c, IMG(FN_Stats_BindDdl));
         }
     }
     *c = sv;
@@ -511,8 +512,8 @@ static void client_mark_seen(uint64_t ptr) {
 }
 
 static uint64_t find_new_client_with_marker(uint32_t want_marker) {
-    uint64_t cnt_p = ld64(IMG(0x54cafa8ull));
-    uint64_t arr = ld64(IMG(0x54cafb0ull));
+    uint64_t cnt_p = ld64(IMG(GOT_svMaxClients));
+    uint64_t arr = ld64(IMG(GOT_svClients));
     if (!cnt_p || !arr || IsBadReadPtr((void *)(uintptr_t)cnt_p, 4)) return 0;
     int32_t cnt = (int32_t)ld32(cnt_p);
     if (cnt <= 0 || cnt > 128) cnt = 128;
@@ -533,7 +534,7 @@ static void tick_bots_on_sv_frame(Ctx *c) {
     if (g_lan_role == LAN452_HOST && !g_remote_human_entered &&
         g_enter_world_ms > 0.0 && (t - g_enter_world_ms) < 15000.0 &&
         (g_remote_party_present ||
-         (ld8(IMG(0x613a4f0ull) + 0x4419) && ld32(IMG(0x613a4f0ull) + 0x440c) > 1)))
+         (ld8(IMG(G_lobbyParty) + 0x4419) && ld32(IMG(G_lobbyParty) + 0x440c) > 1)))
         return;
     if (!g_zero400) { g_zero400 = (uint8_t *)rt_galloc(0x400, 16); memset(g_zero400, 0, 0x400); }
 
@@ -541,7 +542,7 @@ static void tick_bots_on_sv_frame(Ctx *c) {
         g_bot_stage = 1;
         g_bot_last_ms = t;
         g_seen_n = 0;
-        uint64_t arr = ld64(IMG(0x54cafb0ull));
+        uint64_t arr = ld64(IMG(GOT_svClients));
         if (arr && !IsBadReadPtr((void *)(uintptr_t)arr, 24 * 8)) {
             for (int i = 0; i < 24; i++) {
                 uint64_t cl = ld64(arr + (uint64_t)i * 8);
@@ -556,7 +557,7 @@ static void tick_bots_on_sv_frame(Ctx *c) {
     if (g_bot_stage == 1) {
         if (!g_party_applied || !g_class_sent || t - g_bot_last_ms < 2500.0) return;
         /* Bump server bot id counter if < 5 */
-        uint64_t svp = ld64(IMG(0x54d1118ull));
+        uint64_t svp = ld64(IMG(GOT_svStatic));
         if (svp && !IsBadReadPtr((void *)(uintptr_t)svp, 8)) {
             uint64_t sv = ld64(svp);
             if (sv && !IsBadWritePtr((void *)(uintptr_t)(sv + 0x80), 2) && ld16(sv + 0x80) < 5)
@@ -583,26 +584,26 @@ static void tick_bots_on_sv_frame(Ctx *c) {
         }
         Ctx sv = *c;
         /* Ensure active party address (+0x54) stays valid for SV_AddBot (0x3910ee0 check). */
-        c->x[30] = 0; rt_call(c, IMG(0x375bda4ull));
+        c->x[30] = 0; rt_call(c, IMG(FN_Party_GetBotParty));
         uint64_t bparty = c->x[0];
         if (bparty && !IsBadWritePtr((void *)(uintptr_t)(bparty + 0x54), 8) && ld64(bparty + 0x54) == 0)
             st64(bparty + 0x54, 0x0f0f1ce5ull);
         g_in_ai_create = 1;
         c->x[0] = (uint64_t)(uintptr_t)g_empty_names[g_ai_done];
         c->x[1] = 0; c->x[2] = 0; c->x[3] = 0; c->x[30] = 0;
-        rt_call(c, IMG(0x3cd6960ull));
+        rt_call(c, IMG(FN_SV_AddBot));
         g_in_ai_create = 0;
         uint64_t cl = find_new_client_with_marker(2);
         if (cl) {
             client_mark_seen(cl);
             c->x[0] = cl; c->x[30] = 0;
-            rt_call(c, IMG(0x3cd53bcull)); /* sendGame */
+            rt_call(c, IMG(FN_SV_SendClientGameState)); /* sendGame */
             c->x[0] = cl; c->x[1] = (uint64_t)(uintptr_t)g_zero400; c->x[30] = 0;
-            rt_call(c, IMG(0x3cd0a00ull)); /* enterWorld */
+            rt_call(c, IMG(FN_SV_ClientEnterWorld)); /* enterWorld */
             uint64_t ai = ld64(cl + 0x6c0);
             if (ai && !IsBadReadPtr((void *)(uintptr_t)ai, 0xb260)) {
                 c->x[0] = ai; c->x[1] = (uint64_t)g_req_diff; c->x[30] = 0;
-                rt_call(c, IMG(0x265ea3cull)); /* setDifficulty */
+                rt_call(c, IMG(FN_Bot_SetDifficulty)); /* setDifficulty */
             }
             g_ai_done++;
         } else if (!g_prime_used) {
@@ -610,14 +611,14 @@ static void tick_bots_on_sv_frame(Ctx *c) {
             g_prime_used = 1;
             g_in_bot_add = 1;
             c->x[0] = 0; c->x[1] = 0; c->x[2] = 0; c->x[3] = 0; c->x[30] = 0;
-            rt_call(c, IMG(0x3cd64e8ull));
+            rt_call(c, IMG(FN_SV_AddTestClient));
             g_in_bot_add = 0;
             uint64_t pcl = find_new_client_with_marker(1);
             if (pcl) {
                 client_mark_seen(pcl);
                 st8(pcl + 0x280, 1);
-                c->x[0] = pcl; c->x[30] = 0; rt_call(c, IMG(0x3cd53bcull));
-                c->x[0] = pcl; c->x[1] = (uint64_t)(uintptr_t)g_zero400; c->x[30] = 0; rt_call(c, IMG(0x3cd0a00ull));
+                c->x[0] = pcl; c->x[30] = 0; rt_call(c, IMG(FN_SV_SendClientGameState));
+                c->x[0] = pcl; c->x[1] = (uint64_t)(uintptr_t)g_zero400; c->x[30] = 0; rt_call(c, IMG(FN_SV_ClientEnterWorld));
                 fprintf(stderr, "[452-bots] primed bot pool with client %#llx\n", (unsigned long long)pcl);
                 fflush(stderr);
             }
@@ -628,7 +629,7 @@ static void tick_bots_on_sv_frame(Ctx *c) {
     }
     if (g_bot_stage == 4 && t - g_diff_scan_ms >= 1000.0) {
         g_diff_scan_ms = t;
-        uint64_t arr = ld64(IMG(0x54cafb0ull));
+        uint64_t arr = ld64(IMG(GOT_svClients));
         int scan_n = g_is_br ? 64 : 20;
         if (!arr || IsBadReadPtr((void *)(uintptr_t)arr, (size_t)scan_n * 8)) return;
         Ctx sv = *c;
@@ -639,7 +640,7 @@ static void tick_bots_on_sv_frame(Ctx *c) {
             uint64_t ai = ld64(cl + 0x6c0);
             if (ai && !IsBadReadPtr((void *)(uintptr_t)ai, 0xb260) && ld8(ai + 0xb258) != (uint8_t)g_req_diff) {
                 c->x[0] = ai; c->x[1] = (uint64_t)g_req_diff; c->x[30] = 0;
-                rt_call(c, IMG(0x265ea3cull));
+                rt_call(c, IMG(FN_Bot_SetDifficulty));
             }
         }
         *c = sv;
@@ -889,7 +890,7 @@ static int lan452_hex_decode(const char *src, size_t slen, uint8_t *dst, size_t 
 
 /* Read real engine lobby party (IMG(0x613a4f0)) member count and XSESSION_INFO validity */
 static int lan452_lobby_party_members(int *out_active, int *out_host) {
-    uint64_t party = IMG(0x613a4f0ull);
+    uint64_t party = IMG(G_lobbyParty);
     if (IsBadReadPtr((void *)(uintptr_t)party, 0x4420)) {
         if (out_active) *out_active = 0;
         if (out_host) *out_host = 0;
@@ -929,9 +930,9 @@ static void lan452_refresh_host_payload(const char *state_override) {
     int bp = g_lan_bdnet_port_bound ? g_lan_bdnet_port_bound : lan452_bdnet_start_port();
     uint32_t maxc = 0, maxa = 0, maxe = 0;
     if (host_match_ready) {
-        uint64_t cnt_p = ld64(IMG(0x54cafa8ull));
+        uint64_t cnt_p = ld64(IMG(GOT_svMaxClients));
         if (cnt_p && !IsBadReadPtr((void *)(uintptr_t)cnt_p, 4)) maxc = ld32(cnt_p);
-        uint64_t svpp = ld64(IMG(0x54d1118ull));
+        uint64_t svpp = ld64(IMG(GOT_svStatic));
         if (svpp && !IsBadReadPtr((void *)(uintptr_t)svpp, 8)) {
             uint64_t svp = ld64(svpp);
             if (svp && !IsBadReadPtr((void *)(uintptr_t)(svp + 88), 2)) {
@@ -1011,7 +1012,7 @@ static void lan452_parse_wzm_payload(const char *wzm, size_t wlen, const char *h
 /* Discovery-only responder (UDP 28970-28979): advertises Host's real 0x6c-byte XSESSION_INFO from
  * g_lobbyParty (IMG(0x613a4f0)) so Client can join via real engine PartyJoin (0x162c0fc) + bdNet. */
 static void lan452_send_discovery_info(const struct sockaddr_in *dst) {
-    uint64_t party = IMG(0x613a4f0ull);
+    uint64_t party = IMG(G_lobbyParty);
     uint8_t xs[LAN452_XSESSION_SIZE];
     memset(xs, 0, sizeof xs);
     if (!IsBadReadPtr((void *)(uintptr_t)party, LAN452_XSESSION_SIZE)) {
@@ -1192,8 +1193,8 @@ static void lan452_on_lobby_queued(void) {
 
 static void lan452_enforce_systemlink_dvars(void) {
     if (g_lan_role == LAN452_OFF) return;
-    if (g_lan_role == LAN452_HOST && !IsBadWritePtr((void *)(uintptr_t)IMG(0x613a4f0ull + 0x441a), 1))
-        st8(IMG(0x613a4f0ull + 0x441a), 1);
+    if (g_lan_role == LAN452_HOST && !IsBadWritePtr((void *)(uintptr_t)IMG(G_lobbyParty + 0x441a), 1))
+        st8(IMG(G_lobbyParty + 0x441a), 1);
     if (g_lan_role == LAN452_HOST) {
         uint64_t dvpp = ld64(IMG(0x54be2a8ull));
         uint64_t dv = dvpp && !IsBadReadPtr((void *)(uintptr_t)dvpp, 8) ? ld64(dvpp) : 0;
@@ -1201,9 +1202,9 @@ static void lan452_enforce_systemlink_dvars(void) {
             st8(dv + 0x28, 1); /* required by 0x381400c to finalize a remote member */
     }
     const uint64_t lan_dvars[3][2] = {
-        { 0x54bd790ull, 0 }, /* onlinegame = 0 */
-        { 0x54bd798ull, 1 }, /* systemlink = 1 */
-        { 0x54bd7b8ull, 1 }, /* xblive_privatematch = 1 */
+        { GOT_dvar_onlinegame, 0 }, /* onlinegame = 0 */
+        { GOT_dvar_systemlink, 1 }, /* systemlink = 1 */
+        { GOT_dvar_xblive_privatematch, 1 }, /* xblive_privatematch = 1 */
     };
     for (int di = 0; di < 3; di++) {
         uint64_t dvpp = ld64(IMG(lan_dvars[di][0]));
@@ -1217,19 +1218,19 @@ static void lan452_enforce_systemlink_dvars(void) {
 
 /* Main-thread session-manager tick (0x1617e74): execute real engine PartyHost / PartyJoin / CL_Connect_Party / Party_Leave */
 static void lan452_session_tick(Ctx *c) {
-    uint64_t party = IMG(0x613a4f0ull);
+    uint64_t party = IMG(G_lobbyParty);
     lan452_enforce_systemlink_dvars();
-    if (g_lan_role != LAN452_OFF && ld64(IMG(0x6ba3db0ull) + 0x30) == 0) {
+    if (g_lan_role != LAN452_OFF && ld64(IMG(G_currentGametype) + 0x30) == 0) {
         void *rbuf = rt_galloc(0x8000, 16);
         memset(rbuf, 0, 0x8000);
-        st64(IMG(0x6ba3db0ull) + 0x30, (uint64_t)(uintptr_t)rbuf);
+        st64(IMG(G_currentGametype) + 0x30, (uint64_t)(uintptr_t)rbuf);
         fprintf(stderr, "[452-lan] initialized session recipe buffer %p for remote party flow\n", rbuf);
         fflush(stderr);
     }
 
     /* 1. Host: ensure g_lobbyParty is active as Host with real populated 0x6c-byte XSESSION_INFO */
     if (g_lan_role == LAN452_HOST && g_lan_pending_host_party) {
-        uint32_t net_st = ld32(IMG(0x67efe20ull));
+        uint32_t net_st = ld32(IMG(G_networkState));
         uint8_t act = ld8(party + 0x4419);
         uint8_t hst = ld8(party + 0x4418);
         uint8_t xs[LAN452_XSESSION_SIZE];
@@ -1247,9 +1248,9 @@ static void lan452_session_tick(Ctx *c) {
             /* Set native IW9 SystemLink/LAN dvars: onlinegame=0 (0x54bd790), systemlink=1 (0x54bd798),
              * xblive_privatematch=1 (0x54bd7b8) so PartyHost_StartParty + PartyHost_AddLocalPlayer run natively offline. */
             const uint64_t lan_dvars[3][2] = {
-                { 0x54bd790ull, 0 }, /* onlinegame = 0 */
-                { 0x54bd798ull, 1 }, /* systemlink = 1 */
-                { 0x54bd7b8ull, 1 }, /* xblive_privatematch = 1 */
+                { GOT_dvar_onlinegame, 0 }, /* onlinegame = 0 */
+                { GOT_dvar_systemlink, 1 }, /* systemlink = 1 */
+                { GOT_dvar_xblive_privatematch, 1 }, /* xblive_privatematch = 1 */
             };
             for (int di = 0; di < 3; di++) {
                 uint64_t dvpp = ld64(IMG(lan_dvars[di][0]));
@@ -1265,9 +1266,9 @@ static void lan452_session_tick(Ctx *c) {
             Ctx sv = *c;
             /* PartyHost_StartParty serializes the current session task. Select the frontend's
              * existing default task for the lobby; the real match-start state switches to MP/TDM. */
-            if (!ld64(IMG(0x6ba3db0ull))) {
+            if (!ld64(IMG(G_currentGametype))) {
                 c->x[0] = 0; c->x[30] = 0;
-                rt_call(c, IMG(0x3ab0cccull));
+                rt_call(c, IMG(FN_GameMode_GetDefaultGametype));
                 uint64_t default_task = c->x[0];
                 if (!default_task || IsBadReadPtr((void *)(uintptr_t)default_task, 8)) {
                     *c = sv;
@@ -1275,14 +1276,14 @@ static void lan452_session_tick(Ctx *c) {
                 }
                 uint64_t default_task_id = ld64(default_task);
                 c->x[0] = default_task_id; c->x[30] = 0;
-                rt_call(c, IMG(0x1e51c3cull));
+                rt_call(c, IMG(FN_GameMode_SetGametype));
                 fprintf(stderr, "[452-lan] host selected real lobby task: id=%#llx select=%u task=%#llx list=%#llx mode=%u/%u\n",
                         (unsigned long long)default_task_id, (unsigned)(c->x[0] & 0xff),
-                        (unsigned long long)ld64(IMG(0x6ba3db0ull)),
-                        (unsigned long long)ld64(IMG(0xc115e88ull)),
-                        (unsigned)ld8(IMG(0xc115ea8ull)), (unsigned)ld8(IMG(0xc115eb0ull)));
+                        (unsigned long long)ld64(IMG(G_currentGametype)),
+                        (unsigned long long)ld64(IMG(G_gametypeList)),
+                        (unsigned)ld8(IMG(G_gameMode)), (unsigned)ld8(IMG(G_pendingGameMode)));
                 fflush(stderr);
-                if (!c->x[0] || !ld64(IMG(0x6ba3db0ull))) {
+                if (!c->x[0] || !ld64(IMG(G_currentGametype))) {
                     *c = sv;
                     return;
                 }
@@ -1291,9 +1292,9 @@ static void lan452_session_tick(Ctx *c) {
             g_lan_pending_host_party = 0;
             /* 0x16167d0 initializes party[0x441a]=1 (required by 0x160ec58 inside 0x1623634) */
             c->x[0] = party; c->x[1] = 0; c->x[2] = 1; c->x[30] = 0;
-            rt_call(c, IMG(0x16167d0ull));
+            rt_call(c, IMG(FN_Party_InitLan));
             c->x[0] = party; c->x[1] = 0; c->x[2] = 0; c->x[3] = 33; c->x[4] = 1; c->x[5] = 0; c->x[30] = 0;
-            rt_call(c, IMG(0x1623564ull));
+            rt_call(c, IMG(FN_PartyHost_StartLobby));
             uint32_t old_limit = ld32(party + 0x4410);
             if (old_limit < 2) st32(party + 0x4410, 2);
             fprintf(stderr, "[452-lan] host lobby member limit: %u -> %u\n", old_limit, ld32(party + 0x4410));
@@ -1301,9 +1302,9 @@ static void lan452_session_tick(Ctx *c) {
             rt_call(c, IMG(0x1611c80ull));
             *c = sv;
             fprintf(stderr, "[452-lan] host session tasks after PartyHost_StartParty: task=%#llx list=%#llx recipe=%#llx\n",
-                    (unsigned long long)ld64(IMG(0x6ba3db0ull)),
-                    (unsigned long long)ld64(IMG(0xc115e88ull)),
-                    (unsigned long long)ld64(IMG(0x6ba3db0ull) + 0x30));
+                    (unsigned long long)ld64(IMG(G_currentGametype)),
+                    (unsigned long long)ld64(IMG(G_gametypeList)),
+                    (unsigned long long)ld64(IMG(G_currentGametype) + 0x30));
             fflush(stderr);
             memcpy(xs, (const void *)(uintptr_t)party, sizeof xs);
             if (lan452_xsession_nonzero(xs)) {
@@ -1333,9 +1334,9 @@ static void lan452_session_tick(Ctx *c) {
         g_lan_party_join_ms = now_ms_452();
         {
             const uint64_t lan_dvars[3][2] = {
-                { 0x54bd790ull, 0 }, /* onlinegame = 0 */
-                { 0x54bd798ull, 1 }, /* systemlink = 1 */
-                { 0x54bd7b8ull, 1 }, /* xblive_privatematch = 1 */
+                { GOT_dvar_onlinegame, 0 }, /* onlinegame = 0 */
+                { GOT_dvar_systemlink, 1 }, /* systemlink = 1 */
+                { GOT_dvar_xblive_privatematch, 1 }, /* xblive_privatematch = 1 */
             };
             for (int di = 0; di < 3; di++) {
                 uint64_t dvpp = ld64(IMG(lan_dvars[di][0]));
@@ -1351,23 +1352,23 @@ static void lan452_session_tick(Ctx *c) {
         if (g_frontend_room || wzm452_client0_state() >= 1) {
             static const char kCliShut[] = "";
             Ctx sv_s = *c;
-            st32(IMG(0xbeb07f4ull), 0);
+            st32(IMG(G_ecsWorldUpdateCounter), 0);
             c->x[0] = 0; c->x[30] = 0; rt_call(c, IMG(0x134754cull));
-            c->x[0] = (uint64_t)(uintptr_t)kCliShut; c->x[30] = 0; rt_call(c, IMG(0x3a5462cull));
+            c->x[0] = (uint64_t)(uintptr_t)kCliShut; c->x[30] = 0; rt_call(c, IMG(FN_Com_ShutdownServer));
             c->x[30] = 0; rt_call(c, IMG(0x218fbd4ull));
-            c->x[0] = 1; c->x[30] = 0; rt_call(c, IMG(0x138462cull));
+            c->x[0] = 1; c->x[30] = 0; rt_call(c, IMG(FN_Com_UnloadWorld));
             *c = sv_s;
             fprintf(stderr, "[452-lan] client stopped local mp_frontend_mgl cleanly before PartyJoin_Direct\n");
             fflush(stderr);
         }
         g_frontend_room = 0;
         g_mp_active = 0;
-        if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc115e60ull), 4)) {
-            uint32_t v = ld32(IMG(0xc115e60ull));
+        if (!IsBadWritePtr((void *)(uintptr_t)IMG(G_frontEndState), 4)) {
+            uint32_t v = ld32(IMG(G_frontEndState));
             if (v) g_saved_fe_flag = v;
-            st32(IMG(0xc115e60ull), 0);
+            st32(IMG(G_frontEndState), 0);
         }
-        uint64_t fep = ld64(IMG(0x54d9b10ull));
+        uint64_t fep = ld64(IMG(GOT_frontEndEnabled));
         if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1)) {
             uint8_t b = ld8(fep);
             if (b) g_saved_fe_byte = b;
@@ -1381,7 +1382,7 @@ static void lan452_session_tick(Ctx *c) {
         c->x[1] = 0;
         c->x[2] = g_lan_host_session_id;
         c->x[30] = 0;
-        rt_call(c, IMG(0x162c0fcull));
+        rt_call(c, IMG(FN_PartyJoin_Direct));
         *c = sv;
     }
 
@@ -1414,13 +1415,13 @@ static void lan452_session_tick(Ctx *c) {
         g_req_mode_hash = mhash;
 
         uint8_t midx = is_br_mode_name(s_mode_cl) ? 10 : 11;
-        st8(IMG(0xc115ea8ull), midx);
-        st8(IMG(0xc115eb0ull), midx);
-        st64(IMG(0xc115e88ull), 0);
-        if (ld64(IMG(0x6ba3db0ull) + 0x30) == 0) {
+        st8(IMG(G_gameMode), midx);
+        st8(IMG(G_pendingGameMode), midx);
+        st64(IMG(G_gametypeList), 0);
+        if (ld64(IMG(G_currentGametype) + 0x30) == 0) {
             void *rbuf = rt_galloc(0x8000, 16);
             memset(rbuf, 0, 0x8000);
-            st64(IMG(0x6ba3db0ull) + 0x30, (uint64_t)(uintptr_t)rbuf);
+            st64(IMG(G_currentGametype) + 0x30, (uint64_t)(uintptr_t)rbuf);
             fprintf(stderr, "[452-lan] client allocated fallback recipe buffer %p for 0x6ba3db0+0x30\n", rbuf);
             fflush(stderr);
         }
@@ -1435,7 +1436,7 @@ static void lan452_session_tick(Ctx *c) {
         g_seen_cl_state4 = 0;
 
         /* Set map dvar for Client's fastfile load inside 0x15e465c -> 0x3a876a0 */
-        uint64_t mpp = ld64(IMG(0x54be5e8ull));
+        uint64_t mpp = ld64(IMG(GOT_dvar_mapname));
         if (mpp && !IsBadReadPtr((void *)(uintptr_t)mpp, 8)) {
             uint64_t mdv = ld64(mpp);
             if (mdv && !IsBadWritePtr((void *)(uintptr_t)(mdv + 0x28), 8))
@@ -1445,20 +1446,20 @@ static void lan452_session_tick(Ctx *c) {
         Ctx sv = *c;
         if (mhash) {
             c->x[0] = mhash; c->x[30] = 0;
-            rt_call(c, IMG(0x1e51c3cull));
+            rt_call(c, IMG(FN_GameMode_SetGametype));
             *c = sv;
         }
         /* Match Host's SV_SpawnServer (maxClients, maxAgents, maxAgentsCap) so CL_ParseGamestate
          * (0x15f29e0/0x15f29ec/0x15f29fc) passes cls+424/428/436 validation without DEV ERROR. */
         if (g_lan_sync.max_clients > 0) {
-            uint64_t mcpp = ld64(IMG(0x54be870ull));
+            uint64_t mcpp = ld64(IMG(GOT_dvar_maxclients));
             if (mcpp && !IsBadReadPtr((void *)(uintptr_t)mcpp, 8)) {
                 uint64_t mcdv = ld64(mcpp);
                 if (mcdv && !IsBadWritePtr((void *)(uintptr_t)(mcdv + 40), 4))
                     st32(mcdv + 40, (uint32_t)g_lan_sync.max_clients);
             }
-            if (!IsBadWritePtr((void *)(uintptr_t)(IMG(0x6ba3db0ull) + 0x4b4a), 2))
-                st16(IMG(0x6ba3db0ull) + 0x4b4a, (uint16_t)g_lan_sync.max_agents);
+            if (!IsBadWritePtr((void *)(uintptr_t)(IMG(G_currentGametype) + 0x4b4a), 2))
+                st16(IMG(G_currentGametype) + 0x4b4a, (uint16_t)g_lan_sync.max_agents);
             uint64_t ecpp = ld64(IMG(0x54be868ull));
             if (ecpp && !IsBadReadPtr((void *)(uintptr_t)ecpp, 8)) {
                 uint64_t ecdv = ld64(ecpp);
@@ -1476,7 +1477,7 @@ static void lan452_session_tick(Ctx *c) {
         c->x[3] = mhash;
         c->x[4] = 0;
         c->x[30] = 0;
-        rt_call(c, IMG(0x15e465cull));
+        rt_call(c, IMG(FN_CL_Connect_Party));
         *c = sv;
         /* CL_Connect_Party passes sync=0 to 0x15e4588 -> 0x3abaf54, deferring level fastfile
          * loading to Com_Frame while Host's UDP gamestate arrives within ~1s. Synchronously load
@@ -1486,7 +1487,7 @@ static void lan452_session_tick(Ctx *c) {
         {
             st8(IMG(0xb23c87cull), 0);
             c->x[0] = (uint64_t)(uintptr_t)s_map_cl; c->x[1] = 2; c->x[30] = 0;
-            rt_call(c, IMG(0x199efacull));
+            rt_call(c, IMG(FN_DB_LoadZonesForMap));
             *c = sv;
             c->x[0] = 1; c->x[30] = 0;
             rt_call(c, IMG(0x19addf4ull));
@@ -1512,12 +1513,12 @@ static void lan452_session_tick(Ctx *c) {
             c->x[30] = 0; rt_call(c, IMG(0x1e2e18cull));
             c->x[30] = 0; rt_call(c, IMG(0x2b0efccull));
             *c = sv;
-            uint64_t clsp = ld64(IMG(0x54bb7f8ull));
+            uint64_t clsp = ld64(IMG(GOT_cls));
             if (clsp && !IsBadReadPtr((void *)(uintptr_t)(clsp + 424), 16)) {
                 fprintf(stderr, "[452-lan] client post-CL_Connect_Party cls: maxc=%u maxa=%u maxe=%u ncs(lists=%u ents=%u c1=%#x c2=%#x)\n",
                         ld32(clsp + 424), ld32(clsp + 428), ld32(clsp + 436),
-                        (unsigned)ld16(IMG(0xb23c884ull)), (unsigned)ld16(IMG(0xb23c888ull)),
-                        ld32(IMG(0xb23d0e4ull)), ld32(IMG(0xb23c88cull)));
+                        (unsigned)ld16(IMG(G_ncsListCount)), (unsigned)ld16(IMG(G_ncsEntryCount)),
+                        ld32(IMG(G_ncsChecksum1)), ld32(IMG(G_ncsChecksum2)));
                 fflush(stderr);
             }
         }
@@ -1553,11 +1554,11 @@ static void lan452_session_tick(Ctx *c) {
                 c->x[1] = (uint64_t)(uintptr_t)s_zero;
                 c->x[2] = 0x17;
                 c->x[30] = 0;
-                rt_call(c, IMG(0x1640788ull));
+                rt_call(c, IMG(FN_Party_MakeLeaveReason));
                 c->x[0] = party;
                 c->x[1] = (uint64_t)(uintptr_t)s_reason;
                 c->x[30] = 0;
-                rt_call(c, IMG(0x1610b78ull));
+                rt_call(c, IMG(FN_Party_Leave));
                 *c = sv;
                 fprintf(stderr, "[452-lan] %s called real engine Party_Leave 0x1610b78 (active now=%u host now=%u)\n",
                         was_host ? "host" : "client",
@@ -1582,9 +1583,9 @@ static void lan452_tick(Ctx *c) {
     if (!lan_env_done) {
         const char *role = getenv("WZM_LAN_ROLE");
         if (role && *role) {
-            uint32_t cdni_st = ld32(IMG(0x5759db8ull));
-            uint32_t cls = ld32(IMG(0xcdcd768ull));
-            uint8_t mode = ld8(IMG(0xc115ea8ull));
+            uint32_t cdni_st = ld32(IMG(G_cdniState));
+            uint32_t cls = ld32(IMG(G_clsState));
+            uint8_t mode = ld8(IMG(G_gameMode));
             if (cdni_st == 24 && cls >= 2 && mode >= 10) {
                 lan_env_done = 1;
                 int port = lan452_bdnet_start_port();
@@ -1654,14 +1655,14 @@ static void lan452_tick(Ctx *c) {
         g_lan_last_status_log_ms = now;
         int act = 0, hst = 0;
         int mem = lan452_lobby_party_members(&act, &hst);
-        uint64_t pj = ld64(IMG(0x54bd7b0ull));
+        uint64_t pj = ld64(IMG(GOT_partyJoin));
         uint32_t pj_st = (pj && !IsBadReadPtr((void *)(uintptr_t)(pj + 0x10110), 0x20)) ? ld32(pj) : 0xffffffffu;
         uint8_t xs_cur[LAN452_XSESSION_SIZE];
         memset(xs_cur, 0, sizeof xs_cur);
-        if (!IsBadReadPtr((void *)(uintptr_t)IMG(0x613a4f0ull), sizeof xs_cur))
-            memcpy(xs_cur, (const void *)(uintptr_t)IMG(0x613a4f0ull), sizeof xs_cur);
+        if (!IsBadReadPtr((void *)(uintptr_t)IMG(G_lobbyParty), sizeof xs_cur))
+            memcpy(xs_cur, (const void *)(uintptr_t)IMG(G_lobbyParty), sizeof xs_cur);
         fprintf(stderr, "[452-lan] status role=%d party(active=%d host=%d members=%d limit=%u xs=%d) gm=%u pj_st=%u clc0=%u remote=%d\n",
-                g_lan_role, act, hst, mem, ld32(IMG(0x613a4f0ull + 0x4410)), lan452_xsession_nonzero(xs_cur),
+                g_lan_role, act, hst, mem, ld32(IMG(G_lobbyParty + 0x4410)), lan452_xsession_nonzero(xs_cur),
                 (unsigned)ld8(IMG(0xb426738ull)), pj_st, wzm452_client0_state(), g_lan_remote_connect);
         fflush(stderr);
         if (g_lan_role == LAN452_HOST) lan452_refresh_host_payload(NULL);
@@ -2066,13 +2067,13 @@ void rt_target_request_resize(void) {
 int rt_target_fps_apply(Ctx *c, int fps_limit) {
     int v = fps_limit ? fps_limit : 120; /* 0 = unlock mobile 30 FPS menu cap to 120 FPS */
     static int last_set = -1;
-    int game = (int)(int32_t)ld32(IMG(0x56268c8ull));
+    int game = (int)(int32_t)ld32(IMG(G_frameRateTarget));
     if (v != last_set) {
         fprintf(stderr, "[452-gfx] frame-rate target: game %d -> %d (ini fps_limit=%d)\n", game, v, fps_limit);
         fflush(stderr);
         last_set = v;
     }
-    st32(IMG(0x56268c8ull), (uint32_t)v);
+    st32(IMG(G_frameRateTarget), (uint32_t)v);
     if (c) c->x[19] = (uint32_t)v;
     return 0;
 }
@@ -2263,7 +2264,7 @@ void wzm452_apply_gfx_dvars(void) {
     g_gfx_dvars[DV_PCT_A].val    = (uint32_t)pct;
     g_gfx_dvars[DV_PCT_B].val    = (uint32_t)pct;
 
-    uint64_t pp = IMG(0x54bd7b8ull);
+    uint64_t pp = IMG(GOT_dvar_xblive_privatematch);
     if (IsBadReadPtr((void *)(uintptr_t)pp, 8)) return;
     uint64_t p1 = ld64(pp);
     if (!p1 || IsBadReadPtr((void *)(uintptr_t)p1, 8)) return;
@@ -2320,7 +2321,7 @@ static void wzm452_ensure_packs_installed(void) {
     if (last_ms > 0 && t - last_ms < 2000.0) return;
     last_ms = t;
 
-    uint64_t root_slot = IMG(0x575a880ull);
+    uint64_t root_slot = IMG(G_packRegistry);
     if (IsBadReadPtr((void *)(uintptr_t)root_slot, 8)) return;
     uint64_t root = ld64(root_slot) & 0x00ffffffffffffffull;
     if (!root || root < 0x10000ull || IsBadReadPtr((void *)(uintptr_t)root, 0x60)) return;
@@ -2434,14 +2435,14 @@ static void br452_reset(const char *eng_map, int total_bots, int allies) {
 }
 
 static int32_t br452_now(void) {
-    uint64_t lv = ld64(IMG(0x54bfb78ull));
+    uint64_t lv = ld64(IMG(GOT_level));
     if (!lv || IsBadReadPtr((void *)(uintptr_t)(lv + 0x7c), 4)) return 0;
     return (int32_t)ld32(lv + 0x7c);
 }
 
 static uint64_t br452_ent(int id) {
     if (id < 0 || id >= BR452_MAXC) return 0;
-    uint64_t p = ld64(IMG(0x54bf0d0ull));
+    uint64_t p = ld64(IMG(GOT_gEntities));
     if (!p || IsBadReadPtr((void *)(uintptr_t)p, 8)) return 0;
     uint64_t base = ld64(p);
     if (!base || base < 0x10000ull || base >= 0x0001000000000000ull) return 0;
@@ -2469,21 +2470,21 @@ static uint64_t br452_call7(Ctx *c, uint64_t off, uint64_t a0, uint64_t a1, uint
 }
 
 static uint32_t br452_weapon_limit(void) {
-    if (IsBadReadPtr((void *)(uintptr_t)IMG(0x6cb1ab0ull), 4)) return 2048;
-    uint32_t lim = ld32(IMG(0x6cb1ab0ull));
+    if (IsBadReadPtr((void *)(uintptr_t)IMG(G_weaponCount), 4)) return 2048;
+    uint32_t lim = ld32(IMG(G_weaponCount));
     return (lim > 0 && lim < 65536) ? lim : 2048;
 }
 
 static uint16_t br452_wmap_limit(void) {
-    if (!IsBadReadPtr((void *)(uintptr_t)IMG(0xd467dc0ull), 2)) {
-        uint16_t v = ld16(IMG(0xd467dc0ull));
+    if (!IsBadReadPtr((void *)(uintptr_t)IMG(G_weaponMapLimit), 2)) {
+        uint16_t v = ld16(IMG(G_weaponMapLimit));
         if (v > 0) return v;
     }
     return 511;
 }
 
 static int br452_weapon_class(Ctx *c, uint64_t w) {
-    return (int)(int32_t)br452_call(c, 0x2005cc8ull, w, 0, 0, 0);
+    return (int)(int32_t)br452_call(c, FN_BG_GetWeaponClass, w, 0, 0, 0);
 }
 
 static int br452_firearm(Ctx *c, uint64_t w) {
@@ -2496,7 +2497,7 @@ static int br452_firearm(Ctx *c, uint64_t w) {
 
 static int br452_weapon_has_model(unsigned wid) {
     if (!wid || wid > br452_weapon_limit()) return 0;
-    uint64_t t = ld64(IMG(0x54bd128ull));
+    uint64_t t = ld64(IMG(GOT_weaponDefs));
     if (!t || IsBadReadPtr((void *)(uintptr_t)(t + (uint64_t)wid * 8), 8)) return 0;
     uint64_t d = ld64(t + (uint64_t)wid * 8);
     if (!d || IsBadReadPtr((void *)(uintptr_t)(d + 0x3b8), 8)) return 0;
@@ -2508,13 +2509,13 @@ static uint64_t br452_inv(uint64_t entries, unsigned h) {
 }
 
 static void br452_teleport(Ctx *c, uint64_t ent, float *p, float *ang) {
-    br452_call(c, 0x2990840ull, 0, ent, (uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)ang);
+    br452_call(c, FN_G_TeleportEntity, 0, ent, (uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)ang);
 }
 
 static void br452_dd_snap(Ctx *c, int id, uint64_t ps, int now) {
     if (g_brdd_t[id] && now - g_brdd_t[id] < 1000 && now >= g_brdd_t[id]) return;
     g_brdd_t[id] = now ? now : 1;
-    uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+    uint64_t map = br452_call(c, FN_BgWeaponMap_Get, 0, 0, 0, 0);
     if (!map || IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) return;
     uint64_t entries = ld64(map + 8);
     if (!entries) return;
@@ -2570,8 +2571,8 @@ static void br452_dd_run(Ctx *c) {
             memcpy(w, q[k].desc[j], sizeof w);
             uint16_t wid = *(uint16_t *)w;
             if (!br452_weapon_has_model(wid)) continue;
-            uint64_t item = br452_call7(c, 0x27d11b4ull, ent, (uint64_t)(uintptr_t)w, 0, 0, 0, 0, 0);
-            if (!item) item = br452_call(c, 0x27d0e34ull, ent, (uint64_t)(uintptr_t)w, 0, 0);
+            uint64_t item = br452_call7(c, FN_G_DropWeapon, ent, (uint64_t)(uintptr_t)w, 0, 0, 0, 0, 0);
+            if (!item) item = br452_call(c, FN_G_SpawnWeaponItem, ent, (uint64_t)(uintptr_t)w, 0, 0);
             if (!item || IsBadWritePtr((void *)(uintptr_t)item, 0x24)) continue;
             if (ld32(item + 0x18) != 4) {
                 float o[3];
@@ -2579,7 +2580,7 @@ static void br452_dd_run(Ctx *c) {
                 o[0] = q[k].pos[0] + 28.0f * cosf(a);
                 o[1] = q[k].pos[1] + 28.0f * sinf(a);
                 o[2] = q[k].pos[2] + 20.0f;
-                br452_call(c, 0x28f5008ull, item, (uint64_t)(uintptr_t)o, 1, 0);
+                br452_call(c, FN_G_SetItemOrigin, item, (uint64_t)(uintptr_t)o, 1, 0);
                 st32(item + 0x1c, (uint32_t)br452_now());
             }
             got++;
@@ -2610,11 +2611,11 @@ static void br452_load_guns(Ctx *c) {
     uint8_t w[0x48];
     static const char pistol[] = "iw9_pi_golf17_mp";
     memset(w, 0, sizeof w);
-    if (br452_call(c, 0x1ff3e3cull, (uint64_t)(uintptr_t)pistol, (uint64_t)(uintptr_t)w, 0, 0) & 1u)
+    if (br452_call(c, FN_BG_ParseWeaponName, (uint64_t)(uintptr_t)pistol, (uint64_t)(uintptr_t)w, 0, 0) & 1u)
         g_br_pistol = *(uint16_t *)w;
     for (unsigned i = 0; i < sizeof(refs) / sizeof(refs[0]) && g_br_nguns < 16; i++) {
         memset(w, 0, sizeof w);
-        if (!(br452_call(c, 0x1ff3e3cull, (uint64_t)(uintptr_t)refs[i], (uint64_t)(uintptr_t)w, 0, 0) & 1u)) continue;
+        if (!(br452_call(c, FN_BG_ParseWeaponName, (uint64_t)(uintptr_t)refs[i], (uint64_t)(uintptr_t)w, 0, 0) & 1u)) continue;
         if (!br452_firearm(c, (uint64_t)(uintptr_t)w)) continue;
         g_br_guns[g_br_nguns].id = *(uint16_t *)w;
         memcpy(g_br_guns[g_br_nguns].desc, w, BR452_WDESC_SZ);
@@ -2741,7 +2742,7 @@ static void br452_arm(Ctx *c, int id) {
     if (g_br_grounded[id] < 0) g_br_grounded[id] = now;
     if (now - g_br_grounded[id] < 10000) return;
 
-    uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+    uint64_t map = br452_call(c, FN_BgWeaponMap_Get, 0, 0, 0, 0);
     if (!map || IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) return;
     uint64_t entries = ld64(map + 8);
     if (!entries) return;
@@ -2765,17 +2766,17 @@ static void br452_arm(Ctx *c, int id) {
     memcpy(w, g_br_guns[pick].desc, BR452_WDESC_SZ);
     g_br_settled[id] = 1;
     uint64_t wp = (uint64_t)(uintptr_t)w;
-    uint64_t gave = br452_call7(c, 0x28fdc54ull, ps, 0, wp, 0, 0, 0, 0);
-    int32_t slot = (int32_t)br452_call(c, 0x1f8963cull, map, ps, wp, 0);
+    uint64_t gave = br452_call7(c, FN_G_GivePlayerWeapon, ps, 0, wp, 0, 0, 0, 0);
+    int32_t slot = (int32_t)br452_call(c, FN_BG_FindWeaponSlot, map, ps, wp, 0);
     if (!(gave & 1u) || slot < 0) {
         fprintf(stderr, "[452-br] bot %d: starter %s rejected (gave=%llu slot=%d)\n",
                 id, g_br_guns[pick].ref, (unsigned long long)gave, slot);
         fflush(stderr);
         return;
     }
-    br452_call(c, 0x27cdc9cull, ps, wp, 0, 0);
-    uint64_t handler = br452_call(c, 0x27bbe44ull, 0, 0, 0, 0);
-    br452_call(c, 0x1f8a924ull, map, ps, wp, handler);
+    br452_call(c, FN_G_GiveWeaponMaxAmmo, ps, wp, 0, 0);
+    uint64_t handler = br452_call(c, FN_BG_GetWeaponEventHandler, 0, 0, 0, 0);
+    br452_call(c, FN_BG_EquipWeapon, map, ps, wp, handler);
     static int nlog_arm;
     if (nlog_arm++ < 64) {
         fprintf(stderr, "[452-br] bot %d: starter %s equipped (wid=%u slot=%d)\n",
@@ -2794,7 +2795,7 @@ static uint64_t br452_command(Ctx *c, uint64_t ent, uint64_t cmd) {
     uint64_t req = cmd + BR452_USERCMD_WEAP_OFF;
     uint16_t rid = ld16(req);
     if (rid && (rid > br452_weapon_limit() || br452_weapon_class(c, req) != 15)) return 0;
-    uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+    uint64_t map = br452_call(c, FN_BgWeaponMap_Get, 0, 0, 0, 0);
     if (!map || IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) return 0;
     uint64_t entries = ld64(map + 8);
     if (!entries) return 0;
@@ -2835,7 +2836,7 @@ static void surv452_grant_item(Ctx *c, uint64_t ent, const char *item_id) {
     if (!strcmp(it->cat, "weapon")) {
         /* Safe MP weapon grant: upgrade player damage tier + refill all carried weapons/mags via G_GiveWeaponMaxAmmo
          * (avoids BgWeaponMap::AddWeapon 0x2900e7c Com_Error on weapons not pre-registered in the MP fastfile). */
-        uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+        uint64_t map = br452_call(c, FN_BgWeaponMap_Get, 0, 0, 0, 0);
         uint64_t entries = (map && !IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) ? ld64(map + 8) : 0;
         uint16_t lim = br452_wmap_limit();
         int nref = 0;
@@ -2846,7 +2847,7 @@ static void surv452_grant_item(Ctx *c, uint64_t ent, const char *item_id) {
             if (IsBadReadPtr((void *)(uintptr_t)owned, BR452_WDESC_SZ)) continue;
             uint8_t ow[0x48]; memset(ow, 0, sizeof ow);
             memcpy(ow, (const void *)(uintptr_t)owned, BR452_WDESC_SZ);
-            br452_call(c, 0x27cdc9cull, ps, (uint64_t)(uintptr_t)ow, 0, 0);
+            br452_call(c, FN_G_GiveWeaponMaxAmmo, ps, (uint64_t)(uintptr_t)ow, 0, 0);
             nref++;
         }
         g_surv.dmg_to_bot_pct += 20;
@@ -2861,7 +2862,7 @@ static void surv452_grant_item(Ctx *c, uint64_t ent, const char *item_id) {
             int32_t target_hp = !strcmp(it->id, "eq_stim") ? 150 : 125;
             if (cur_hp < target_hp) st32(ent + 0x1d8, (uint32_t)target_hp);
         }
-        uint64_t map = br452_call(c, 0x2900b44ull, 0, 0, 0, 0);
+        uint64_t map = br452_call(c, FN_BgWeaponMap_Get, 0, 0, 0, 0);
         uint64_t entries = (map && !IsBadReadPtr((void *)(uintptr_t)(map + 8), 8)) ? ld64(map + 8) : 0;
         uint16_t lim = br452_wmap_limit();
         int nref = 0;
@@ -2872,7 +2873,7 @@ static void surv452_grant_item(Ctx *c, uint64_t ent, const char *item_id) {
             if (IsBadReadPtr((void *)(uintptr_t)owned, BR452_WDESC_SZ)) continue;
             uint8_t ow[0x48]; memset(ow, 0, sizeof ow);
             memcpy(ow, (const void *)(uintptr_t)owned, BR452_WDESC_SZ);
-            br452_call(c, 0x27cdc9cull, ps, (uint64_t)(uintptr_t)ow, 0, 0);
+            br452_call(c, FN_G_GiveWeaponMaxAmmo, ps, (uint64_t)(uintptr_t)ow, 0, 0);
             nref++;
         }
         fprintf(stderr, "[452-surv] buy GRANTED equipment: %s (%s) refilled_slots=%d hp=%d\n",
@@ -3051,7 +3052,7 @@ void wzm452_poll_match_triggers(Ctx *c) {
     if (g_lan_role == LAN452_OFF && !g_pending_lobby && g_human_entered && !g_frontend_room && !g_party_applied) {
         g_party_applied = 1;
         Ctx sv = *c;
-        c->x[30] = 0; rt_call(c, IMG(0x1601ffcull)); /* getParty */
+        c->x[30] = 0; rt_call(c, IMG(FN_Party_GetActive)); /* getParty */
         uint64_t party = c->x[0];
         if (party && !IsBadWritePtr((void *)(uintptr_t)party, 0x4660)) {
             if (ld64(party + 0x4650) == 0) st64(party + 0x4650, 0x0f0f1ce5ull);
@@ -3063,7 +3064,7 @@ void wzm452_poll_match_triggers(Ctx *c) {
             *(int32_t  *)(req + 8) = g_req_enemies + g_req_allies;
             req[12] = 0; req[13] = 1;
             c->x[0] = party; c->x[1] = (uint64_t)(uintptr_t)req; c->x[30] = 0;
-            rt_call(c, IMG(0x162a90cull));
+            rt_call(c, IMG(FN_Party_ApplyBotRequest));
             fprintf(stderr, "[452-bots] party apply ret=%d (goal=%d)\n", (int)c->x[0], g_req_enemies + g_req_allies);
             fflush(stderr);
         }
@@ -3089,12 +3090,12 @@ void wzm452_poll_match_triggers(Ctx *c) {
             g_cl_state8_ms = 0;
             g_bot_stage = 0;
             /* Restore frontend hub mode (10) & FrontEndScene state machine */
-            st8(IMG(0xc115ea8ull), 10);
-            st8(IMG(0xc115eb0ull), 10);
-            st64(IMG(0xc115e88ull), 0);
-            if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc115e60ull), 4))
-                st32(IMG(0xc115e60ull), g_saved_fe_flag ? g_saved_fe_flag : 1);
-            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            st8(IMG(G_gameMode), 10);
+            st8(IMG(G_pendingGameMode), 10);
+            st64(IMG(G_gametypeList), 0);
+            if (!IsBadWritePtr((void *)(uintptr_t)IMG(G_frontEndState), 4))
+                st32(IMG(G_frontEndState), g_saved_fe_flag ? g_saved_fe_flag : 1);
+            uint64_t fep = ld64(IMG(GOT_frontEndEnabled));
             if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1))
                 st8(fep, g_saved_fe_byte ? g_saved_fe_byte : 1);
             fprintf(stderr, "[452-match] match ended / left (clc0=%u) -> returned to frontend\n", cs0);
@@ -3109,7 +3110,7 @@ void wzm452_poll_match_triggers(Ctx *c) {
             if (!g_is_br) {
                 Ctx sv = *c;
                 c->x[0] = 0; c->x[1] = (uint64_t)(uintptr_t)g_class_sel_str; c->x[2] = (uint64_t)g_loadout_index; c->x[30] = 0;
-                rt_call(c, IMG(0x21cca38ull));
+                rt_call(c, IMG(FN_CL_SendMenuResponse));
                 *c = sv;
                 fprintf(stderr, "[452-match] sent class_select:%d\n", g_loadout_index);
                 fflush(stderr);
@@ -3125,9 +3126,9 @@ void wzm452_poll_match_triggers(Ctx *c) {
     if (!auto_checked) {
         const char *ap = getenv("WZM_AUTO_PLAY");
         if (ap && *ap) {
-            uint32_t cdni_st = ld32(IMG(0x5759db8ull));
-            uint32_t cls = ld32(IMG(0xcdcd768ull));
-            uint8_t mode = ld8(IMG(0xc115ea8ull));
+            uint32_t cdni_st = ld32(IMG(G_cdniState));
+            uint32_t cls = ld32(IMG(G_clsState));
+            uint8_t mode = ld8(IMG(G_gameMode));
             static double menu_ready_ms;
             double t = now_ms_452();
             if (cdni_st == 24 && cls >= 2 && mode == 10) {
@@ -3185,7 +3186,7 @@ void wzm452_poll_match_triggers(Ctx *c) {
  * encode belong on the thread that updates the view. */
 static uint64_t client_active_452(int client) {
     if (client < 0 || client >= 4) return 0;
-    uint64_t arr = ld64(IMG(0x54bcfd8ull));
+    uint64_t arr = ld64(IMG(GOT_clientActive));
     if (!arr || IsBadReadPtr((void *)(uintptr_t)(arr + (uint64_t)client * 8), 8)) return 0;
     uint64_t cl = ld64(arr + (uint64_t)client * 8);
     if (!cl || IsBadWritePtr((void *)(uintptr_t)(cl + 0x137dc), 8) || IsBadReadPtr((void *)(uintptr_t)(cl + 0x138d0), 0x38)) return 0;
@@ -3218,8 +3219,8 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
     uint64_t lr = c->x[30] - rt_img_base;
 
     switch (off) {
-    case 0x3a876a0ull: { /* Pre-match world/map init: run the 11 real engine calls and skip inline 41KB Arxan block at 0x3a87724 */
-        if (ld8(IMG(0xc0ea0c0ull)) == 1) {
+    case FN_CL_InitWorldAndMap: { /* Pre-match world/map init: run the 11 real engine calls and skip inline 41KB Arxan block at 0x3a87724 */
+        if (ld8(IMG(G_modeApplyGate)) == 1) {
             Ctx sv = *c;
             c->x[30] = 0; rt_call(c, IMG(0x39c2278ull));
             c->x[1] = 1; c->x[2] = 0; c->x[30] = 0; rt_call(c, IMG(0x39c24bcull));
@@ -3231,15 +3232,15 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             c->x[30] = 0; rt_call(c, IMG(0x3938370ull));
             c->x[30] = 0; rt_call(c, IMG(0x3ee4110ull));
             c->x[30] = 0; rt_call(c, IMG(0x13b33d0ull));
-            uint64_t mpp = ld64(IMG(0x54be5e8ull));
+            uint64_t mpp = ld64(IMG(GOT_dvar_mapname));
             uint64_t mdv = mpp ? ld64(mpp) : 0;
             c->x[0] = mdv ? ld64(mdv + 0x28) : 0; c->x[30] = 0; rt_call(c, IMG(0x2e411ecull));
             *c = sv;
         }
-        st8(IMG(0xc0ea0c0ull), 0);
+        st8(IMG(G_modeApplyGate), 0);
         return 1;
     }
-    case 0x3cc990cull: { /* Local FrontEnd server start */
+    case FN_FrontEnd_StartLocalServer: { /* Local FrontEnd server start */
         if (g_mp_active) {
             fprintf(stderr, "[452-room] suppressed Local FrontEnd server start while MP match active\n");
             fflush(stderr);
@@ -3248,12 +3249,12 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (g_lobby_clean_return) {
             g_lobby_clean_return = 0;
             /* Clear Com_Error notice banner state so returning to 3D lobby shows no sign-in NOTICE popup */
-            if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc04d7e0ull), 0x60)) {
-                st8(IMG(0xc04d7e0ull), 0);
+            if (!IsBadWritePtr((void *)(uintptr_t)IMG(G_errorNotice), 0x60)) {
+                st8(IMG(G_errorNotice), 0);
                 st64(IMG(0xc04d830ull), 0);
             }
-            if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xbeb089cull), 1))
-                st8(IMG(0xbeb089cull), 0);
+            if (!IsBadWritePtr((void *)(uintptr_t)IMG(G_errorNoticePending), 1))
+                st8(IMG(G_errorNoticePending), 0);
         }
         if (!g_frontend_room) {
             g_frontend_room = 1;
@@ -3279,17 +3280,17 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x355ca54ull: { /* Frontend 3D preview guard */
-        uint64_t p_cnt = ld64(IMG(0x54bcd30ull));
-        uint64_t p_act = ld64(IMG(0x54bcd38ull));
-        uint64_t p_arr = ld64(IMG(0x54bcd40ull));
+    case FN_FrontEnd_UpdatePreviewWeapon: { /* Frontend 3D preview guard */
+        uint64_t p_cnt = ld64(IMG(GOT_frontEndClientCount));
+        uint64_t p_act = ld64(IMG(GOT_frontEndClientActive));
+        uint64_t p_arr = ld64(IMG(GOT_frontEndClients));
         int32_t cnt = (p_cnt && !IsBadReadPtr((void *)(uintptr_t)p_cnt, 4)) ? (int32_t)ld32(p_cnt) : 0;
         int32_t act = (p_act && !IsBadReadPtr((void *)(uintptr_t)p_act, 4)) ? (int32_t)ld32(p_act) : 0;
         uint64_t arr = (p_arr && !IsBadReadPtr((void *)(uintptr_t)p_arr, 8)) ? ld64(p_arr) : 0;
         if (act == 0 || cnt <= 0 || arr == 0) { c->x[0] = 0; return 1; }
         return 0;
     }
-    case 0x1617e74ull: { /* Session manager tick — consume pending lobby return, LAN actions, or match request */
+    case FN_Session_ManagerTick: { /* Session manager tick — consume pending lobby return, LAN actions, or match request */
         if (g_in_hook_fn) return 0;
         lan452_session_tick(c);
         if (g_pending_lobby) {
@@ -3323,12 +3324,12 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             g_connect_steer_on = 0;
 
             /* Restore mode 10 (Frontend hub) and re-enable FrontEndScene BEFORE disconnecting */
-            st8(IMG(0xc115ea8ull), 10);
-            st8(IMG(0xc115eb0ull), 10);
-            st64(IMG(0xc115e88ull), 0);
-            if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc115e60ull), 4))
-                st32(IMG(0xc115e60ull), g_saved_fe_flag ? g_saved_fe_flag : 1);
-            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            st8(IMG(G_gameMode), 10);
+            st8(IMG(G_pendingGameMode), 10);
+            st64(IMG(G_gametypeList), 0);
+            if (!IsBadWritePtr((void *)(uintptr_t)IMG(G_frontEndState), 4))
+                st32(IMG(G_frontEndState), g_saved_fe_flag ? g_saved_fe_flag : 1);
+            uint64_t fep = ld64(IMG(GOT_frontEndEnabled));
             if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1))
                 st8(fep, g_saved_fe_byte ? g_saved_fe_byte : 1);
 
@@ -3343,16 +3344,16 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             c->x[1] = 0;
             c->x[2] = 0;
             c->x[30] = 0;
-            rt_call(c, IMG(0x3a55818ull));
+            rt_call(c, IMG(FN_Com_Disconnect));
             *c = sv;
             return 0;
         }
         if (g_mp_active || g_lan_remote_connect) {
             /* Keep FrontEndScene disabled while match is starting/active so Com_FrontEndScene_Frame
              * cannot shut down our match server and re-launch mp_frontend_mgl. */
-            if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc115e60ull), 4) && ld32(IMG(0xc115e60ull)) != 0)
-                st32(IMG(0xc115e60ull), 0);
-            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            if (!IsBadWritePtr((void *)(uintptr_t)IMG(G_frontEndState), 4) && ld32(IMG(G_frontEndState)) != 0)
+                st32(IMG(G_frontEndState), 0);
+            uint64_t fep = ld64(IMG(GOT_frontEndEnabled));
             if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1) && ld8(fep) != 0)
                 st8(fep, 0);
         }
@@ -3362,12 +3363,12 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
          * preventing 0x3a5462c from racing against a mid-spawn Server thread. */
         if (g_frontend_room && g_frontend_sv_frames < 5) return 0;
         /* Save original FrontEndScene enable values before disabling for match */
-        if (!IsBadReadPtr((void *)(uintptr_t)IMG(0xc115e60ull), 4)) {
-            uint32_t v = ld32(IMG(0xc115e60ull));
+        if (!IsBadReadPtr((void *)(uintptr_t)IMG(G_frontEndState), 4)) {
+            uint32_t v = ld32(IMG(G_frontEndState));
             if (v) g_saved_fe_flag = v;
         }
         {
-            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            uint64_t fep = ld64(IMG(GOT_frontEndEnabled));
             if (fep && !IsBadReadPtr((void *)(uintptr_t)fep, 1)) {
                 uint8_t b = ld8(fep);
                 if (b) g_saved_fe_byte = b;
@@ -3407,20 +3408,20 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
              * disabling FrontEndScene or mutating mode/map/gametype (calling 0x3aadd40 before worldUnload
              * frees frontend physics memory while Havok broadphase still references it!). */
             static const char kShutdownMsg[] = "";
-            st32(IMG(0xbeb07f4ull), 0);
+            st32(IMG(G_ecsWorldUpdateCounter), 0);
             c->x[0] = 0; c->x[30] = 0; rt_call(c, IMG(0x134754cull));
             c->x[0] = (uint64_t)(uintptr_t)kShutdownMsg; c->x[30] = 0;
-            rt_call(c, IMG(0x3a5462cull)); /* full Com/SV shutdown: clears sv_running & frees previous server */
+            rt_call(c, IMG(FN_Com_ShutdownServer)); /* full Com/SV shutdown: clears sv_running & frees previous server */
             c->x[30] = 0; rt_call(c, IMG(0x218fbd4ull));
-            c->x[0] = 1; c->x[30] = 0; rt_call(c, IMG(0x138462cull));
+            c->x[0] = 1; c->x[30] = 0; rt_call(c, IMG(FN_Com_UnloadWorld));
             g_room_stopped = 1;
             fprintf(stderr, "[452-room] previous server stopped cleanly for match switch\n");
             fflush(stderr);
         }
         /* Disable FrontEndScene state machine AFTER room teardown so it cannot re-launch mp_frontend_mgl. */
-        if (!IsBadWritePtr((void *)(uintptr_t)IMG(0xc115e60ull), 4)) st32(IMG(0xc115e60ull), 0);
+        if (!IsBadWritePtr((void *)(uintptr_t)IMG(G_frontEndState), 4)) st32(IMG(G_frontEndState), 0);
         {
-            uint64_t fep = ld64(IMG(0x54d9b10ull));
+            uint64_t fep = ld64(IMG(GOT_frontEndEnabled));
             if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1)) st8(fep, 0);
         }
         *c = sv;
@@ -3428,26 +3429,26 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         /* Set map dvar & sv_wait */
         char *mcopy = (char *)rt_galloc(strlen(g_req_map) + 1, 8);
         strcpy(mcopy, g_req_map);
-        uint64_t mpp = ld64(IMG(0x54be5e8ull));
+        uint64_t mpp = ld64(IMG(GOT_dvar_mapname));
         if (mpp && !IsBadReadPtr((void *)(uintptr_t)mpp, 8)) {
             uint64_t mdv = ld64(mpp);
             if (mdv && !IsBadWritePtr((void *)(uintptr_t)(mdv + 0x28), 8))
                 st64(mdv + 0x28, (uint64_t)(uintptr_t)mcopy);
         }
-        uint64_t svw = ld64(IMG(0x600f968ull));
+        uint64_t svw = ld64(IMG(G_dvar_sv_wait));
         if (svw && !IsBadWritePtr((void *)(uintptr_t)(svw + 0x28), 4)) st32(svw + 0x28, 60000);
 
         /* Force mode index (10=br_mgl for BR, 11=mp_mgl for MP) and clear gametype cache */
         uint8_t midx = g_req_mode_idx ? g_req_mode_idx : 11;
-        st8(IMG(0xc115ea8ull), midx);
-        st8(IMG(0xc115eb0ull), midx);
-        st64(IMG(0xc115e88ull), 0);
+        st8(IMG(G_gameMode), midx);
+        st8(IMG(G_pendingGameMode), midx);
+        st64(IMG(G_gametypeList), 0);
 
         /* Ensure recipe buffer at 0x6ba3db0+0x30 is non-null before 0x1e51c3c (avoids memcpy(NULL)) */
-        if (ld64(IMG(0x6ba3db0ull) + 0x30) == 0) {
+        if (ld64(IMG(G_currentGametype) + 0x30) == 0) {
             void *rbuf = rt_galloc(0x8000, 16);
             memset(rbuf, 0, 0x8000);
-            st64(IMG(0x6ba3db0ull) + 0x30, (uint64_t)(uintptr_t)rbuf);
+            st64(IMG(G_currentGametype) + 0x30, (uint64_t)(uintptr_t)rbuf);
             fprintf(stderr, "[452-match] allocated fallback recipe buffer %p for 0x6ba3db0+0x30\n", rbuf);
             fflush(stderr);
         }
@@ -3459,11 +3460,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             uint64_t gtlist = 0;
             for (int tm = 0; tm < 3 && !gtlist; tm++) {
                 midx = try_modes[tm];
-                st8(IMG(0xc115ea8ull), midx);
-                st8(IMG(0xc115eb0ull), midx);
-                st64(IMG(0xc115e88ull), 0);
+                st8(IMG(G_gameMode), midx);
+                st8(IMG(G_pendingGameMode), midx);
+                st64(IMG(G_gametypeList), 0);
                 c->x[0] = 0; c->x[30] = 0;
-                rt_call(c, IMG(0x3ab2464ull));
+                rt_call(c, IMG(FN_GameMode_GetGametypeList));
                 gtlist = c->x[0];
                 fprintf(stderr, "[452-br] probe mode %u -> gtlist=%#llx\n", (unsigned)midx, (unsigned long long)gtlist);
                 fflush(stderr);
@@ -3506,26 +3507,26 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
 
         if (use_hash) {
             c->x[0] = use_hash; c->x[30] = 0;
-            rt_call(c, IMG(0x1e51c3cull));
+            rt_call(c, IMG(FN_GameMode_SetGametype));
         }
         g_flow_active = 1;
 
         /* Call original session manager */
         *c = sv;
         g_in_hook_fn = 1;
-        rt_call(c, IMG(0x1617e74ull));
+        rt_call(c, IMG(FN_Session_ManagerTick));
         g_in_hook_fn = 0;
         uint64_t ret = c->x[0];
 
         /* Re-force selected mode index */
-        st8(IMG(0xc115ea8ull), midx);
-        st8(IMG(0xc115eb0ull), midx);
+        st8(IMG(G_gameMode), midx);
+        st8(IMG(G_pendingGameMode), midx);
 
         if (!g_room_stopped) {
             c->x[0] = 0; c->x[30] = 0; rt_call(c, IMG(0x134754cull));
             c->x[30] = 0; rt_call(c, IMG(0x3a545c0ull));
             c->x[30] = 0; rt_call(c, IMG(0x218fbd4ull));
-            c->x[0] = 1; c->x[30] = 0; rt_call(c, IMG(0x138462cull));
+            c->x[0] = 1; c->x[30] = 0; rt_call(c, IMG(FN_Com_UnloadWorld));
         }
         /* Now that Server thread is stopped, cleanly tear down Frontend XAsset(0x22) table at 0x7585bb0
          * before 0x1621ab0 unloads Frontend fastfiles (avoids stale pointer deref in 0x27bace4). */
@@ -3549,20 +3550,20 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         fprintf(stderr, "[452-match] calling host start 0x1621ab0 for %s\n", g_req_map);
         fflush(stderr);
         c->x[30] = 0;
-        rt_call(c, IMG(0x1621ab0ull));
+        rt_call(c, IMG(FN_Session_HostStart));
         *c = sv;
         c->x[0] = ret;
         return 1;
     }
-    case 0x15d8a74ull: { /* Party data buffers */
+    case FN_Party_InitDataBuffers: { /* Party data buffers */
         if (g_flow_active) wzm452_bind_local_profile(c);
         return 0;
     }
-    case 0x4231748ull: { /* bdNetStartParams ctor: remap gamePort 3074 -> UDP 28960-28999 for LAN */
+    case FN_bdNetStartParams_ctor: { /* bdNetStartParams ctor: remap gamePort 3074 -> UDP 28960-28999 for LAN */
         if (g_in_hook_fn) return 0;
         uint64_t params = c->x[0];
         g_in_hook_fn = 1;
-        rt_call(c, IMG(0x4231748ull));
+        rt_call(c, IMG(FN_bdNetStartParams_ctor));
         g_in_hook_fn = 0;
         uint16_t want_port = (uint16_t)lan452_bdnet_start_port();
         if (params && !IsBadWritePtr((void *)(uintptr_t)params, 0x1b4)) {
@@ -3577,7 +3578,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 1;
     }
-    case 0x375bd94ull: { /* Live_IsInSystemlinkLobby: stubbed to 0 on mobile; return 1 when LAN active */
+    case FN_Live_IsInSystemlinkLobby: { /* Live_IsInSystemlinkLobby: stubbed to 0 on mobile; return 1 when LAN active */
         if (g_lan_role != LAN452_OFF && lr != 0x1b2f688ull) {
             c->x[0] = 1;
             return 1;
@@ -3585,14 +3586,14 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 0;
     }
 
-    case 0x366fec4ull: { /* Live_GetXuid */
+    case FN_Live_GetXuid: { /* Live_GetXuid */
         if (g_lan_role == LAN452_CLIENT) {
             c->x[0] = 0x0000000100000000ull | (uint32_t)lan452_bdnet_start_port();
             return 1;
         }
         return 0;
     }
-    case 0x3670518ull: { /* Live_GetGamertag */
+    case FN_Live_GetGamertag: { /* Live_GetGamertag */
         if (g_lan_role == LAN452_CLIENT) {
             static char lan_name[36];
             snprintf(lan_name, sizeof lan_name, "LAN-%u", (unsigned)lan452_bdnet_start_port());
@@ -3601,7 +3602,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x1397098ull: { /* Main-thread party packet pump remains active after frontend LUI exits. */
+    case FN_Party_PumpPackets: { /* Main-thread party packet pump remains active after frontend LUI exits. */
         if (g_lan_role == LAN452_CLIENT && !g_in_hook_fn) {
             g_in_hook_fn = 1;
             lan452_tick(c);
@@ -3610,13 +3611,13 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x381400cull: { /* PartyHost advertise new member: guard empty name string */
+    case FN_PartyHost_AdvertiseNewMember: { /* PartyHost advertise new member: guard empty name string */
         if (g_lan_role == LAN452_HOST && c->x[2] &&
             !IsBadWritePtr((void *)(uintptr_t)c->x[2], 4) && ld8(c->x[2]) == 0)
             memcpy((void *)(uintptr_t)c->x[2], "LAN", 4);
         return 0;
     }
-    case 0x160c9f8ull: { /* PartyHost finalize new member */
+    case FN_PartyHost_FinalizeNewMember: { /* PartyHost finalize new member */
         if (g_lan_role == LAN452_HOST) {
             g_remote_party_present = 1;
             fprintf(stderr, "[452-lan] host finalized remote party member=%#llx lr=%#llx\n",
@@ -3625,7 +3626,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x3abaf4cull: { /* CL_Connect_Party asynchronous-loading predicate */
+    case FN_GameMode_LoadsAsync: { /* CL_Connect_Party asynchronous-loading predicate */
         if (g_lan_role == LAN452_CLIENT && g_lan_remote_connect &&
             (lr == 0x15e45b0ull || lr == 0x15e46bcull)) {
             c->x[0] = 0;
@@ -3633,7 +3634,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x15e465cull: { /* CL_Connect_Party */
+    case FN_CL_Connect_Party: { /* CL_Connect_Party */
         const char *m = (c->x[2] && !IsBadReadPtr((void *)(uintptr_t)c->x[2], 1)) ? (const char *)(uintptr_t)c->x[2] : "<null>";
         fprintf(stderr, "[452-lan] hook 0x15e465c (CL_Connect_Party): lc=%u host_rec=%#llx map='%.48s' mode_hash=%#llx flags=%u lr=%#llx\n",
                 (unsigned)c->x[0], (unsigned long long)c->x[1], m, (unsigned long long)c->x[3], (unsigned)c->x[4], (unsigned long long)lr);
@@ -3646,7 +3647,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 0;
     }
 
-    case 0x1b2fee8ull: { /* Force loopback flag ONLY for local self-connect, NEVER for remote bdNet peers */
+    case FN_NET_MarkChannelConnected: { /* Force loopback flag ONLY for local self-connect, NEVER for remote bdNet peers */
         int is_local = 0;
 
         if (c->x[1] && !IsBadReadPtr((void *)(uintptr_t)c->x[1], 8)) {
@@ -3672,7 +3673,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x3b66f1cull: { /* LAN Hook #1 (3.10 0x200177c): skip online-services wait after connectResponse offline */
+    case FN_CL_WaitOnlineServices: { /* LAN Hook #1 (3.10 0x200177c): skip online-services wait after connectResponse offline */
         if (g_in_lan_hook) return 0;
         const char *kw = getenv("WZM_JOIN_ONLINE_WAIT");
         if (!rt_net_is_offline() || (kw && kw[0] == '1')) return 0;
@@ -3707,7 +3708,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         g_in_lan_hook = 0;
         return 1;
     }
-    case 0x1623de0ull: { /* LAN Hook #2 (3.10 0x145d304): party full-game join check -> 0 */
+    case FN_Party_IsFull: { /* LAN Hook #2 (3.10 0x145d304): party full-game join check -> 0 */
         const char *kf = getenv("WZM_KEEP_FULLGAME_CHECK");
         if (kf && kf[0] == '1') return 0;
         static int n_fg;
@@ -3719,7 +3720,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         c->x[0] = 0;
         return 1;
     }
-    case 0x16140c8ull: { /* LAN Hook #3 (3.10 0x119bec8): party member removal xuid hash-map null-link guard */
+    case FN_Party_RemoveMember: { /* LAN Hook #3 (3.10 0x119bec8): party member removal xuid hash-map null-link guard */
         uint64_t party = c->x[0];
         if (party && !IsBadReadPtr((void *)(uintptr_t)party, 0x4010)) {
             int fixed = 0, nodes = 0;
@@ -3741,7 +3742,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                 }
             }
             int slot = (int)(int32_t)c->x[1];
-            if (g_lan_role == LAN452_HOST && party == IMG(0x613a4f0ull) && slot > 0 &&
+            if (g_lan_role == LAN452_HOST && party == IMG(G_lobbyParty) && slot > 0 &&
                 !IsBadReadPtr((void *)(uintptr_t)(party + 0x4410), 4) && ld32(party + 0x440c) <= 2) {
                 g_remote_party_present = 0;
                 g_remote_human_entered = 0;
@@ -3754,7 +3755,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x3ba1708ull: { /* LAN Hook #4 (3.10 0x24491cc): NET_OutOfBandPrint strt* tracker + \wzm\ append */
+    case FN_NET_OutOfBandPrint: { /* LAN Hook #4 (3.10 0x24491cc): NET_OutOfBandPrint strt* tracker + \wzm\ append */
 
         if (c->x[2] && !IsBadReadPtr((void *)(uintptr_t)c->x[2], 14) &&
             !strncmp((const char *)(uintptr_t)c->x[2], "inforesponse\n", 13) &&
@@ -3779,12 +3780,12 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (!is_strt) return 0;
         g_route_strt = 1;
         g_in_hook_fn = 1;
-        rt_call(c, IMG(0x3ba1708ull));
+        rt_call(c, IMG(FN_NET_OutOfBandPrint));
         g_in_hook_fn = 0;
         g_route_strt = 0;
         return 1;
     }
-    case 0x3f248c4ull: { /* Info_SetValueForKey: keep party and connect identities consistent. */
+    case FN_Info_SetValueForKey_Xuid: { /* Info_SetValueForKey: keep party and connect identities consistent. */
         if (g_lan_role == LAN452_CLIENT && c->x[1] &&
             !IsBadReadPtr((void *)(uintptr_t)c->x[1], 5) &&
             !strcmp((const char *)(uintptr_t)c->x[1], "xuid")) {
@@ -3795,7 +3796,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x3f244bcull: { /* LAN Hook #5 (3.10 0x13c6444): Info_ValueForKey client \wzm\ settings sync */
+    case FN_Info_ValueForKey: { /* LAN Hook #5 (3.10 0x13c6444): Info_ValueForKey client \wzm\ settings sync */
         if (c->x[0] && c->x[1] &&
             !IsBadReadPtr((void *)(uintptr_t)c->x[0], 16) &&
             !IsBadReadPtr((void *)(uintptr_t)c->x[1], 9)) {
@@ -3824,7 +3825,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x3badfa0ull: { /* Loopback packet route rewrite (NEVER rewrite remote bdNet UDP peers!) */
+    case FN_NET_SendPacket: { /* Loopback packet route rewrite (NEVER rewrite remote bdNet UDP peers!) */
         uint64_t addr = c->x[0] + 0x10;
         if (IsBadWritePtr((void *)(uintptr_t)addr, 12)) return 0;
         /* Client connecting to a remote Host MUST send over real NA_ROUTER (3), never loopback (1) */
@@ -3857,11 +3858,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         st8(addr + 6, 1);
         return 0;
     }
-    case 0x3b8d19cull: { /* OOB token capture from 0x3cefc4c */
+    case FN_NET_ParseOobToken: { /* OOB token capture from 0x3cefc4c */
         if (g_in_hook_fn || !g_flow_active || lr != 0x3cefc4cull) return 0;
         uint64_t out = c->x[1];
         g_in_hook_fn = 1;
-        rt_call(c, IMG(0x3b8d19cull));
+        rt_call(c, IMG(FN_NET_ParseOobToken));
         g_in_hook_fn = 0;
         if (out && !IsBadReadPtr((void *)(uintptr_t)out, 1)) {
             const char *s = (const char *)(uintptr_t)out;
@@ -3881,33 +3882,33 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 1;
     }
-    case 0x375afccull: { /* Flow predicate -> 1 */
+    case FN_Live_IsOnlineReady: { /* Flow predicate -> 1 */
         if (g_in_hook_fn || (!g_flow_active && g_lan_role == LAN452_OFF)) return 0;
-        g_in_hook_fn = 1; rt_call(c, IMG(0x375afccull)); g_in_hook_fn = 0;
+        g_in_hook_fn = 1; rt_call(c, IMG(FN_Live_IsOnlineReady)); g_in_hook_fn = 0;
         c->x[0] = 1;
         return 1;
     }
-    case 0x1384370ull: { /* Skip early UI restart from 0x15c7bdc */
+    case FN_UI_EarlyRestart: { /* Skip early UI restart from 0x15c7bdc */
         if (g_in_hook_fn || !g_flow_active || g_natural_restart || lr != 0x15c7bdcull) return 0;
-        g_in_hook_fn = 1; rt_call(c, IMG(0x1384370ull)); g_in_hook_fn = 0;
+        g_in_hook_fn = 1; rt_call(c, IMG(FN_UI_EarlyRestart)); g_in_hook_fn = 0;
         c->x[0] = 0;
         return 1;
     }
-    case 0x3cc9780ull: {
+    case FN_SV_RequestSpawn: {
         if (g_flow_active) st8(c->sp + 8, 0);
         return 0;
     }
-    case 0x2b0e1c4ull: {
+    case FN_Omnvar_InitRegistry: {
         if (g_in_hook_fn) return 0;
-        g_in_hook_fn = 1; rt_call(c, IMG(0x2b0e1c4ull)); g_in_hook_fn = 0;
+        g_in_hook_fn = 1; rt_call(c, IMG(FN_Omnvar_InitRegistry)); g_in_hook_fn = 0;
         seed_omnvar_452();
         return 1;
     }
-    case 0x138456cull: {
+    case FN_UI_RestartInit: {
         seed_omnvar_452();
         return 0;
     }
-    case 0x1730230ull: { /* Retain the exact global_stream_cfwd NCS asset across level loading. */
+    case FN_NetConstStrings_Deserialize: { /* Retain the exact global_stream_cfwd NCS asset across level loading. */
         if (g_in_hook_fn || !c->x[1] || IsBadReadPtr((void *)(uintptr_t)c->x[1], 8)) return 0;
         uint64_t stream = c->x[1];
         g_in_hook_fn = 1; rt_call(c, IMG(off)); g_in_hook_fn = 0;
@@ -3919,54 +3920,54 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 1;
     }
-    case 0x19a9930ull: { /* DB_FindXAssetHeader Lua cache fallback */
+    case FN_DB_FindXAssetHeader: { /* DB_FindXAssetHeader Lua cache fallback */
         if (g_in_hook_fn || !g_lua_cache_ready || (int)c->x[0] != 0x4b) return 0;
         uint64_t h = c->x[1];
-        g_in_hook_fn = 1; rt_call(c, IMG(0x19a9930ull)); g_in_hook_fn = 0;
+        g_in_hook_fn = 1; rt_call(c, IMG(FN_DB_FindXAssetHeader)); g_in_hook_fn = 0;
         if (c->x[0] == 0) {
             uint64_t cached = lookup_lua_cache(h);
             if (cached) c->x[0] = cached;
         }
         return 1;
     }
-    case 0x2b0cdf4ull: { /* Missing omnvar lookup guard */
+    case FN_Omnvar_IsRegistryActive: { /* Missing omnvar lookup guard */
         if (g_in_hook_fn || !g_flow_active || lr != 0x341db50ull) return 0;
         uint64_t name_h = c->x[22];
-        g_in_hook_fn = 1; rt_call(c, IMG(0x2b0cdf4ull)); g_in_hook_fn = 0;
+        g_in_hook_fn = 1; rt_call(c, IMG(FN_Omnvar_IsRegistryActive)); g_in_hook_fn = 0;
         if (c->x[0] != 0) {
             Ctx sv = *c;
             c->x[0] = name_h; c->x[30] = 0;
-            rt_call(c, IMG(0x2b0f170ull));
+            rt_call(c, IMG(FN_Omnvar_FindIndex));
             int idx = (int)c->x[0];
             *c = sv;
             if (idx == -1) { c->x[0] = 0; g_omnvar_missing_thr = 1; }
         }
         return 1;
     }
-    case 0x341db10ull: {
+    case FN_LuaOmnvar_GetInt: {
         if (g_in_hook_fn || !g_flow_active) return 0;
         uint64_t L = c->x[0];
         g_omnvar_missing_thr = 0;
-        g_in_hook_fn = 1; rt_call(c, IMG(0x341db10ull)); g_in_hook_fn = 0;
+        g_in_hook_fn = 1; rt_call(c, IMG(FN_LuaOmnvar_GetInt)); g_in_hook_fn = 0;
         if (g_omnvar_missing_thr && c->x[0] == 0) {
             g_omnvar_missing_thr = 0;
             Ctx sv = *c;
             c->x[0] = L; c->x[1] = 0; c->x[30] = 0;
-            rt_call(c, IMG(0x44844a0ull));
+            rt_call(c, IMG(FN_lua_pushinteger));
             *c = sv;
             c->x[0] = 1;
         }
         return 1;
     }
-    case 0x341dd78ull: {
+    case FN_LuaOmnvar_Exists: {
         if (g_in_hook_fn || !g_flow_active) return 0;
         uint64_t L = c->x[0];
-        g_in_hook_fn = 1; rt_call(c, IMG(0x341dd78ull)); g_in_hook_fn = 0;
+        g_in_hook_fn = 1; rt_call(c, IMG(FN_LuaOmnvar_Exists)); g_in_hook_fn = 0;
         if (c->x[0] == 1 && g_omnvar_missing_thr) {
             g_omnvar_missing_thr = 0;
             Ctx sv = *c;
             c->x[0] = L; c->x[1] = 1; c->x[30] = 0;
-            rt_call(c, IMG(0x448487cull));
+            rt_call(c, IMG(FN_lua_pushboolean));
             *c = sv;
         }
         return 1;
@@ -3992,7 +3993,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
     case 0x3a5670cull: if (!g_in_hook_fn && g_flow_active && lr == 0x3cf0910ull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; c->x[0]=0; return 1; } return 0;
     case 0x3ba2388ull: if (!g_in_hook_fn && g_flow_active && g_start_released) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; if ((c->x[0]&1)==0) c->x[0]=1; return 1; } return 0;
     case 0x369a4b0ull: if (!g_in_hook_fn && g_flow_active && g_start_released && lr == 0x36a14acull) { g_in_hook_fn=1; rt_call(c,IMG(off)); g_in_hook_fn=0; if ((c->x[0]&1)==0) c->x[0]=1; return 1; } return 0;
-    case 0x15d9fb8ull: if (g_flow_active && lr == 0x15daf9cull) return 1; return 0;
+    case FN_CL_DropConnection: if (g_flow_active && lr == 0x15daf9cull) return 1; return 0;
     case 0x3ba1478ull: {
         if (g_flow_active && !g_native_remote_oob && !g_slot_copied && lr == 0x3cce510ull) {
             g_slot_copied = 1;
@@ -4008,14 +4009,14 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x3cf10e0ull: { /* SV_Frame: one-shot gamestate + server-thread AI bot queue */
+    case FN_SV_Frame: { /* SV_Frame: one-shot gamestate + server-thread AI bot queue */
         if (g_frontend_room) g_frontend_sv_frames++;
         if (g_gamestate_armed && g_gamestate_client) {
             g_gamestate_armed = 0;
             uint64_t cl = g_gamestate_client;
             Ctx sv = *c;
             c->x[30] = 0; rt_call(c, IMG(0x3d160c0ull));
-            c->x[0] = cl; c->x[30] = 0; rt_call(c, IMG(0x3cd53bcull));
+            c->x[0] = cl; c->x[30] = 0; rt_call(c, IMG(FN_SV_SendClientGameState));
             *c = sv;
             fprintf(stderr, "[452-match] sent one-shot gamestate to client %#llx\n", (unsigned long long)cl);
             fflush(stderr);
@@ -4028,7 +4029,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                 if (st0 >= 1 && st0 <= 5) {
                     Ctx sv = *c;
                     c->x[30] = 0; rt_call(c, IMG(0x3d160c0ull));
-                    c->x[0] = cl; c->x[30] = 0; rt_call(c, IMG(0x3cd53bcull));
+                    c->x[0] = cl; c->x[30] = 0; rt_call(c, IMG(FN_SV_SendClientGameState));
                     *c = sv;
                     uint8_t st1 = ld8(cl + 8);
                     fprintf(stderr, "[452-lan] sent gamestate to remote client %#llx (state %u -> %u)\n",
@@ -4051,11 +4052,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         tick_bots_on_sv_frame(c);
         return 0;
     }
-    case 0x3cd0a00ull: { /* clientEnterWorld */
+    case FN_SV_ClientEnterWorld: { /* clientEnterWorld */
         uint64_t cl = c->x[0];
         if (g_flow_active && cl && !IsBadWritePtr((void *)(uintptr_t)(cl + 0x280), 4)) {
             uint8_t gate = ld8(cl + 0x280);
-            uint64_t p0_s = ld64(IMG(0x54cafb0ull));
+            uint64_t p0_s = ld64(IMG(GOT_svClients));
             uint64_t b0_s = (p0_s && !IsBadReadPtr((void *)(uintptr_t)p0_s, 8)) ? ld64(p0_s) : 0;
             int64_t slot_idx = (b0_s && cl >= b0_s && ((cl - b0_s) % 0x8fad8ull) == 0)
                 ? (int64_t)((cl - b0_s) / 0x8fad8ull) : -1;
@@ -4070,11 +4071,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                 fflush(stderr);
                 if (!g_frontend_room) {
                     /* Fix party member slot state/team */
-                    uint64_t p0 = ld64(IMG(0x54cafb0ull));
+                    uint64_t p0 = ld64(IMG(GOT_svClients));
                     uint64_t base0 = (p0 && !IsBadReadPtr((void *)(uintptr_t)p0, 8)) ? ld64(p0) : 0;
                     if (base0 && cl >= base0 && ((cl - base0) % 0x8fad8ull) == 0) {
                         uint64_t idx = (cl - base0) / 0x8fad8ull;
-                        uint64_t pm = ld64(IMG(0x613a4f0ull) + 0x20f8);
+                        uint64_t pm = ld64(IMG(G_lobbyParty) + 0x20f8);
                         if (idx < 18 && pm && !IsBadWritePtr((void *)(uintptr_t)(pm + idx * 0x240), 0x240)) {
                             uint64_t m = pm + idx * 0x240;
                             if (ld64(m + 0x1f8) != 0) {
@@ -4087,8 +4088,8 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                         lan452_refresh_host_payload("match");
                         fprintf(stderr, "[452-lan] host match_id=%d live -> advertising payload='%s' ncs(lists=%u ents=%u c1=%#x c2=%#x)\n",
                                 g_lan_match_id, g_lan_host_payload,
-                                (unsigned)ld16(IMG(0xb23c884ull)), (unsigned)ld16(IMG(0xb23c888ull)),
-                                ld32(IMG(0xb23d0e4ull)), ld32(IMG(0xb23c88cull)));
+                                (unsigned)ld16(IMG(G_ncsListCount)), (unsigned)ld16(IMG(G_ncsEntryCount)),
+                                ld32(IMG(G_ncsChecksum1)), ld32(IMG(G_ncsChecksum2)));
                         fflush(stderr);
                     }
                 }
@@ -4107,14 +4108,14 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x3cd7598ull: { /* Team assignment hook from 0x298f8bc */
+    case FN_SV_GetClientTeam: { /* Team assignment hook from 0x298f8bc */
         if (g_in_hook_fn || !g_flow_active || lr != 0x298f8bcull) return 0;
         uint32_t cnum = (uint32_t)c->x[0];
-        g_in_hook_fn = 1; rt_call(c, IMG(0x3cd7598ull)); g_in_hook_fn = 0;
+        g_in_hook_fn = 1; rt_call(c, IMG(FN_SV_GetClientTeam)); g_in_hook_fn = 0;
         if (c->x[0] == 0) {
             uint64_t want = g_is_br ? 1 : 2;
             if (cnum != 0) {
-                uint64_t arr = ld64(IMG(0x54cafb0ull));
+                uint64_t arr = ld64(IMG(GOT_svClients));
                 uint64_t cl = (arr && !IsBadReadPtr((void *)(uintptr_t)(arr + (uint64_t)cnum * 8), 8)) ? ld64(arr + (uint64_t)cnum * 8) : 0;
                 uint32_t marker = (cl && !IsBadReadPtr((void *)(uintptr_t)(cl + 0xb668), 4)) ? ld32(cl + 0xb668) : 0;
                 if (g_is_br) {
@@ -4163,7 +4164,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (c->x[0] < 0x10000000ull || (c->x[0] & 7)) c->x[0] = 0;
         return 1;
     }
-    case 0x3ccc9b0ull: {
+    case FN_SV_DirectConnect: {
 
         if ((g_in_bot_add || g_in_ai_create) && c->x[0] && !IsBadWritePtr((void *)(uintptr_t)c->x[0], 8)) {
             if (ld32(c->x[0]) == 0) {
@@ -4174,19 +4175,19 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x3cd9fc4ull: {
+    case FN_SV_InitBotClient: {
         if (g_in_hook_fn || !g_in_bot_add) return 0;
-        g_in_hook_fn = 1; rt_call(c, IMG(0x3cd9fc4ull)); g_in_hook_fn = 0;
+        g_in_hook_fn = 1; rt_call(c, IMG(FN_SV_InitBotClient)); g_in_hook_fn = 0;
         uint64_t cl = c->x[0];
         if (cl && !IsBadWritePtr((void *)(uintptr_t)(cl + 0xb668), 4)) st32(cl + 0xb668, 1);
         return 1;
     }
-    case 0x2678d48ull: /* SV_BotSystem_Frame null guard during room -> match switch */
-    case 0x2679648ull: {
-        if (ld64(IMG(0x74a93e0ull)) == 0) return 1;
+    case FN_SV_BotSystem_Frame: /* SV_BotSystem_Frame null guard during room -> match switch */
+    case FN_SV_BotSystem_Frame2: {
+        if (ld64(IMG(G_botSystem)) == 0) return 1;
         return 0;
     }
-    case 0x5043c68ull: { /* hkReferencedObject::removeReference guard for unloaded Havok shapes */
+    case FN_hkReferencedObject_removeReference: { /* hkReferencedObject::removeReference guard for unloaded Havok shapes */
         uint64_t p = c->x[0];
         if (!p || p < 0x10000ull || p >= 0x0001000000000000ull || (p & 7) ||
             IsBadReadPtr((void *)(uintptr_t)p, 0x18)) return 1;
@@ -4196,7 +4197,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (c->x[0] == 0) return 1;
         return 0;
     }
-    case 0x3a55818ull: /* Alternate fatal-error entry sharing the Com_Error longjmp tail */
+    case FN_Com_Disconnect: /* Alternate fatal-error entry sharing the Com_Error longjmp tail */
         if (g_lobby_clean_return || (g_pending_lobby && c->x[0] == 1 && c->x[1] == 0x05a08cb6dbd090c0ull)) {
             g_lobby_clean_return = 0;
             fprintf(stderr, "[452-room] clean disconnect requested\n");
@@ -4208,7 +4209,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                 (unsigned long long)c->x[1], (unsigned long long)c->x[2]);
         fflush(stderr);
         return 0;
-    case 0x3a55cc4ull: { /* Com_Error(code, fmt, ...): log exact error & backtrace */
+    case FN_Com_Error: { /* Com_Error(code, fmt, ...): log exact error & backtrace */
         if (lr == 0x13baac0ull && (uint32_t)c->x[2] == 0xaa561ea1u) {
             static int n_aa;
             if (n_aa++ < 5) { fprintf(stderr, "[452-room] suppressed missing-asset DEV ERROR 0xAA561EA1 (#%d)\n", n_aa); fflush(stderr); }
@@ -4240,18 +4241,18 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 0;
     }
     /* Camera & live graphics */
-    case 0x1f6e840ull: { /* 3rd-person camera predicate */
+    case FN_CL_IsThirdPerson: { /* 3rd-person camera predicate */
         if (g_in_hook_fn || !g_cam3p_enabled) return 0;
         int is_local = (g_local_player_state != 0 && c->x[1] == g_local_player_state &&
                         (now_ms_452() - g_local_ps_ms) < 6000.0);
-        g_in_hook_fn = 1; rt_call(c, IMG(0x1f6e840ull)); g_in_hook_fn = 0;
+        g_in_hook_fn = 1; rt_call(c, IMG(FN_CL_IsThirdPerson)); g_in_hook_fn = 0;
         if (is_local && (c->x[0] & 1) == 0) c->x[0] = 1;
         return 1;
     }
-    case 0x2ef61f8ull: { /* Resolution preset clamp: return immediately to preserve PC Native preset */
+    case FN_R_ClampResolutionPreset: { /* Resolution preset clamp: return immediately to preserve PC Native preset */
         return 1;
     }
-    case 0x2eaf78cull: { /* Fixed Native / INI render_scale 3D scene sizing */
+    case FN_R_SetSceneSize: { /* Fixed Native / INI render_scale 3D scene sizing */
         if (g_in_hook_fn) return 0;
         uint32_t w = (uint32_t)c->x[0], h = (uint32_t)c->x[1];
         uint64_t a5 = c->x[5], out = c->x[8];
@@ -4271,7 +4272,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             }
             uint64_t save_lr = c->x[30];
             g_in_hook_fn = 1;
-            rt_call(c, IMG(0x2eaf78cull));
+            rt_call(c, IMG(FN_R_SetSceneSize));
             g_in_hook_fn = 0;
             c->x[30] = save_lr;
             if (out && !IsBadReadPtr((void *)(uintptr_t)(out + 0x10), 8)) {
@@ -4290,13 +4291,13 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 0;
     }
     /* Frame-rate target setter (4.5.2 equiv of 3.10 0x209f6f0, caller 0x3a5b340, target int 0x56268c8) */
-    case 0x13d1de4ull: {
+    case FN_Com_SetFrameRateTarget: {
         if (c->x[30] != IMG(0x3a5b340ull)) return 0;
         return rt_target_fps_apply(c, rt_gfx_fps_limit());
     }
     /* SwappyVk doQueuePresent bypass: present directly via mpfnQueuePresentKHR (x0+0x370) */
-    case 0x52ca4d0ull:
-    case 0x52ca930ull: {
+    case FN_SwappyVkFallback_doQueuePresent:
+    case FN_SwappyVkGoogleDisplayTiming_doQueuePresent: {
         extern int rt_setting_int(const char *, const char *, int);
         static int sw_checked = 0, sw_keep = 0;
         if (!sw_checked) {
@@ -4319,7 +4320,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 1;
     }
     /* Direct 1:1 mouse aim (4.5.2 equiv of 3.10 0x20e2924): the game's gamepad view-angle update. */
-    case 0x15cd90cull: {
+    case FN_CL_GamepadViewAngles: {
         static __thread int inside_aim = 0;
         if (inside_aim) return 0;
         int client = (int)(int32_t)c->x[0];
@@ -4329,7 +4330,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         uint64_t sv[31];
         memcpy(sv, c->x, sizeof sv);
         uint64_t save_lr = c->x[30];
-        rt_call(c, IMG(0x15cd90cull));
+        rt_call(c, IMG(FN_CL_GamepadViewAngles));
         memcpy(c->x + 19, sv + 19, (29 - 19) * sizeof(uint64_t));
         c->x[30] = save_lr;
         inside_aim = 0;
@@ -4343,14 +4344,14 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         int keys = rt_kbm_prompt_state();
         if (client == 0 && keys != prompt_keys) {
             prompt_keys = keys;
-            uint64_t phase = IMG(0x5f99138ull);
+            uint64_t phase = IMG(G_luiPhase);
             uint32_t ph0 = ld32(phase);
             uint64_t regs[31];
             memcpy(regs, c->x, sizeof regs);
             if (ph0 > 1) st32(phase, 1);
             c->x[0] = 0;
             c->x[30] = 0;
-            rt_call(c, IMG(0x337ea60ull));
+            rt_call(c, IMG(FN_LUI_RefreshButtonPrompts));
             if (ph0 > 1) st32(phase, 2);
             memcpy(c->x, regs, sizeof regs);
             fprintf(stderr, "[452-kbm] prompts now show %s\n", keys ? "keyboard + mouse keys" : "controller buttons");
@@ -4370,7 +4371,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
     }
     /* Gamepad move(client, cmd, ...) (4.5.2 equiv of 3.10 0x207f910): once per user command on the main thread, before
      * the command takes the view angles. [input] mouse_aim = native adds the mouse movement to them here. */
-    case 0x137688cull: {
+    case FN_CL_GamepadMove: {
         extern int rt_kbm_gyro_take(float *pitch, float *yaw);
         int client = (int)(int32_t)c->x[0];
         static int seen;
@@ -4393,7 +4394,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 0;
     }
     /* Native look delta / gyro input source (4.5.2 equiv of 3.10 0x28926d0) */
-    case 0x15b6ab8ull: {
+    case FN_CL_LookDelta: {
         extern int rt_kbm_gyro_take(float *pitch, float *yaw);
         float p = 0, y = 0;
         if (!rt_kbm_gyro_take(&p, &y)) return 0;
@@ -4403,7 +4404,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 1;
     }
     /* KBM HUD key prompt text (4.5.2 equiv of 3.10 0x1f6e05c) */
-    case 0x3abc700ull: {
+    case FN_LUI_GetKeyPromptText: {
         extern const char *rt_kbm_prompt_text(int keynum);
         const char *t = rt_kbm_prompt_text((int)(c->x[1] & 0xff));
         if (!t) return 0;
@@ -4411,7 +4412,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 1;
     }
     /* Battle Royale 4.5.2 hooks (GWeaponMap_Limit, ClientThink_real, BotThink, BotUserCmd, G_Damage, Thread 0x35 stop) */
-    case 0x2064cc8ull: { /* GWeaponMap_Limit(x0=gt, x1=cfg, w2=count, x3=u16 *bits_out) */
+    case FN_GWeaponMap_Limit: { /* GWeaponMap_Limit(x0=gt, x1=cfg, w2=count, x3=u16 *bits_out) */
         uint32_t cnt = (uint32_t)(c->x[2] & 0xffffu);
         uint64_t bits_out = c->x[3];
         uint32_t use = cnt;
@@ -4430,7 +4431,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 0;
     }
-    case 0x2979ad4ull: { /* ClientThink_real(ent) — BR fixed squad drop & Survival wave director */
+    case FN_ClientThink_real: { /* ClientThink_real(ent) — BR fixed squad drop & Survival wave director */
         if (g_surv.active) {
             Ctx sv = *c;
             surv452_client_think(c, sv.x[0]);
@@ -4442,7 +4443,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         *c = sv;
         return 0;
     }
-    case 0x2972f8cull: { /* BotThink(clientNum) — BR bot death drops & starter weapon equip */
+    case FN_BotThink: { /* BotThink(clientNum) — BR bot death drops & starter weapon equip */
         if (!g_br_cfg[0]) return 0;
         Ctx sv = *c;
         br452_dd_run(c);
@@ -4451,7 +4452,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         *c = sv;
         return 0;
     }
-    case 0x29731d4ull: { /* BotUserCmd(ent, cmd, ...) — BR bot fists->gun fallback */
+    case FN_BotUserCmd: { /* BotUserCmd(ent, cmd, ...) — BR bot fists->gun fallback */
         if (!g_br_cfg[0]) return 0;
         Ctx sv = *c;
         uint64_t nc = br452_command(c, sv.x[0], sv.x[1]);
@@ -4459,11 +4460,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (nc) c->x[1] = nc;
         return 0;
     }
-    case 0x265d564ull: { /* Bot_BuildUserCmd(sv_client_t *client, usercmd_s *cmd) — Human-like Bots */
+    case FN_Bot_BuildUserCmd: { /* Bot_BuildUserCmd(sv_client_t *client, usercmd_s *cmd) — Human-like Bots */
         if (!g_mp_active || g_frontend_room) return 0;
         return bots452_usercmd_hook(c, g_is_br);
     }
-    case 0x2a64c80ull: { /* G_Damage(targ, inflictor, attacker, ..., w5=damage) — Survival scaling & BR downed protection */
+    case FN_G_Damage: { /* G_Damage(targ, inflictor, attacker, ..., w5=damage) — Survival scaling & BR downed protection */
         if (g_surv.active && c->x[0] && !IsBadReadPtr((void *)(uintptr_t)c->x[0], 0x180)) {
             int vid = (int)(int16_t)ld16(c->x[0]);
             int att = (c->x[2] && !IsBadReadPtr((void *)(uintptr_t)c->x[2], 4)) ? (int)(int16_t)ld16(c->x[2]) : -1;
@@ -4504,24 +4505,24 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         c->x[0] = 0;
         return 1;
     }
-    case 0x3bf06f8ull: { /* Stop engine thread 0x35 (Umbra collection) and wait (4.5.2 equiv of 3.10 0x134b838) */
+    case FN_Sys_StopEngineThread35: { /* Stop engine thread 0x35 (Umbra collection) and wait (4.5.2 equiv of 3.10 0x134b838) */
         static int on = -1;
         if (on < 0) { const char *e = getenv("WZM_THREAD35_WAIT"); on = !(e && !strcmp(e, "0")); }
         if (!on) return 0;
         Ctx sv = *c;
         /* Set stop flag via 0x3ed2140(0x35) and wake futex word at IMG(0xc30aaf0) via 0x3ed2f18 */
         c->x[0] = 0x35; c->x[30] = 0;
-        rt_call(c, IMG(0x3ed2140ull));
-        volatile uint64_t *fw = (volatile uint64_t *)(uintptr_t)IMG(0xc30aaf0ull);
+        rt_call(c, IMG(FN_Sys_RequestThreadStop));
+        volatile uint64_t *fw = (volatile uint64_t *)(uintptr_t)IMG(G_thread35Wake);
         uint64_t old = __atomic_fetch_or(fw, 1ull, __ATOMIC_RELEASE);
         if ((old >> 32) != 0) {
-            c->x[0] = IMG(0xc30aaf0ull); c->x[30] = 0;
-            rt_call(c, IMG(0x3ed2f18ull));
+            c->x[0] = IMG(G_thread35Wake); c->x[30] = 0;
+            rt_call(c, IMG(FN_Sys_FutexWake));
         }
         int acked = 0;
         for (int ms = 0; ms < 3000; ms += 2) {
             c->x[0] = 0x35; c->x[30] = 0;
-            rt_call(c, IMG(0x3ed2170ull));
+            rt_call(c, IMG(FN_Sys_IsThreadStopped));
             if (c->x[0] & 1u) { acked = 1; break; }
             Sleep(2);
         }
@@ -4539,7 +4540,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         return 1;
     }
     /* Engine event set / wait (4.5.2 equiv of 3.10 0x1709d34 / 0x1709fa0) */
-    case 0x3ed2c04ull: {
+    case FN_Sys_SetEvent: {
         extern void rt_guest_event_set(uint64_t ev);
         static int on = -1;
         if (on < 0) { const char *e = getenv("WZM_EVENT_SIGNAL"); on = !(e && !strcmp(e, "0")); }
@@ -4547,7 +4548,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         rt_guest_event_set(c->x[0]);
         return 1;
     }
-    case 0x3ed2ea4ull: {
+    case FN_Sys_WaitEvent: {
         extern void rt_guest_event_wait(Ctx *c, uint64_t ev);
         extern int rt_event_spin, rt_event_signal_one;
         extern int rt_setting_int(const char *, const char *, int);
@@ -4632,7 +4633,7 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
         /* Frame-rate target override (4.5.2 equiv of 3.10 0x1449cec, target int 0x56268c8) */
         return rt_target_fps_apply(c, rt_gfx_fps_limit());
     }
-    if (off == 0x2326aacull) {
+    if (off == SITE_CL_ThirdPersonCall) {
         if (c->x[24]) { g_local_player_state = c->x[24]; g_local_ps_ms = now_ms_452(); }
         return 0;
     }
@@ -4645,8 +4646,8 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
             g_ui_restart_armed = 0;
             g_ui_restarted = 1;
             Ctx sv = *c;
-            c->x[30] = 0; rt_call(c, IMG(0x1384ee4ull));
-            c->x[30] = 0; rt_call(c, IMG(0x138456cull));
+            c->x[30] = 0; rt_call(c, IMG(FN_UI_PrepareRestart));
+            c->x[30] = 0; rt_call(c, IMG(FN_UI_RestartInit));
             *c = sv;
             fprintf(stderr, "[452-match] triggered post-enter UI restart\n");
             fflush(stderr);
@@ -4670,17 +4671,17 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
                     c->x[0] = pkt;
                     c->x[1] = 0x800ull;
                     c->x[30] = 0;
-                    rt_call(c, IMG(0x3babb00ull));
+                    rt_call(c, IMG(FN_NET_InitPacket));
                     c->x[0] = pkt;
                     c->x[30] = 0;
-                    rt_call(c, IMG(0x3bae068ull));
+                    rt_call(c, IMG(FN_NET_GetRouterPacket));
                     int r = (int32_t)c->x[0];
                     if (r <= 0) break;
 
                     c->x[0] = pkt;
                     c->x[30] = 0;
                     g_native_remote_oob = 1;
-                    rt_call(c, IMG(0x3cefbe0ull));
+                    rt_call(c, IMG(FN_SV_PacketDispatch));
                     g_native_remote_oob = 0;
                 }
                 *c = sv;
@@ -4765,7 +4766,7 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
     case 0x15e1100ull: {
         uint64_t idx = c->x[0];
         if (g_connect_steer_on && idx <= 8) {
-            uint64_t base = ld64(IMG(0x54bb7e8ull));
+            uint64_t base = ld64(IMG(GOT_clientConnections));
             if (base && !IsBadWritePtr((void *)(uintptr_t)(base + idx * 0x1ec + 8), 4)) {
                 uint32_t st = ld32(base + idx * 0x1ec + 8);
 
