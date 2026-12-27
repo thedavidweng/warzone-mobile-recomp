@@ -887,10 +887,11 @@ static void h_create_device(Ctx *c) {
         if (ok) ne2[ke++] = en[i]; else fprintf(stderr, "[vk] device extension %s not supported by this GPU: skipped\n", en[i]);
     }
 #ifdef __APPLE__
-    { int has_ps = 0, req_ps = 0;
-      for (uint32_t j = 0; j < cnt; j++) if (!strcmp(have + j * EXT_PROPS_SIZE, "VK_KHR_portability_subset")) has_ps = 1;
+    { int has_ps = 0, req_ps = 0, has_cc = 0;
+      for (uint32_t j = 0; j < cnt; j++) { if (!strcmp(have + j * EXT_PROPS_SIZE, "VK_KHR_portability_subset")) has_ps = 1; if (!strcmp(have + j * EXT_PROPS_SIZE, "VK_EXT_pipeline_creation_cache_control")) has_cc = 1; }
       for (uint32_t i = 0; i < ke; i++) if (!strcmp(ne2[i], "VK_KHR_portability_subset")) req_ps = 1;
       if (has_ps && !req_ps) ne2[ke++] = "VK_KHR_portability_subset";
+      if (!has_cc) { fprintf(stderr, "[vk] this MoltenVK is too old: it has no VK_EXT_pipeline_creation_cache_control. Update it with: brew upgrade molten-vk\n"); extern void rt_log_flush(void); rt_log_flush(); _exit(1); }
       ne2[ke++] = "VK_EXT_pipeline_creation_cache_control"; }
 #endif
     { int dbc = 0; for (uint32_t j = 0; j < cnt; j++) if (!strcmp(have + j * EXT_PROPS_SIZE, "VK_EXT_depth_bias_control")) dbc = 1;
@@ -4428,8 +4429,24 @@ static uint64_t pcache_get(void *dev) {   /* vk_mu held */
     return g_pcache;
 }
 static pthread_mutex_t pc_save_mu = PTHREAD_MUTEX_INITIALIZER;   /* one save at a time, and none of a cache that is being destroyed. Not vk_mu: reading the whole cache back takes long and the render thread needs that one */
+static void *pcache_read(void *dev, uint64_t cache, size_t *n) {   /* the whole cache, or NULL; the caller frees it */
+    VkResult (*get)(void *, uint64_t, size_t *, void *) = (VkResult (*)(void *, uint64_t, size_t *, void *))VKF("vkGetPipelineCacheData");
+    void *data = NULL; VkResult r;
+    do {
+        free(data); data = NULL;
+        if ((r = get(dev, cache, n, NULL)) == 0) { data = malloc(*n); r = get(dev, cache, n, data); }
+    } while (r == 5);   /* VK_INCOMPLETE: it grew between the two calls */
+    if (r) { free(data); data = NULL; }
+    return data;
+}
+static void pl_refresh(void) {   /* fr_mu held; deferred builds finish outside h_create_pipelines */
+#ifdef __APPLE__
+    pl_count = rt_pso_built(&pl_secs);
+#endif
+}
 static void pcache_save(void) {
     if (!pcache_on()) return;
+    pthread_mutex_lock(&fr_mu); pl_refresh(); pthread_mutex_unlock(&fr_mu);
     static long long saved_pl = -1; if (pl_count == saved_pl) return;   /* nothing new since the last save */
 #ifdef __APPLE__
     if (rt_pso_loading()) return;   /* the file has more in it than the cache so far */
@@ -4443,15 +4460,8 @@ static void pcache_save(void) {
 #ifdef __APPLE__
     rt_pso_collect(target);
 #endif
-    size_t n = 0; void *data = NULL;
-    int got = 0;
-    typedef VkResult (*PFN_GD)(void *, uint64_t, size_t *, void *);
-    PFN_GD get_data = (PFN_GD)VKF("vkGetPipelineCacheData");
-    if (get_data(target_dev, target, &n, NULL) == 0) {
-        data = malloc(n);
-        got = get_data(target_dev, target, &n, data) == 0;
-    }
-    if (!got) { free(data); return; }
+    size_t n = 0; void *data = pcache_read(target_dev, target, &n);
+    if (!data) return;
     static size_t last_saved;
     int persisted = 1;
     if (n && n != last_saved) {
@@ -4637,9 +4647,19 @@ static int pso_skip_draw(uint64_t cmd) {
 }
 static void h_destroy_pipeline(Ctx *c) { rt_pso_destroy(A(1)); }
 static void h_destroy_pso_input(Ctx *c) { PsoDestroyFn fn = (PsoDestroyFn)ENT()->host; if (!rt_pso_hold(fn, A(1))) fn(P(0), A(1), NULL); }
-static void h_pipeline_cache_data(Ctx *c) {   /* (device, cache, pDataSize, pData): the game asks for the size, then for the data */
-    if (!A(3)) rt_pso_collect(A(1));
-    RET(((VkResult (*)(void *, uint64_t, void *, void *))ENT()->host)(P(0), A(1), P(2), P(3)));
+/* (device, cache, pDataSize, pData): the game asks for the size, then for the data. Both answers come from one copy:
+ * the cache may grow in between, and MoltenVK crashes when it loads a file that was cut off. */
+static void h_pipeline_cache_data(Ctx *c) {
+    static void *copy; static size_t copy_n; static uint64_t copy_of; size_t *n = P(2); VkResult r;
+    pthread_mutex_lock(&pc_save_mu);
+    if (!A(3)) {
+        rt_pso_collect(A(1)); free(copy); copy = pcache_read(P(0), A(1), &copy_n); copy_of = A(1);
+        *n = copy ? copy_n : 0; r = copy ? 0 : -1;   /* VK_ERROR_OUT_OF_HOST_MEMORY */
+    } else if (copy && copy_of == A(1) && *n >= copy_n) {
+        memcpy(P(3), copy, copy_n); *n = copy_n; free(copy); copy = NULL; r = 0;
+    } else r = ((VkResult (*)(void *, uint64_t, void *, void *))ENT()->host)(P(0), A(1), n, P(3));
+    pthread_mutex_unlock(&pc_save_mu);
+    RET(r);
 }
 #endif
 static void h_create_pipelines(Ctx *c) {   /* (device, cache, count, pCreateInfos, pAllocator, pPipelines) */
@@ -4724,8 +4744,8 @@ static void h_create_pipelines(Ctx *c) {   /* (device, cache, count, pCreateInfo
     if (tl_records) { double w = mono() - t0; pthread_mutex_lock(&fr_mu); pl_rec_secs += w; if (w > pl_rec_max) pl_rec_max = w; pthread_mutex_unlock(&fr_mu); }
 #else
     VkResult r = ((VkResult (*)(void *, uint64_t, uint32_t, const void *, void *, void *))ENT()->host)(P(0), cache, npl, cip, NULL, P(5));
-#endif
     double dt = mono() - t0;
+#endif
     if (r == 0 && npl && *(const int32_t *)P(3) == 29) for (uint32_t k = 0; k < npl; k++) fx_pipe_note(ld64(A(5) + 8ull * k), *(const char *const *)((const uint8_t *)P(3) + 96ull * k + 56));   /* [fsr4] */
     if (r == 0 && npl && dt_sub() && *(const int32_t *)P(3) == 29) for (uint32_t k = 0; k < npl; k++) dt_note_pipe(ld64(A(5) + 8ull * k), *(const char *const *)((const uint8_t *)P(3) + 96ull * k + 56));
     if (r != 0) {
@@ -4742,16 +4762,14 @@ static void h_create_pipelines(Ctx *c) {   /* (device, cache, count, pCreateInfo
     }
     free(li); free(cis); free(rs); free(dss); free(zss); free(dyn_lists);
     pthread_mutex_lock(&fr_mu);
-#ifdef __APPLE__
-    pl_count = rt_pso_built(&pl_secs);
-#else
+#ifndef __APPLE__
     pl_count += npl; pl_secs += dt;
 #endif
     pthread_mutex_unlock(&fr_mu);
     RET(r);
 }
 void rt_pcache_report(char *b, size_t n) {
-    pthread_mutex_lock(&fr_mu);
+    pthread_mutex_lock(&fr_mu); pl_refresh();
     size_t loaded_kb = (game_pc_loaded ? game_pc_loaded : pc_loaded) >> 10;
     const char *cache_kind = game_pc_loaded ? "game-psob" : (pc_loaded ? "loaded" : "new");
     int o = 0;

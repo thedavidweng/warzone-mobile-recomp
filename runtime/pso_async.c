@@ -92,24 +92,27 @@ void rt_pso_collect(uint64_t cache) {
     for (int i = 0; i < n; i++) priv_give(c[i]);
 }
 
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static int loading;   /* for the two parts below */
+static pthread_cond_t work_cv = PTHREAD_COND_INITIALIZER, built_cv = PTHREAD_COND_INITIALIZER;   /* built_cv: also when a load ends */
+
 /* ---------------- loading ---------------- */
 typedef struct { uint64_t cache; void *data; size_t n; } Load;
-static int loading;
 static void *load_main(void *p) {
     Load *l = p; double t0 = now();
     uint64_t c = new_cache(l->data, l->n);
     if (c) { drv.merge_caches(dev, l->cache, 1, &c); drv.destroy_cache(dev, c, NULL); }   /* never built with: no variants to share */
     fprintf(stderr, "[pcache] %zu KB of cached shaders loaded in %.1f s\n", l->n >> 10, now() - t0);
     free(l->data); free(l);
-    __atomic_store_n(&loading, 0, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&mu); loading = 0; pthread_cond_broadcast(&built_cv); pthread_mutex_unlock(&mu);
     return NULL;
 }
 void rt_pso_load(uint64_t cache, void *data, size_t n) {   /* takes data */
     Load *l = malloc(sizeof *l); *l = (Load){ cache, data, n };
-    pthread_t t; __atomic_store_n(&loading, 1, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&mu); loading = 1; pthread_mutex_unlock(&mu);
+    pthread_t t;
     pthread_create(&t, NULL, load_main, l); pthread_detach(t);
 }
-int rt_pso_loading(void) { return __atomic_load_n(&loading, __ATOMIC_ACQUIRE); }
+int rt_pso_loading(void) { pthread_mutex_lock(&mu); int l = loading; pthread_mutex_unlock(&mu); return l; }
 
 /* ---------------- deferred pipelines ---------------- */
 typedef struct Job {
@@ -118,8 +121,6 @@ typedef struct Job {
     PsoDoneFn done; uint8_t note[PSO_NOTE_SIZE] __attribute__((aligned(8)));
     struct Job *next;
 } Job;
-static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t work_cv = PTHREAD_COND_INITIALIZER, built_cv = PTHREAD_COND_INITIALIZER;
 static Job *queue; static int pending, workers;
 static struct { PsoDestroyFn fn; uint64_t h; } *held; static int nheld, cap_held;
 static Job *job_of(uint64_t h) { return (Job *)(uintptr_t)(h & ~1ull); }
@@ -260,6 +261,6 @@ int rt_pso_hold(PsoDestroyFn fn, uint64_t h) {
     pthread_mutex_unlock(&mu);
     return keep;
 }
-void rt_pso_drain(void) {
-    pthread_mutex_lock(&mu); while (pending) pthread_cond_wait(&built_cv, &mu); pthread_mutex_unlock(&mu);
+void rt_pso_drain(void) {   /* before a cache is destroyed: builds and the load use it */
+    pthread_mutex_lock(&mu); while (pending || loading) pthread_cond_wait(&built_cv, &mu); pthread_mutex_unlock(&mu);
 }

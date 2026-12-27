@@ -9,7 +9,16 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 CC = shutil.which("cc") or shutil.which("clang")
-SCENARIOS = ("parallel", "frame_first", "defer", "quick_build_is_ready", "destroy_while_pending", "unknown_extension")
+SCENARIOS = (
+    "parallel",
+    "frame_first",
+    "defer",
+    "quick_build_is_ready",
+    "destroy_while_pending",
+    "drain_waits_for_load",
+    "deferred_builds_count",
+    "unknown_extension",
+)
 
 
 @unittest.skipIf(sys.platform == "win32" or not CC, "needs a POSIX C compiler")
