@@ -897,8 +897,8 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
                     run_lua_chunk_452_out(c, L, fsrc, "wzm452_fov", fout, sizeof fout);
                     dispatch_lua_lines_452(fout);
                 }
+                static uint64_t s_match_L;   /* cleared in the lobby: the next match's Lua state can have the same address */
                 if (in_match) {
-                    static uint64_t s_match_L;
                     if (L != s_match_L) {
                         s_match_L = L;
                         run_lua_chunk_452(c, L, LUA_452_SKIP_FENCES, "wzm452_fences");
@@ -940,6 +940,7 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
                     s_init_L = 0;
                     s_setup_done = 0;
                 } else {
+                    s_match_L = 0;
                     if (s_pause_open) { s_pause_open = 0; rt_kbm_command("menu_open", "0"); }
                     char play_req[128] = {0};
                     if (L != s_init_L || !s_setup_done) {
