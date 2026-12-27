@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.1.2](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.1...v0.1.2) (2026-12-26)
+
+
+### Features
+
+* **4.5.2,runtime:** port multi-core engine_workers, lock-free rt_emutls, compact sl_pool, and profiled hot_functions ([6140bc7](https://github.com/thedavidweng/warzone-mobile-recomp/commit/6140bc7e7ddc783ed4a84b26fd41870e77172f5d))
+* **4.5.2:** add LAN multiplayer hooks, UDP 28960-28999 transport, and dual-instance support ([4fc6410](https://github.com/thedavidweng/warzone-mobile-recomp/commit/4fc641010342e26368041bc0b893b76320325c47))
+* **4.5.2:** add Vulkan overlay, visual parity upgrades, Survival wave mode, and BO6 Shop ([7cfd6f4](https://github.com/thedavidweng/warzone-mobile-recomp/commit/7cfd6f4b5d15fa18c6e5ae6131173487d7d19ef2))
+* **4.5.2:** all 7 maps, multi-map switching, and full Battle Royale parity ([6f189d1](https://github.com/thedavidweng/warzone-mobile-recomp/commit/6f189d1a884370e8f1783ceb6b3d06a6e7544a25))
+* **4.5.2:** complete shared-match LAN multiplayer ([679e3cd](https://github.com/thedavidweng/warzone-mobile-recomp/commit/679e3cd2c924e808eacb7b2c981e6dc0f79a2725))
+* **4.5.2:** complete shared-match LAN multiplayer ([f096527](https://github.com/thedavidweng/warzone-mobile-recomp/commit/f0965276f5d9d7c32b51bd20cdc25ec452ab226f))
+* **4.5.2:** harden macOS futex boot and complete foreground KBM/gamepad controls ([24a01f5](https://github.com/thedavidweng/warzone-mobile-recomp/commit/24a01f50ac75f598830bb24dd00d0f12e0327af5))
+* **4.5.2:** port deep performance optimizations, Human-like Bots, tiered build, and M5 docs ([c938cfc](https://github.com/thedavidweng/warzone-mobile-recomp/commit/c938cfc4c1c2597791462ebc9db95b7ae7202043))
+
+
+### Bug Fixes
+
+* **4.5.2,recompiler,build:** address PR [#9](https://github.com/thedavidweng/warzone-mobile-recomp/issues/9) review findings in SL sites, cache stamps, bots, and workers ([45bf755](https://github.com/thedavidweng/warzone-mobile-recomp/commit/45bf755e74b0b2fe1798d312728a0ac619174df4))
+* **4.5.2,runtime,docs:** clean SL access sites, mirror worker downscale guard, and align M5 benchmark docs ([9844e71](https://github.com/thedavidweng/warzone-mobile-recomp/commit/9844e719f9715e8be809f84fce2e30898a93fba2))
+
 ## [0.1.1](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.0...v0.1.1) (2026-12-25)
 
 
