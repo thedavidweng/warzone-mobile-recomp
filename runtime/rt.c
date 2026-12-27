@@ -3641,8 +3641,7 @@ __attribute__((weak)) int rt_target_fps_apply(Ctx *c, int fps_limit) {
     static int last_game = -1, last_set = -1;
     int game = (int)(int32_t)ld32(IMG(0x567e3e4));
     if (game != last_game || fps_limit != last_set) {
-        fprintf(stderr, "[gfx] frame-rate target: game %d -> %s%d
-", game, fps_limit ? "" : "unchanged ", fps_limit ? fps_limit : game);
+        fprintf(stderr, "[gfx] frame-rate target: game %d -> %s%d\n", game, fps_limit ? "" : "unchanged ", fps_limit ? fps_limit : game);
         fflush(stderr);
         last_game = game; last_set = fps_limit;
     }
