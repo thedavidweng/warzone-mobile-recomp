@@ -30,7 +30,7 @@ Operational checks, build tuning, LAN diagnostics, and reproducible benchmark pr
 ## 5. Runtime Crash or Hook Triage
 
 1. Collect the tail of `wzm_log.txt` from the external run directory and scrub personal paths, IPs, emails, and tokens with `python3 tools/scrub_log.py /path/to/wzm_log.txt` before sharing (never commit `wzm_log.txt` or proprietary dumps).
-2. Cross-reference crashing guest addresses against `targets/<version>/hooks.txt` and `targets/<version>/insn_hooks.txt`.
+2. Cross-reference crashing guest addresses against `targets/<version>/hooks.txt` and `targets/<version>/insn_hooks.txt`, and for 4.5.2 against `targets/4.5.2/symbols_452.h`.
 3. Run `mise run gate` before pushing any fix to verify repo hygiene, workflow security, lint rules, target matrix sync, and integration tests.
 
 ## 6. Tiered `-O3`/`-O0` Compilation, PGO & Incremental Builds
@@ -167,3 +167,18 @@ Measured on the same Apple M3 (8-core CPU, 10-core GPU, 16 GB RAM, fanless, macO
 | **Slice 3 Verdansk BR** (`20:0:1`, `preset=balanced`) | - | `32.40` / `30.20` / `38.00` | `38.1` / `2784` | `218%` | `83.4 s` |
 
 Note: At `render_scale=75%` with `preset=ultra` (Slice 3), Nuketown TDM measures `42.80 med / 45.51 avg / 53.90 max FPS` (`22.4 ms`), nearly identical to `100%` (`48.60 med / 46.21 avg / 52.10 max FPS`). This confirms that after Slice 1-3, Nuketown TDM at native Retina resolution is CPU-bound in translated C (primarily engine task workers and the LuaJIT VM interpreter), leaving `~2-3 ms/frame` of CPU headroom to close for locked 60 FPS in TDM.
+
+## 10. Symbol Table (4.5.2)
+
+`targets/4.5.2/symbols_452.h` is the only place that names image offsets. The target C files use the names, and a test rejects a raw literal for any address already in the table.
+
+- Add a name once you have observed what the address does; leave it as a raw literal otherwise.
+- Before adding an `FN_` entry, check that the address is listed in the generated `functable.c`. A mid-function address is a `SITE_`.
+
+To label the binary in Ghidra, import `libgame.so` with image base `0` (import dialog, Options), export the table, and run the bundled `ImportSymbolsScript.py` on the result:
+
+```sh
+sed -nE -e 's/^#define (FN_[^ ]+) +(0x[0-9a-f]+)ull.*/\1 \2 f/p' \
+  -e 's/^#define ((SITE|G|GOT)_[^ ]+) +(0x[0-9a-f]+)ull.*/\1 \3 l/p' \
+  targets/4.5.2/symbols_452.h > /tmp/symbols_452.txt
+```

@@ -703,6 +703,7 @@ def main():
         glob.glob(os.path.join(REPO, "runtime", "*.h"))
         + glob.glob(os.path.join(REPO, "runtime", "*.inc"))
         + glob.glob(os.path.join(REPO, "runtime", "fsr", "*.h"))
+        + glob.glob(os.path.join(target_dir, "*.h"))
         + lua_hdrs
     )
     rt_dep_mtime = max((os.path.getmtime(p) for p in rt_headers), default=0.0)

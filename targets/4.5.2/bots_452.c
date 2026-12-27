@@ -15,6 +15,7 @@
  * default 1; optional env override `WZM_HUMANLIKE_BOTS=0/1`). When disabled (`humanlike=0`),
  * immediately returns 0 so native 0x265d564 runs completely unmodified. */
 #include "rt.h"
+#include "symbols_452.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,12 +26,6 @@ extern const char *rt_setting(const char *sec, const char *key, const char *def)
 extern int         rt_settings_gen(void);
 
 #define BOTS452_MAXC 200
-
-/* Disassembly-verified 4.5.2 (build 22729281) addresses */
-#define ADDR_BOT_BUILD_USERCMD   0x265d564ull
-#define ADDR_BOT_SET_DIFF        0x265ea3cull
-#define ADDR_BOT_SET_DIFF_VAL    0x265ee8cull
-#define ADDR_LEVEL_PTR           0x54bfb78ull
 
 /* Disassembly-verified 4.5.2 struct offsets */
 #define OFF_CLIENT_BOT           0x6c0u
@@ -170,7 +165,7 @@ static int32_t hb_enc(float a) {
 }
 
 static int32_t hb_level_time(void) {
-    uint64_t lv = ld64(IMG(ADDR_LEVEL_PTR));
+    uint64_t lv = ld64(IMG(GOT_level));
     if (!hb_ptr_ok(lv)) return 0;
     return (int32_t)ld32(lv + OFF_LEVEL_TIME);
 }
@@ -221,7 +216,7 @@ static int hb_set_val(Ctx *c, uint64_t bot, const char *name, const char *val) {
     c->x[1] = (uint64_t)(uintptr_t)name;
     c->x[2] = (uint64_t)(uintptr_t)val;
     c->x[30] = 0;
-    rt_call(c, IMG(ADDR_BOT_SET_DIFF_VAL));
+    rt_call(c, IMG(FN_Bot_SetDifficultySetting));
     return (int)(c->x[0] & 1u);
 }
 
@@ -540,7 +535,7 @@ int bots452_usercmd_hook(Ctx *c, int is_br) {
                 c->x[0] = bot;
                 c->x[1] = (uint64_t)ld8(bot + OFF_BOT_DIFF);
                 c->x[30] = 0;
-                rt_call(c, IMG(ADDR_BOT_SET_DIFF));
+                rt_call(c, IMG(FN_Bot_SetDifficulty));
                 *c = sv;
             }
         }
@@ -549,7 +544,7 @@ int bots452_usercmd_hook(Ctx *c, int is_br) {
 
     uint64_t client = c->x[0], cmd = c->x[1];
     in = 1;
-    rt_call(c, IMG(ADDR_BOT_BUILD_USERCMD));
+    rt_call(c, IMG(FN_Bot_BuildUserCmd));
     in = 0;
 
     if (client && cmd) {
