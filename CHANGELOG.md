@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.1.3](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.2...v0.1.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **build:** clean up after failed junctions and launch.bat ([901beb6](https://github.com/thedavidweng/warzone-mobile-recomp/commit/901beb6c04b5a3177a1cec3bd6d042db0ffa3542))
+* **build:** keep the game's exit code in launch.bat ([026e6ab](https://github.com/thedavidweng/warzone-mobile-recomp/commit/026e6abeb96929c2428c5d552afc9271be5f7db8))
+* **build:** link run folders as junctions and cd to launch.bat's folder on Windows ([66c9f66](https://github.com/thedavidweng/warzone-mobile-recomp/commit/66c9f66665d9988237da7f8680e5604b1243045e))
+* **build:** support network paths in launch.bat ([7169e73](https://github.com/thedavidweng/warzone-mobile-recomp/commit/7169e7319dc752becdc18064b96bbf173f585db3))
+* **hud:** hide touch buttons in battle royale with the console HUD ([35102d5](https://github.com/thedavidweng/warzone-mobile-recomp/commit/35102d58c6bc6fc614f16ce7797114996ace3df0))
+* **hud:** hide touch buttons in battle royale with the console HUD ([81cb80d](https://github.com/thedavidweng/warzone-mobile-recomp/commit/81cb80db9ca8084d725cb8715076855939059490))
+* Linux arm64 setjmp, Windows run folder, and mouse wheel down ([bc17bf2](https://github.com/thedavidweng/warzone-mobile-recomp/commit/bc17bf2639ad91af4d5c15a9e5eafe9f12080371))
+* **perf:** address PR [#12](https://github.com/thedavidweng/warzone-mobile-recomp/issues/12) review findings in stack _nv, Vulkan shims, overlay, PGO cache, and docs ([4f52c51](https://github.com/thedavidweng/warzone-mobile-recomp/commit/4f52c5178ad65232558f3e4ada4f276b5fc80581))
+* **pgo:** define WZM_PGO_GEN and flush profiles on macOS/Linux ([95ef2f8](https://github.com/thedavidweng/warzone-mobile-recomp/commit/95ef2f83a5e7fa55fcea71a37bfab775af0981f5))
+* **runtime:** add setjmp/longjmp for Linux arm64 ([7c4ec8d](https://github.com/thedavidweng/warzone-mobile-recomp/commit/7c4ec8d0fd7aba77647e818661b04d4e2058f9a6))
+* **runtime:** keep the fifth switch_weapon key (WheelDown) in keybinds ([1e909ce](https://github.com/thedavidweng/warzone-mobile-recomp/commit/1e909ce42125f156344c563ed25e2dc42f8b4dd4))
+* **runtime:** let the 3.10 sources compile on arm64 ([8ce669f](https://github.com/thedavidweng/warzone-mobile-recomp/commit/8ce669f9a0a8530a8989ba9dc20588ed69339eb6))
+* **runtime:** restore the 3.10 build of rt.c and lab_offline.c ([c9ddaaf](https://github.com/thedavidweng/warzone-mobile-recomp/commit/c9ddaaf61dc71fdcbcfdf3f531583764eec6523c))
+
+
+### Performance Improvements
+
+* **4.5.2:** optimize native Retina rendering toward 60 FPS on Apple Silicon ([7ca7529](https://github.com/thedavidweng/warzone-mobile-recomp/commit/7ca75296ae2a86815c2e0222909e1109d5f8fd25))
+
 ## [0.1.2](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.1...v0.1.2) (2026-12-26)
 
 
