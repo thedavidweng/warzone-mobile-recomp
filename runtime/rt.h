@@ -55,12 +55,13 @@ void rt_unwind_note(Ctx *c, uint64_t expected_sp);   /* rt.c: logs the first few
  * base in the buffer, but on x64 Windows the frame pointer register sits at an offset from that base
  * (.seh_setframe), so __builtin_longjmp lands with a wrong rbp and every spilled local (the Ctx pointer first)
  * is read from the wrong slot. There a small assembly setjmp/longjmp (rt.c) that saves every callee-saved
- * register is used instead. Buffer layout (both): word 2 = host stack pointer at the setjmp. */
+ * register is used instead. Buffer layout (all versions): word 2 = host stack pointer at the setjmp. */
 /* (2026-12-13) Linux x86-64 uses the same pair (System V version in rt.c): with __builtin_setjmp the LUI reset
  * longjmp (0x1cae2cc -> setjmp at 0x1cb8508, after the CommonPopups SetupCancelButton error on every start)
- * landed with a wrong frame on Bazzite/clang (guest sp 0, read of 0xffffffffffffffe0). The Linux rt_hsetjmp marks
- * the buffer (word 4), so a longjmp into code still compiled with __builtin_setjmp takes __builtin_longjmp. */
-#if defined(_WIN32) || (defined(__x86_64__) && defined(__linux__))
+ * landed with a wrong frame on Bazzite/clang (guest sp 0, read of 0xffffffffffffffe0). The x86-64 Linux rt_hsetjmp
+ * marks the buffer (word 4), so a longjmp into code still compiled with __builtin_setjmp takes __builtin_longjmp. */
+/* Linux arm64 has its own version too (AAPCS64, in rt.c): clang does not support __builtin_setjmp there. */
+#if defined(_WIN32) || (defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)))
 int rt_hsetjmp(void **buf) __attribute__((returns_twice, nothrow));
 __attribute__((noreturn)) void rt_hlongjmp(void **buf, int val);
 #define RT_SETJMP(b)  rt_hsetjmp(b)

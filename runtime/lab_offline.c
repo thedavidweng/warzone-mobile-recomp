@@ -144,7 +144,7 @@ static float brd_path[4]; static int brd_path_n;
 /* the per-client hook runs on several server worker threads at once (every bot leaves the plane in the same frame), and
  * the CRT rand() state is per thread (each new thread starts at the same seed), so: one lock and an own generator */
 static volatile long brd_lock_v; static volatile uint64_t brd_rng_s = 0x9e3779b97f4a7c15ull;
-static void brd_lock(void) { while (__atomic_exchange_n(&brd_lock_v, 1, __ATOMIC_ACQUIRE)) { while (brd_lock_v) __builtin_ia32_pause(); } }
+static void brd_lock(void) { while (__atomic_exchange_n(&brd_lock_v, 1, __ATOMIC_ACQUIRE)) { while (brd_lock_v) rt_yield(); } }
 static void brd_unlock(void) { __atomic_store_n(&brd_lock_v, 0, __ATOMIC_RELEASE); }
 static unsigned brd_rand(void) {
     uint64_t x = __atomic_add_fetch(&brd_rng_s, 0x9e3779b97f4a7c15ull, __ATOMIC_RELAXED);
@@ -568,7 +568,7 @@ static void brdd_snap(Ctx *c, int id, uint64_t ps, int now) {
 }
 static void brdd_died(int id, const float *pos) {
     if (!brdd_n[id]) { static int n0; if (n0++ < 20) { fprintf(stderr, "[lab] br bot %d died with no droppable gun\n", id); fflush(stderr); } return; }
-    while (__atomic_exchange_n(&brdd_lock, 1, __ATOMIC_ACQUIRE)) { while (brdd_lock) __builtin_ia32_pause(); }
+    while (__atomic_exchange_n(&brdd_lock, 1, __ATOMIC_ACQUIRE)) { while (brdd_lock) rt_yield(); }
     if (brdd_qn < 32) { BrDrop *d = &brdd_q[brdd_qn++]; d->id = (int16_t)id; d->n = brdd_n[id];
         for (int j = 0; j < 3; j++) d->pos[j] = pos[j]; memcpy(d->desc, brdd_desc[id], sizeof d->desc); }
     brdd_n[id] = 0; brdd_t[id] = 0;
@@ -577,7 +577,7 @@ static void brdd_died(int id, const float *pos) {
 static void brdd_run(Ctx *c) {   /* bot think (0x4070928): spawn the queued drops */
     if (!brdd_qn) return;
     BrDrop q[32]; int n;
-    while (__atomic_exchange_n(&brdd_lock, 1, __ATOMIC_ACQUIRE)) { while (brdd_lock) __builtin_ia32_pause(); }
+    while (__atomic_exchange_n(&brdd_lock, 1, __ATOMIC_ACQUIRE)) { while (brdd_lock) rt_yield(); }
     n = brdd_qn; memcpy(q, brdd_q, sizeof(BrDrop) * n); brdd_qn = 0;
     __atomic_store_n(&brdd_lock, 0, __ATOMIC_RELEASE);
     for (int k = 0; k < n; k++) {
