@@ -2,20 +2,40 @@
 
 All results are for version 4.5.2.22729281 on one computer: an Apple M3 with 8 CPU cores, 10 GPU cores and 16 GB of memory, without a fan. There are no measurements for other systems yet.
 
-| Scene | Preset | Median FPS |
-| --- | --- | --- |
-| Lobby | `native60` | 113.5 |
-| Nuketown, Team Deathmatch | `native60`, profile-guided build | 51.4 |
-| Nuketown, Team Deathmatch | `native60` | 50.8 |
-| Nuketown, Team Deathmatch | `ultra` | 48.6 |
-| Nuketown, Team Deathmatch | `balanced` | 46.7 |
-| Verdansk, battle royale | `balanced` | 32.4 |
+A steady 60 FPS needs a lower render scale on this computer. These runs had `fps_limit=60` and started from a cool computer:
 
-Nuketown had 5 enemies and 2 allies, Verdansk 20 enemies. The window was 2876x1616 and the 3D scene 2720x1536.
+| Scene | Render scale | Median FPS | Average | Power per frame |
+| --- | --- | --- | --- | --- |
+| Nuketown, Team Deathmatch | 60% with `fsr1` | 60.0 | 57.9 | 238 mJ |
+| Nuketown, Team Deathmatch | 60% with `linear` | 59.9 | 57.0 | 242 mJ |
+| Nuketown, Team Deathmatch | 75% with `fsr1` | 59.5 | 56.5 | 298 mJ |
+| Nuketown, Team Deathmatch | 100% | 41.7 | 43.8 | 396 mJ |
+| Verdansk, battle royale | 60% with `linear` | 59.7 | 56.4 | not measured |
 
-The presets are close together because the CPU is the limit in Nuketown, mainly the engine's worker tasks and the game's Lua interpreter. Rendering at 75% scale with `ultra` gave a median of 42.8 FPS, which is no better than full resolution. A steady 60 FPS would need about 2 to 3 ms less CPU time per frame.
+With `fps_limit=120` and 60% render scale, Nuketown reached a median of 83.7 FPS, average 79.5. Nuketown had 5 enemies and 2 allies and was recorded for 75 seconds. Verdansk had 12 enemies and 1 ally, and its values cover the 2 minutes 45 seconds until the match ended, with the player standing still after landing. The window was 2876x1616.
 
-## Full results
+In the first 20 seconds of a match, expect about 40 FPS: the renderer then waits for each texture upload, because the lighting can otherwise be wrong for the whole match.
+
+## Heat
+
+A computer without a fan slows down when it gets warm, and the CPU and GPU share what is left. In every Nuketown run macOS reported thermal pressure by the end of the recording. So less work for the GPU also leaves more for the CPU, and a frame rate limit you can hold is better than a high one: at 60% scale, 60 FPS took 13.8 W and 80 FPS took 17.3 W.
+
+To see the thermal pressure, run `notifyutil -g com.apple.system.thermalpressurelevel`. 0 is normal.
+
+## Translated SIMD instructions
+
+On Apple Silicon the translated code runs the game's SIMD and floating-point instructions as they are, instead of C code that models them. Other systems use the C code. Both runs: Nuketown, `fps_limit=60`, 60% render scale, 75 seconds.
+
+| Build | Median FPS | Average | CPU power | Power per frame | Program size |
+| --- | --- | --- | --- | --- | --- |
+| C code | 59.1 | 53.7 | 7.8 W | 280 mJ | 555 MB |
+| Original instructions | 59.9 | 57.0 | 6.4 W | 242 mJ | 401 MB |
+
+The second build also compiles the largest translated files with `-O1` instead of `-O0`.
+
+## Earlier results
+
+These builds are older than the sections above, and the temperature of the computer was not controlled. Compare the rows with each other only.
 
 Settings: `vsync=0`, `fps_limit=120`, `render_scale=100`, `humanlike=1`, with a warm shader cache. macOS 27.2, MoltenVK 1.4.2. FPS values are median / average / maximum, or a range where only that was recorded.
 
@@ -55,6 +75,8 @@ With an empty cache, the frame waited for the compiler for 5.1 seconds in total 
 ## How to measure
 
 Use a normal build, not `--dev`, and the same `wzm_settings.ini` for every run: `vsync=0`, `fps_limit=120`, `render_scale=100`, `fov=90`, a fixed `preset` and `anisotropy`, `hud_style=console`, `humanlike=1`. Close other heavy programs and keep the game window in front.
+
+On a computer without a fan, let it cool down before each run: wait until the thermal pressure has been 0 for 3 minutes. Do not start the game from a shell job with lowered priority. zsh lowers it for commands that end in `&`, unless you run `setopt no_bg_nice` first.
 
 **Lobby**
 
