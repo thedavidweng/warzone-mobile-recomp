@@ -33,15 +33,18 @@ Operational checks, build tuning, LAN diagnostics, and reproducible benchmark pr
 2. Cross-reference crashing guest addresses against `targets/<version>/hooks.txt` and `targets/<version>/insn_hooks.txt`.
 3. Run `mise run gate` before pushing any fix to verify repo hygiene, workflow security, lint rules, target matrix sync, and integration tests.
 
-## 6. Tiered `-O2`/`-O0` Compilation & Incremental Builds
+## 6. Tiered `-O3`/`-O0` Compilation, PGO & Incremental Builds
 
 Both `tools/build_wzm.py` and `tools/build_452_macos.py` read `hot_functions.txt` and `slow_files.txt` from the active target directory (configured in `targets/<ver>/target.json` or resolved by default filename):
 
 1. **Protector VM (`m1_rec_*.c`)**: Always compiled at `-O2` for sibling tail-call optimization.
 2. **Slow / oversized chunks (`-O0`)**: Any `rec_*.c` defining a function listed in `slow_files.txt` (or any generated C file `>= 3.5 MB`) compiles directly at `-O0`, skipping clang optimization timeouts and multi-GB memory spikes. `slow_files.txt` takes precedence over `hot_functions.txt`.
-3. **Hot chunks (`-O2`)**: Any `rec_*.c` defining (not merely prototyping) a function listed in `hot_functions.txt` compiles at `-O2`.
-4. **Baseline chunks (`-O1` / `--opt`)**: All remaining chunks compile at the baseline optimization flag (`-O1` by default).
-5. **Per-object `.opt` sidecar cache**: Each translated `.o` stores its compiled optimization flag in `<obj>.opt`, so adding or removing entries in `hot_functions.txt` or `slow_files.txt` recompiles only the chunks whose tier changed.
+3. **Hot chunks (`-O3` + `-mcpu=native` on ARM64 / `-march=native` on x86_64)**: Any `rec_*.c` defining (not merely prototyping) a function listed in `hot_functions.txt` compiles at `-O3` with native CPU tuning (override with `--hot-opt`).
+4. **Baseline chunks (`-O2` / `--opt`)**: All remaining chunks compile at `-O2` by default (override with `--opt`).
+5. **Per-object `.opt` sidecar cache**: Each translated `.o` stores its compiled optimization flag and PGO tag in `<obj>.opt`, so tier or PGO changes recompile only affected chunks.
+6. **Optional Profile-Guided Optimization (`--pgo-gen` / `--pgo-use`)**:
+   - Build an instrumented binary with `--pgo-gen` (compiles with `-fprofile-instr-generate -DWZM_PGO_GEN`, flushing profiles periodically on all platforms).
+   - Run a 2-3 minute representative session (3D Lobby + Nuketown TDM) with `LLVM_PROFILE_FILE=/path/to/wzm_%p.profraw`, merge via `llvm-profdata merge -o /path/to/wzm.profdata /path/to/wzm_*.profraw`, then rebuild with `--pgo-use /path/to/wzm.profdata`.
 
 ## 7. 4.5.2 LAN Multiplayer Status and Diagnostics
 
@@ -72,11 +75,13 @@ Settings live in `wzm_settings.ini` inside the external run directory and can be
 
 ```ini
 [graphics]
+preset=balanced       ; native60 | balanced | ultra (or WZM_GFX_PRESET env override)
 render_scale=100
 fps_limit=0
 fov=90
-anisotropy=16
+anisotropy=8          ; preset default: native60=4, balanced=8, ultra=16 (explicit value overrides)
 upscaler=fsr1
+fsr_upscale=auto      ; auto (skip at >=95% / <=1.10x native) | 0 (off) | 1 (force on)
 vsync=1
 
 [game]
@@ -86,6 +91,8 @@ hud_style=console
 humanlike=1
 ```
 
+- Set `[graphics] preset` (`native60`, `balanced` default, or `ultra`) to tune native-resolution rendering quality without downscaling. `balanced` keeps SMAA and shadows on at 8x anisotropy; `native60` trims heavy post-processing (SSR, depth-of-field, bloom, half-res shadows, 4x anisotropy) while keeping full native Retina resolution; `ultra` enables all 19 Ultra Dvars at 16x anisotropy. Explicit `[dvars]` entries always override preset defaults. Both `GRAPHICS PRESET` and `FSR 1 UPSCALE` are also adjustable in the `F10` Overlay `Graphics` tab.
+- Set `[graphics] fsr_upscale=auto` (default) to bypass the 2-pass `RGBA16F` FSR 1 compute shader when rendering at native resolution (`render_scale >= 95` or `0`, or swapchain/game ratio `<= 1.10x`), eliminating unnecessary compute overhead while keeping FSR 1 active for scaled modes.
 - Set `[bots] humanlike=1` to enable the 4.5.2 Human-like Bots layer (strafing, burst firing, smoothed aim, active movement across TDM and BR), or `humanlike=0` to restore unmodified native AI bot behavior.
 - Set `[game] hud_style=console` (default) to hide mobile touch controls in-match, or `mobile` to restore them.
 
@@ -138,3 +145,25 @@ This benchmark compares the pre-M5 baseline (M4-end build) against the post-M5 o
 | Foreground Nuketown TDM (`5:2:2`, `n=11` post-`map is up`) | Median / Avg FPS | `6.40` / `5.82` | `6.80` / `6.53` | `+6.3%` / `+12.2%` |
 | Foreground Nuketown TDM (`5:2:2`, `n=11` post-`map is up`) | Avg / Worst Frame Time (ms) | `198.09` / `5121` | `155.42` / `3059` | `-21.5%` / `-40.3%` |
 | Foreground Nuketown TDM (`5:2:2`, `n=11` post-`map is up`) | Engine Worker Threads (`ps -M`) | `54-55` (2 engine workers) | `59-61` (+4 extra workers `40..43`, default active `4`) | `+5-6` threads |
+
+### Native Retina 60 FPS Optimization Progression (4.5.2.22729281, Apple M3)
+
+Measured on the same Apple M3 (8-core CPU, 10-core GPU, 16 GB RAM, fanless, macOS 27.2, MoltenVK 1.4.2, warm `pipeline_cache.psob`) at true native Retina resolution (`2876x1616` swapchain / `2720x1536` 3D scene, `vsync=0`, `fps_limit=120`, `render_scale=100`, `[bots] humanlike=1`):
+
+- **Slice 1 (MoltenVK & Vulkan runtime)**: Replaced runtime `setenv("MVK_CONFIG_*")` (which MoltenVK ignores because `NSProcessInfo` is snapshotted at launch) with `VK_EXT_layer_settings` (`MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0`, `MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION=1`, `MVK_CONFIG_FAST_MATH_ENABLED=1`, `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1`, `MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE=1`, `MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS=0`, `MVK_CONFIG_TEXTURE_1D_AS_2D=1`), added `fsr_upscale=auto` near-native bypass, and fixed `rt_pcache_report` for `pipeline_cache.psob`. Render-thread `vkQueueSubmit` blocking samples dropped from `544` to `2` (`-99.6%`) and pipeline build time dropped from `243.6 s` to `48.5-87.0 s`.
+- **Slice 2 (Native-resolution presets)**: Added `[graphics] preset` (`native60` / `balanced` / `ultra`) and `F10` Graphics tab controls.
+- **Slice 3 (Recompiler codegen + `-O3 -mcpu=native` + PGO)**: Added computed-goto indirect dispatch, NZCV flag elision/fusion, stack-allocated `_nv` scratchpad, `-O3` hot / `-O2` baseline tiered compilation, and macOS/Linux PGO profile flushing (`--pgo-gen` / `--pgo-use`).
+
+| Stage / Configuration (Native Retina `100%`) | 3D Lobby FPS (med / avg / max) | Nuketown TDM `5:2:2` FPS (med / avg / max) | TDM Frame Avg / Worst (ms) | TDM CPU % | Pipeline Build (`pl_secs`) |
+| --- | --- | --- | --- | --- | --- |
+| **Slice 0 Baseline** (`679e3cd`, Ultra, FSR1 ON) | `30.3-39.6` steady | `25.9-27.3` steady (30s shader stall earlier) | `36.4-39.5` / `13062` | `299-316%` | `243.6 s` |
+| **Slice 1** (MoltenVK layer settings + FSR1 auto-bypass, Ultra) | `105.9-118.6` | `27.0-30.6` steady (zero 30s freeze) | `32.7-37.2` / `2329` | `314%` | `51.4 s` |
+| **Slice 2** (`preset=balanced`, pre-codegen) | `~105` | `41.50` / `41.43` / `50.00` | `24.6` / `366` | `350%` | `62.7 s` |
+| **Slice 3** (codegen + `-O3`, `preset=ultra`) | `109.50` / `107.50` / `112.10` | `48.60` / `46.21` / `52.10` | `22.2` / `1458` | `245%` | `87.0 s` |
+| **Slice 3** (codegen + `-O3`, `preset=balanced`) | `102.25` / `102.07` / `104.30` | `46.70` / `47.43` / `56.70` | `21.7` / `1525` | `229%` | `48.5 s` |
+| **Slice 3** (codegen + `-O3`, `preset=native60`) | `113.50` / `112.80` / `115.20` | `50.80` / `49.54` / `57.80` | `20.8` / `1867` | `261%` | `85.4 s` |
+| **Slice 3 + PGO** (`--pgo-use`, `preset=native60`) | `101.80` / `101.02` / `103.00` | **`51.40` / `52.00` / `57.60`** | **`19.4` / `195`** | `284%` | `61.1 s` |
+| **Slice 3 + PGO** (`--pgo-use`, `preset=ultra`) | `101.70` / `101.64` / `103.90` | `46.90` / `45.36` / `50.60` | `22.6` / `1595` | `231%` | `87.0 s` |
+| **Slice 3 Verdansk BR** (`20:0:1`, `preset=balanced`) | - | `32.40` / `30.20` / `38.00` | `38.1` / `2784` | `218%` | `83.4 s` |
+
+Note: At `render_scale=75%` with `preset=ultra` (Slice 3), Nuketown TDM measures `42.80 med / 45.51 avg / 53.90 max FPS` (`22.4 ms`), nearly identical to `100%` (`48.60 med / 46.21 avg / 52.10 max FPS`). This confirms that after Slice 1-3, Nuketown TDM at native Retina resolution is CPU-bound in translated C (primarily engine task workers and the LuaJIT VM interpreter), leaving `~2-3 ms/frame` of CPU headroom to close for locked 60 FPS in TDM.
