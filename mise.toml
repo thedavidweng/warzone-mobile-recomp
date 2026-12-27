@@ -42,7 +42,7 @@ for forbidden in CLAUDE.md GEMINI.md .cursorrules .windsurfrules .clinerules; do
   fi
 done
 
-for req in AGENTS.md hk.pkl mise.toml recompiler runtime targets tests/integration tools/build_wzm.py docs/architecture.md docs/runbooks.md docs/targets.md; do
+for req in AGENTS.md hk.pkl mise.toml recompiler runtime targets tests/integration tools/build_wzm.py LICENSE NOTICE.md CONTRIBUTING.md docs/architecture.md docs/troubleshooting.md docs/targets.md; do
   if [ ! -e "$req" ]; then
     echo "AGENTS.md referenced path missing: $req"
     exit 1
