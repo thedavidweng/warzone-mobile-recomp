@@ -6,6 +6,8 @@ The game writes its log to the terminal. To keep it in a file, start the game fr
 ./launch.sh > wzm_log.txt 2>&1
 ```
 
+On Windows, use `launch.bat > wzm_log.txt 2>&1` in a command prompt.
+
 - [The APK is not recognized](#the-apk-is-not-recognized)
 - [The build fails or runs out of memory](#the-build-fails-or-runs-out-of-memory)
 - [The game does not reach the lobby](#the-game-does-not-reach-the-lobby)
