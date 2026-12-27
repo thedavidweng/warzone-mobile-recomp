@@ -192,7 +192,11 @@ extern void bots452_reset(int is_br);
 static void lan452_on_lobby_queued(void);
 static void lan452_on_match_queued(void);
 
+static volatile int g_ov_play_pending;   /* a match that starts once the lobby is live (request_match_452) */
+
+/* The newest choice counts: both of these drop a match that still waits. */
 int wzm452_queue_lobby(void) {
+    g_ov_play_pending = 0;
     g_pending_match = 0;
     g_pending_lobby = 1;
     lan452_on_lobby_queued();
@@ -206,6 +210,7 @@ static void surv452_reset(int arm);
 int wzm452_is_in_match(void);
 
 int wzm452_queue_match(const char *map_id, const char *mode_id, int enemies, int allies, int diff) {
+    g_ov_play_pending = 0;
     const char *eng_map = map_id;
     for (size_t i = 0; i < sizeof(g_maps_452) / sizeof(g_maps_452[0]); i++) {
         if (!strcmp(g_maps_452[i].id, map_id)) { eng_map = g_maps_452[i].engine_name; break; }
@@ -665,7 +670,6 @@ static volatile int g_fov_dirty = 1;
 static volatile int g_last_applied_gen = -1;
 
 /* Overlay Play-tab pending request (consumed on LUI thread in wzm452_poll_match_triggers) */
-static volatile int g_ov_play_pending;
 static char g_ov_play_map[32];
 static char g_ov_play_mode[32];
 static int  g_ov_play_en = 5, g_ov_play_al = 2, g_ov_play_df = 1;
@@ -3164,9 +3168,8 @@ void wzm452_poll_match_triggers(Ctx *c) {
     if (g_ov_play_pending && g_human_entered && !g_pending_lobby && !g_pending_match) {
         double in_world_ms = now_ms_452() - g_enter_world_ms;
         if (!g_frontend_room) {
-            if (in_world_ms >= 10000.0) wzm452_queue_lobby();
+            if (in_world_ms >= 10000.0) { wzm452_queue_lobby(); g_ov_play_pending = 1; }
         } else if (in_world_ms >= 4000.0 && ld32(IMG(G_cdniState)) == 24 && ld32(IMG(G_clsState)) >= 2 && ld8(IMG(G_gameMode)) == 10) {
-            g_ov_play_pending = 0;
             wzm452_capture_lua_assets(c);
             wzm452_queue_match(g_ov_play_map, g_ov_play_mode, g_ov_play_en, g_ov_play_al, g_ov_play_df);
         }
