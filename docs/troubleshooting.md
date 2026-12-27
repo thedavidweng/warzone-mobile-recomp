@@ -1,0 +1,83 @@
+# Troubleshooting
+
+The game writes its log to the terminal and to `wzm_log.txt` in the `run` folder.
+
+- [The APK is not recognized](#the-apk-is-not-recognized)
+- [The build fails or runs out of memory](#the-build-fails-or-runs-out-of-memory)
+- [The game does not reach the lobby](#the-game-does-not-reach-the-lobby)
+- [The picture freezes while loading a map](#the-picture-freezes-while-loading-a-map)
+- [Graphics errors on macOS](#graphics-errors-on-macos)
+- [Textures stay blurry](#textures-stay-blurry)
+- [The frame rate is low](#the-frame-rate-is-low)
+- [Touch buttons are visible](#touch-buttons-are-visible)
+- [Report a problem](#report-a-problem)
+
+## The APK is not recognized
+
+Run `python3 tools/target_detect.py` on the file and compare the Build-ID with the [supported builds](targets.md).
+
+- Other game versions are not supported, even if they are close.
+- Modified or re-signed APKs often contain a changed `libgame.so`. Use the official files.
+- For a split bundle, `split_config.arm64_v8a.apk` must be included.
+
+## The build fails or runs out of memory
+
+- "Required tool not found" means LLVM is missing. Install the packages in [Building](building.md#requirements) or pass `--toolchain`.
+- If the compiler is killed or the computer starts swapping, lower `--jobs`.
+- On Linux arm64, `__builtin_setjmp is not supported` is a known problem ([#16](https://github.com/thedavidweng/warzone-mobile-recomp/issues/16)).
+
+## The game does not reach the lobby
+
+A successful start reaches `state=24(Idle)` in the log. On an M3 this takes about 40 seconds.
+
+- Check that your content folder has `shard_cache/`, `cdn_cache/` and `manifest_decoded.json`, and that you built with `--cdn-dir`. See [Game content](building.md#game-content).
+- On macOS, stopping at `state=20(FinalizeFileSystemDB)` can mean the system is older than 14.4.
+
+A few error lines are normal. The game's copy protection causes two or three recovered faults at every start, logged as `faulted (SIGSEGV ...) -> recovering`, `[loaddiag] ... ABORTED` and `[drm] ... aborted its call`.
+
+## The picture freezes while loading a map
+
+The graphics driver compiles a map's shaders the first time you load it. Give it a few minutes. Later starts are faster because the results are saved in the `run` folder.
+
+On macOS, switching from one match straight to another map can stop the picture for minutes ([#17](https://github.com/thedavidweng/warzone-mobile-recomp/issues/17)). If that happens, restart the game and load the new map from the lobby.
+
+## Graphics errors on macOS
+
+For missing geometry, failed pipelines or `VK_ERROR_DEVICE_LOST`:
+
+1. Check that you have macOS 14.4 or later, and that `brew list --versions molten-vk vulkan-loader sdl2` lists all three packages.
+2. Start the game with `run/launch.sh`, not the binary itself. The script sets `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1`, which the game needs.
+3. Search the log for errors that mention `vkCreateDescriptorSetLayout` or `OpTypeRuntimeArray`, and include them in your report.
+
+## Textures stay blurry
+
+The detailed files are missing. Allow [downloads](playing.md#downloads) or complete your [local copy](building.md#game-content). Missing files are listed in `cdn_cache/_missing.txt`.
+
+## The frame rate is low
+
+- Press `Shift+F12` to see the frame rate and CPU load. The log has a `[perf]` line every five seconds.
+- Set the graphics preset to `native60`.
+- Keep the game window in front. macOS slows down windows in the background.
+- Try a [profile-guided build](building.md#profile-guided-build).
+
+In multiplayer matches the CPU is the limit, so a lower render scale makes little difference.
+
+## Touch buttons are visible
+
+Set the in-match HUD to **Console** in `F10`, **Graphics**. Battle royale still shows a few touch buttons, such as the jump button in the plane.
+
+## Report a problem
+
+Remove private data from the log first. This replaces local paths, IP addresses, email addresses and tokens:
+
+```sh
+python3 tools/scrub_log.py wzm_log.txt -o wzm_log.clean.txt
+```
+
+Read the result, then [open an issue](https://github.com/thedavidweng/warzone-mobile-recomp/issues/new/choose) with the last part of it, your system and graphics card, and what you did. Never attach game files.
+
+If you are looking into a crash yourself, compare the guest addresses in the log with `hooks.txt`, `insn_hooks.txt` and `symbols_452.h` in `targets/4.5.2/`.
+
+### Diagnostic screenshots
+
+In a 4.5.2 build made with `--dev`, create `wzm_shot.flag` in the `run` folder, or set `WZM_DIAG_SHOT` to one or more frame numbers. The game writes `shot_<n>.bmp` files there.

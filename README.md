@@ -1,131 +1,163 @@
-# warzone-mobile-recomp
+# Warzone Mobile Recompiled
 
-Open-source, version-decoupled static recompiler and cross-platform native runtime for **Call of Duty: Warzone Mobile** (Android ARM64).
+Play the final Android release of Call of Duty: Warzone Mobile offline, as a native desktop program.
 
-> **No proprietary game files are distributed in this repository.** Supply your own legally obtained official `.apk` / `.apks` / `.apkm` / `.xapk` bundle (from your device backup or APK archive).
+This project translates the game's ARM64 machine code into C, compiles it for your computer, and replaces the Android parts it depended on with a Vulkan and SDL2 runtime. There is no emulator. You get bot matches, battle royale, mouse and keyboard controls, and LAN play without the official game servers.
 
-## Highlights
+![Team Deathmatch on Nuketown, with the console HUD](docs/images/nuketown.jpg)
 
-- **100% open-source pipeline**: Version-agnostic AArch64-to-C static translator (`recompiler/`), cross-platform native runtime (`runtime/`), version-specific target manifests and hooks (`targets/<version>/`), and offline asset tools (`tools/`).
-- **Unmodified official APK support**: Auto-detects the game build via SHA-256 and ELF GNU Build-ID (`tools/target_detect.py`). Supports final release **4.5.2.22729281** (primary target, verified end-to-end) and **3.10.0.19854920** (reference target). See [`docs/targets.md`](docs/targets.md).
-- **Cross-platform native execution**:
-  - **macOS 14.4+ (Apple Silicon / Intel)**: Native Vulkan via MoltenVK + SDL2 + Retina HiDPI swapchain + hardware ASTC on Apple Silicon + automatic Metal3 Argument Buffer bindless SPIR-V rewrite + native `os_sync_wait_on_address` futexes.
-  - **Linux (x86_64 / arm64)**: Native Vulkan + SDL2 + ASTC decode.
-  - **Windows (x86_64)**: Native Vulkan + Win32 + XInput/KBM via `llvm-mingw` + fixed `do_futex` bitset wake handling.
-- **Full 4.5.2 offline gameplay & PC UX**:
-  - **CDNi & boot stability**: Local offline CDNi responder and streamed asset cache with reliable cold-boot progression past `state=20` to `state=24(Idle)` and zero Activision server dependency.
-  - **Native PC controls**: Foreground 1:1 mouse aim with yaw/pitch clamping, `Esc` pause menu with clean cursor release/recapture, KBM HUD text prompts, and virtual/native gamepad movement support without KBM regression.
-  - **All 7 MP maps & Battle Royale**: Play `nuketown`, `crash`, `shipment` (`slaughterhouse`), `hardhat`, `downtown`, `rebirth`, and `verdansk` with single-PID multi-map switching, plus full **Verdansk** (`vanilla`) and **Rebirth Island** (`resurgence`) Battle Royale (fixed squad drops, armed bot starter loadouts, bot death weapon drops, downed protection, and clean BR exit back to the 3D lobby).
-  - **Cross-platform Vulkan Overlay & Visuals**: Pure-Vulkan `F10` Interactive Menu (`Graphics`, `Play` / Match Hub, and `LAN` tabs) and `Shift+F12` Performance HUD (FPS, frametime graph, CPU, RSS, swapchain/3D resolution) on macOS, Linux, and Windows; Retina HiDPI support; native-resolution graphics presets (`native60` / `balanced` / `ultra`) and `fsr_upscale=auto` near-native bypass in `wzm_settings.ini` and `F10`; and Console HUD (`hud_style=console`) hiding mobile touch overlays.
-  - **Survival Wave Mode & BO6 Buy Station**: Embedded Lua survival director (`wzmSurvival.lua`) with wave progression, scaling, and kill/wave cash rewards, paired with the `[B]` BO6 Buy Station (`wzmShop.lua`) for weapons, equipment, and killstreaks.
-  - **4.5.2 LAN Multiplayer**: Host and Client discover and join through the `F10` Overlay LAN tab, then enter the same live 3D match on the Host server over UDP `28960-28999`. Native SystemLink parties, remote `SV_DirectConnect`, shared gamestate/NCS loading, clean leave, and abrupt-Client disconnect survival are verified without a Client-local solo-match fallback (see [`docs/runbooks.md`](docs/runbooks.md#7-452-lan-multiplayer-status-and-diagnostics)).
-  - **Performance & Human-like Bots**: MoltenVK `VK_EXT_layer_settings` async Metal queue submission, near-native FSR 1 auto-bypass, computed-goto indirect dispatch, NZCV flag elision/fusion, stack-allocated `_nv`, multi-core `engine_workers` scaling, lock-free `_Thread_local` `rt_emutls`, compact `sl_pool`, tiered `-O3`/`-O2`/`-O0` + optional PGO (`--pgo-gen` / `--pgo-use`), and toggleable Human-like Bots (`[bots] humanlike=1/0`). On Apple M3 at native Retina (`2876x1616`), 3D Lobby runs at `101-115 FPS` and Nuketown TDM (`5:2:2`) runs at `48-58 FPS` (`51.4` med / `52.0` avg with PGO `native60`). See the [4.5.2 Before/After Benchmark](docs/runbooks.md#9-452-beforeafter-performance-benchmark) in `docs/runbooks.md`.
+> [!IMPORTANT]
+> This repository contains no game code or assets, and there are no prebuilt downloads. You build the game yourself from your own copy of the official APK. A built copy contains Activision's code, so do not share it.
 
-## Repository Layout
+- [Platforms](#platforms)
+- [What you can play](#what-you-can-play)
+- [Get started](#get-started)
+- [Controls](#controls)
+- [Known issues](#known-issues)
+- [FAQ](#faq)
+- [Documentation](#documentation)
+- [Credits](#credits)
+- [License](#license)
 
-- `recompiler/`: Version-agnostic AArch64-to-C static translator (`arm64rec.py`, `elfmodel.py`, `build.py`) and build-time external Lua header generator (`gen_lab_lua.py`).
-- `runtime/`: Cross-platform Android/Bionic/POSIX/JNI/Vulkan/SDL2/Audio/ASTC/FSR runtime, INI graphics router (`gfx_settings.c`), pure-Vulkan 2D overlay (`overlay_vk.c`), compact `sl_pool.c`, and UDP LAN transport (`wzmnet.c`).
-- `targets/4.5.2/`: Build `4.5.2.22729281` manifest (`target.json`), hook/patch/tier tables (`hooks.txt`, `insn_hooks.txt`, `code_patches.txt`, `known_entries.txt`, `sl_access_sites.txt`, `hot_functions.txt`, `slow_files.txt`), offline bridge (`hooks_452.c`), local match/BR/Survival/LAN/Dvar engine (`match_452.c`), Human-like Bots (`bots_452.c`), and Lua scripts (`lua/wzmSurvival.lua`, `lua/wzmShop.lua`).
-- `targets/3.10/`: Build `3.10.0.19854920` reference target manifest, hooks, patches, tiered compile lists (`hot_functions.txt`, `slow_files.txt`), and Lua scripts.
-- `tools/`:
-  - `build_wzm.py`: Unified cross-platform builder (macOS / Linux / Windows) with tiered `-O2`/`-O0` compilation and optional `--dev` diagnostic builds.
-  - `build_452_macos.py`: Incremental macOS arm64 builder for 4.5.2 with tiered `-O2`/`-O0` compilation and `--dev` support.
-  - `target_detect.py`: Identifies target version from any APK bundle or `.so`.
-  - `decode_cdn.py`: Pure-Python decoder for 3.10 `ENCRYPT_COMPRESS` manifests and 4.5.2 `ECCm` `meta_archive` packages.
-  - `cdn_backup.py`: Multi-threaded downloader & SHA-1 verifier for CDNi shards and streamed `*_cdn.xpak` assets.
-  - `gen_mod_bridge.py`: Generates cross-module PLT forwarding bridges (`libgame.so` <-> `libc++_shared.so` / `libvmpc.so` / `libeevsdgz.so`).
-  - `gen_target_matrix.py`: Regenerates `docs/targets.md` from `targets/*/target.json`.
-  - `scrub_log.py`: Redacts local paths, IPs, emails, and tokens from `wzm_log.txt` before sharing.
+## Platforms
 
-## Prerequisites
+| Platform | Status |
+| --- | --- |
+| macOS 14.4+, Apple Silicon | Playable. Developed and tested on an M3 with 16 GB of memory |
+| macOS 14.4+, Intel | Untested |
+| Windows, x86-64 | Untested with 4.5.2. The build script supports it through llvm-mingw |
+| Linux, x86-64 | Untested. The runtime's C code compiles on Ubuntu 24.04, but nobody has reported running the game |
+| Linux, arm64 | Does not build yet ([#16](https://github.com/thedavidweng/warzone-mobile-recomp/issues/16)) |
 
-- **macOS** 14.4 or later (`os_sync_wait_on_address` futex support):
-  ```sh
-  brew install llvm sdl2 molten-vk vulkan-loader pkg-config python
-  ```
-- **Linux (Debian/Ubuntu)**:
-  ```sh
-  sudo apt install clang lld llvm libsdl2-dev pkg-config python3 libvulkan-dev
-  ```
-- **Windows**:
-  Install Python 3.10+ and [`llvm-mingw`](https://github.com/mstorsjo/llvm-mingw/releases) (`ucrt-x86_64`), then pass `--toolchain C:\llvm-mingw`.
+If you try an untested platform, please [open an issue](https://github.com/thedavidweng/warzone-mobile-recomp/issues) and say how far you got.
 
-## Quick Start
+The supported game version is **4.5.2.22729281**, the final release. Version 3.10.0.19854920 is kept as a reference. Other versions are not recognized; see [supported builds](docs/targets.md).
 
-### 1. Inspect your APK bundle
+## What you can play
 
-```sh
-python3 tools/target_detect.py /path/to/warzone_mobile.apkm
-```
+- **Multiplayer maps with bots:** Nuketown, Crash, Shipment, Hardhat and Downtown, in Team Deathmatch, Domination, Hardpoint, Kill Confirmed, Search and Destroy, or Frontline.
+- **Battle royale with bots:** Verdansk and Rebirth Island.
+- **Survival:** waves of enemies, with a buy station for weapons, equipment and killstreaks.
+- **LAN:** one player hosts and another joins from the in-game menu. See [LAN play](docs/lan.md) for what has been tested.
 
-### 2. (Optional) Back up CDN assets for 100% offline play
+Choose the map, mode, bots and difficulty in the `F10` menu. The same menu has graphics settings and LAN.
 
-Extract `assets/shard/meta_archive` (4.5.2) or `assets/shard/manifest.json` (3.10) from your APK, decode it, and mirror the CDN assets to an external drive (~27 GB for 4.5.2):
+| Verdansk | F10 menu |
+| --- | --- |
+| ![Flying over Verdansk before the drop](docs/images/verdansk.jpg) | ![The Play tab, with map, mode and bot settings](docs/images/play-menu.jpg) |
 
-```sh
-python3 tools/decode_cdn.py /path/to/meta_archive --out meta.decoded --extract-dir ./meta_out
-python3 tools/cdn_backup.py --manifest ./meta_out/manifest.json --out /path/to/cdn_backup --jobs 32 --langs all
-```
+On an Apple M3 at native Retina resolution, Nuketown Team Deathmatch runs at a median of about 51 FPS with a profile-guided build. Verdansk runs at about 32. [Performance](docs/performance.md) has the full results and how they were measured.
 
-### 3. Recompile and build natively
+## Get started
 
-Place `--out` on a drive with at least ~10 GB free space (outside this git repo). Default builds compile in Release mode (`-DWZM_RELEASE`) with tiered `-O3` hot chunks (plus `-mcpu=native` on Apple Silicon macOS) / `-O1` baseline chunks / `-O0` oversized slow chunks and optional `--pgo-gen` / `--pgo-use`; pass `--dev` to include diagnostic screenshot capture:
+You need:
 
-```sh
-python3 tools/build_wzm.py \
-  --apk /path/to/warzone_mobile.apkm \
-  --out /path/to/wzm-build \
-  --cdn-dir /path/to/cdn_backup \
-  --jobs 6
-```
+- your own copy of the official 4.5.2 APK (`.apk`, `.apks`, `.apkm` or `.xapk`)
+- about 10 GB of free space for the build
+- about 27 GB more for a full copy of the game's downloadable content (recommended)
 
-### 4. Run
+These steps are for macOS. For Windows and Linux, see [Building](docs/building.md).
 
-```sh
-# macOS / Linux
-/path/to/wzm-build/run/launch.sh
+1. Install the tools and get the source.
 
-# Windows
-C:\path\to\wzm-build\run\launch.bat
-```
+   ```sh
+   brew install llvm sdl2 molten-vk vulkan-loader pkg-config python
+   git clone https://github.com/thedavidweng/warzone-mobile-recomp.git
+   cd warzone-mobile-recomp
+   ```
 
-## Controls, Hotkeys & Configuration (4.5.2)
+2. Check that your APK is a supported version. The output should contain `"matched_target": "4.5.2"`.
 
-| Input / Trigger | Action |
-|---|---|
-| `WASD` + Mouse / Gamepad | Native 1:1 PC movement & look (`Alt` frees cursor; keybinds configurable in `wzm_settings.ini`) |
-| `Esc` | Close active `F10` overlay (without opening game pause behind it), or toggle in-match Pause menu with cursor release |
-| `F10` | Toggle cross-platform **Interactive Vulkan Menu** (`Graphics`, `Play` / Match Hub, and `LAN` tabs) |
-| `Shift+F12` | Toggle cross-platform **Vulkan Performance HUD** (FPS, frametime sparkline, CPU %, RSS MB, swapchain & 3D resolution) |
-| `B` | Open/close **BO6 Buy Station** in Survival Wave mode (weapons, equipment, killstreaks) |
-| `F6` / `F7` / `F8` | Quick-launch offline **Nuketown** / **Crash** / **Shipment** TDM (5 enemy + 2 ally AI bots) |
-| `F9` | Toggle **3rd-Person Camera** |
-| `F11` | Toggle **Fullscreen** |
-| `WZM_AUTO_PLAY=map:mode:enemies:allies:diff` | Auto-launch offline match once main menu reaches `state=24(Idle)` (e.g. `nuketown:tdm:5:2:2`, `verdansk:br:12:1:2`, `nuketown:survival:6:0:1`) |
-| `wzm_play.flag` | Write `<map> <mode> <enemies> <allies> <diff>` or `lobby` into run dir to switch matches live |
-| `WZM_LAN_ROLE` / `wzm_lan.flag` | Trigger LAN commands (`host`, `scan`, `join <ip>`, `leave`) on UDP `28960-28999`; the same actions are available through the `F10` Overlay LAN tab |
+   ```sh
+   python3 tools/target_detect.py /path/to/warzone_mobile.apkm
+   ```
 
-Supported 4.5.2 maps: `nuketown`, `crash`, `shipment` (`slaughterhouse`), `hardhat`, `downtown`, `rebirth`, `verdansk`.
-Supported modes: `tdm`, `domination`, `hardpoint`, `kc` (`kill_confirmed`), `sd`, `frontline`, `br` (Verdansk `vanilla` / Rebirth `resurgence`), `survival` (Wave mode + BO6 Shop).
-Bot difficulty (`diff`): `0` Recruit, `1` Regular, `2` Hardened, `3` Veteran. Toggle Human-like Bots in `wzm_settings.ini` with `[bots] humanlike=1` (or `0` for unmodified native AI).
+3. Save the game's downloadable content while Activision's download servers are still up. Follow [Game content](docs/building.md#game-content).
 
-## Documentation & Benchmarks
+4. Build. Keep the output folder outside this repository.
 
-- [`docs/architecture.md`](docs/architecture.md): Pipeline overview, version-agnostic module boundaries, and runtime/target subsystems.
-- [`docs/runbooks.md`](docs/runbooks.md): Troubleshooting, tiered builds, honest LAN status, `wzm_settings.ini` tuning, and the [4.5.2 Before/After Performance Benchmark](docs/runbooks.md#9-452-beforeafter-performance-benchmark).
-- [`docs/targets.md`](docs/targets.md): Auto-generated matrix of supported target builds and manifest assets.
+   ```sh
+   python3 tools/build_wzm.py \
+     --apk /path/to/warzone_mobile.apkm \
+     --out /path/to/wzm-build \
+     --cdn-dir /path/to/cdn_backup
+   ```
 
-## Platform Notes
+5. Start the game, wait for the lobby, then press `F10` and open **Play**.
 
-- **Native Vulkan (Windows / Linux)**: Supports `SPV_EXT_descriptor_indexing` unbounded descriptor arrays directly without SPIR-V rewriting.
-- **macOS 14.4+ (Apple Silicon / MoltenVK 1.4.x)**: Verified end-to-end on Apple Silicon with zero MoltenVK errors, zero pipeline failures, and zero `VK_ERROR_DEVICE_LOST`:
-  - Enables `SDL_WINDOW_ALLOW_HIGHDPI` for Retina 2x swapchains (e.g. `2876x1616` swapchain / `2720x1536` 3D scene), configures MoltenVK via `VK_EXT_layer_settings` (async queue submits, concurrent Metal shader compilation, fast math), and applies preset-based sampler anisotropy (`4x` / `8x` / `16x`).
-  - Exposes Apple Silicon Metal Tier 2 Argument Buffer descriptor limits (`maxDescriptorSetSampledImages = 500000`) so the engine builds its full bindless descriptor set layout (`set=1`, 173 bindings).
-  - Automatically rewrites top-level descriptor `OpTypeRuntimeArray` declarations to `OpTypeArray[N]` matching the exact `descriptorCount` declared per binding in `vkCreateDescriptorSetLayout` (`137216` for 4.5.2 `b=306`, `208896` for 3.10 `b=294`).
-  - Advertises `VK_FORMAT_R8G8B8A8_UNORM` and hardware-blits `RGBA8 -> BGRA8` onto an opaque `CAMetalLayer` created on the AppKit main thread for accurate colors and full-screen compositing.
-  - Uses native `os_sync_wait_on_address` futex waits in `runtime/shims_sys.c` for reliable CDNi boot and low-overhead synchronization.
+   ```sh
+   /path/to/wzm-build/run/launch.sh
+   ```
 
-## Legal & Credits
+## Controls
 
-- Static recompiler architecture inspired by and built alongside upstream open-source research from `Warzone-Mobile-Recompiled` and `Pixelgamer4k/WZM-4.5.2-offline-source`.
-- All Call of Duty / Warzone Mobile trademarks, binaries, and game assets remain the property of Activision Publishing, Inc.
+| Input | Action |
+| --- | --- |
+| `W` `A` `S` `D`, mouse | Move and look |
+| Left / right mouse button | Fire / aim |
+| `Space`, `C`, `Shift` | Jump, crouch, sprint |
+| `R`, `E` | Reload, switch weapon |
+| `Esc` | Pause menu |
+| Hold `Alt` | Free the mouse cursor |
+| `F10` | Graphics, Play and LAN menu |
+| `F11` | Fullscreen |
+
+Controllers work too. [Playing](docs/playing.md) lists every key and setting.
+
+## Known issues
+
+- The first time you load a map, its shaders are compiled. Expect a low frame rate, and on macOS possibly a long freeze when you switch maps mid-match ([#17](https://github.com/thedavidweng/warzone-mobile-recomp/issues/17)). Returning to the lobby first avoids the case we saw.
+- Multiplayer matches are limited by the CPU, so lowering the render scale barely helps.
+- Battle royale still shows a few touch buttons when the console HUD is on.
+- LAN play has only been tested with two copies on one Mac, not between two computers.
+
+[Troubleshooting](docs/troubleshooting.md) covers build, startup and graphics problems.
+
+## FAQ
+
+**Is this an emulator?**
+No. The game's code is translated once, when you build. The result is a normal program for your computer.
+
+**Is it a decompilation?**
+No. The generated C reproduces the machine code instruction by instruction and is not meant to be read. The functions identified by hand so far are listed in the [symbol table](docs/reverse-engineering.md).
+
+**Can I play online or use my account?**
+No. The game runs against a local stand-in for the online services. Progress and purchases from the official game are not available.
+
+**Does it connect to the internet?**
+Only for game content. If a texture or model file is missing, it is downloaded once from the official content server and saved. You can [turn this off](docs/playing.md#downloads).
+
+**Where do I get the APK?**
+From a device where you installed the game. This project does not host it, and we cannot help you find it.
+
+## Documentation
+
+| Guide | What it covers |
+| --- | --- |
+| [Building](docs/building.md) | All platforms, game content, build options, profile-guided builds |
+| [Playing](docs/playing.md) | Menu, keys, controllers, settings, command-line launch |
+| [LAN play](docs/lan.md) | Hosting and joining, test status, diagnostics |
+| [Troubleshooting](docs/troubleshooting.md) | Common problems and how to report one |
+| [Performance](docs/performance.md) | Benchmark results and method |
+| [Architecture](docs/architecture.md) | How the translator, runtime and game-specific code fit together |
+| [Reverse engineering](docs/reverse-engineering.md) | Symbol table and Ghidra import |
+| [Supported builds](docs/targets.md) | Recognized game versions |
+
+Want to help? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Credits
+
+This project is derived from the work of others:
+
+- [Warzone-Mobile-Recompiled](https://github.com/brxnxvv77-prog/Warzone-Mobile-Recompiled) by brxnxvv77-prog. The translator and most of the runtime started there.
+- [WZM-4.5.2-offline-source](https://github.com/Pixelgamer4k/WZM-4.5.2-offline-source) by Pixelgamer4k. Parts of the 4.5.2 offline, match and bot logic were ported from it.
+
+It also uses Arm's [astcenc](https://github.com/ARM-software/astc-encoder), AMD [FidelityFX](https://gpuopen.com/fidelityfx-superresolution/), [SDL](https://www.libsdl.org/) and [MoltenVK](https://github.com/KhronosGroup/MoltenVK). The README and documentation layout take cues from [UnleashedRecomp](https://github.com/hedge-dev/UnleashedRecomp) and [ChupathingyCE](https://github.com/ChupathingyCE/chupathingyce).
+
+## License
+
+This project's own work is licensed under the [GNU General Public License v3.0 or later](LICENSE). If you distribute a modified version of it, you must provide its source code under the same license.
+
+Code that came from other projects keeps its own terms, and the two upstream projects above have not published a license. [NOTICE.md](NOTICE.md) lists which files that affects. Read it before you reuse the code.
+
+This is an unofficial project, not affiliated with or endorsed by Activision. Call of Duty and Warzone are trademarks of Activision Publishing, Inc.

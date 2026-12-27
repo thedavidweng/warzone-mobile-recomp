@@ -1,6 +1,6 @@
 /* targets/4.5.2/symbols_452.h — Known symbols of libgame.so 4.5.2 (build 22729281).
  * The single place for named image offsets; hooks and reverse-engineering tools share it
- * (docs/runbooks.md, "Symbol Table"). Names are assigned by us, not original symbols:
+ * (docs/reverse-engineering.md). Names are assigned by us, not original symbols:
  * only add one when its behaviour has been observed, otherwise keep the raw address.
  *   FN_   function entry        SITE_  instruction inside a function
  *   G_    global in .data/.bss  GOT_   .got slot holding the global's address */
