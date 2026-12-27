@@ -2,6 +2,7 @@
 name = "warzone-mobile-recomp"
 version = "0.1.0"
 description = "Open-source, version-decoupled static recompiler and cross-platform native runtime for Call of Duty: Warzone Mobile (Android ARM64)."
+license = "GPL-3.0-or-later"
 requires-python = ">=3.10"
 
 [project.optional-dependencies]
