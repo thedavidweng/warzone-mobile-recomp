@@ -48,6 +48,25 @@ class TestSetupRunDirWindows(unittest.TestCase):
             self.assertEqual((run / "libgame.so").read_bytes(), b"so")
             self.assertTrue((run / "launch.bat").read_bytes().startswith(b'@echo off\r\npushd "%~dp0"\r\n'))
 
+    def test_failed_junction_leaves_no_empty_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "cdn" / "cdn_cache").mkdir(parents=True)
+            run = root / "run"
+
+            def failing_junction(src, dst):
+                os.mkdir(dst)
+                raise OSError("no reparse points on this volume")
+
+            with (
+                mock.patch.object(build_wzm.platform, "system", return_value="Windows"),
+                mock.patch.object(build_wzm.os, "symlink", side_effect=OSError("symlink refused")),
+                mock.patch.dict(sys.modules, {"_winapi": mock.Mock(CreateJunction=failing_junction)}),
+                self.assertRaises(OSError),
+            ):
+                build_wzm.setup_run_dir(str(run), str(root / "libgame.exe"), [], str(root), {}, str(root / "cdn"))
+            self.assertFalse((run / "cdn_cache").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
