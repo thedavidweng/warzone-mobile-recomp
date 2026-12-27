@@ -23,7 +23,7 @@ class TestSymbolTable(unittest.TestCase):
         names = {int(addr, 16): name for name, addr in self.symbols}
         for src in sorted(TARGET.glob("*.c")):
             code = COMMENT_OR_STRING_RE.sub("", src.read_text(encoding="utf-8"))
-            for literal in re.findall(r"\b0x([0-9a-fA-F]{6,8})(?:u|ull)?\b", code):
+            for literal in re.findall(r"\b0[xX]0*([0-9a-fA-F]+)[uUlL]*\b", code):
                 self.assertNotIn(int(literal, 16), names, f"{src.name}: use {names.get(int(literal, 16))}")
 
 
