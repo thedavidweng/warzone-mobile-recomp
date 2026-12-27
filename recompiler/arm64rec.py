@@ -1424,14 +1424,14 @@ class Translator:
         ea, wb, _ = self.addr(o, 1)
         if wb: raise Unsupported('ldar wb')
         T = UT[size]
-        v = '__atomic_load_n((%s *)HP(ea_), __ATOMIC_ACQUIRE)' % T
+        v = '__atomic_load_n((%s *)HP(ea_), __ATOMIC_SEQ_CST)' % T   # LDAR never passes an earlier STLR; an acquire load may
         if sgn:
             w = width(o[0]); v = '(%s)(%s)(%s)%s' % (U(w), S(w), ST[size], v)
         return ['{ uint64_t ea_ = %s; %s }' % (ea, wr(o[0], v))]
     def _strel(self, o, size):
         ea, wb, _ = self.addr(o, 1)
         if wb: raise Unsupported('stlr wb')
-        return ['{ uint64_t ea_ = %s; __atomic_store_n((%s *)HP(ea_), (%s)%s, __ATOMIC_RELEASE); }' % (ea, UT[size], UT[size], rd64(o[0]))]
+        return ['{ uint64_t ea_ = %s; __atomic_store_n((%s *)HP(ea_), (%s)%s, __ATOMIC_SEQ_CST); }' % (ea, UT[size], UT[size], rd64(o[0]))]
     def i_ldar(self, fc, a, o): return self._ldacq(o, width(o[0]))
     def i_ldarb(self, fc, a, o): return self._ldacq(o, 8)
     def i_ldarh(self, fc, a, o): return self._ldacq(o, 16)
