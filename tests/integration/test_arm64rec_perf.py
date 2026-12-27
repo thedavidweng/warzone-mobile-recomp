@@ -396,7 +396,7 @@ class TestBuildO3NativeAndPgo(unittest.TestCase):
         self.assertEqual(build_wzm.resolve_pgo_flags(), ([], [], ""))
         self.assertEqual(
             build_wzm.resolve_pgo_flags(pgo_gen=True),
-            (["-fprofile-instr-generate"], ["-fprofile-instr-generate"], "pgo-gen"),
+            (["-fprofile-instr-generate", "-DWZM_PGO_GEN"], ["-fprofile-instr-generate"], "pgo-gen"),
         )
         with self.assertRaises(ValueError):
             build_wzm.resolve_pgo_flags(pgo_gen=True, pgo_use="some.profdata")

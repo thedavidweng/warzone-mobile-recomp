@@ -229,7 +229,7 @@ def resolve_pgo_flags(pgo_gen=False, pgo_use=""):
     if pgo_gen and pgo_use:
         raise ValueError("--pgo-gen and --pgo-use are mutually exclusive")
     if pgo_gen:
-        return ["-fprofile-instr-generate"], ["-fprofile-instr-generate"], "pgo-gen"
+        return ["-fprofile-instr-generate", "-DWZM_PGO_GEN"], ["-fprofile-instr-generate"], "pgo-gen"
     if pgo_use:
         prof = os.path.abspath(pgo_use)
         if not os.path.isfile(prof):

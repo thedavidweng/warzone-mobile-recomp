@@ -1316,7 +1316,7 @@ static DWORD WINAPI bg_prof_thread(LPVOID a) { (void)a; rt_dump_threads(); rt_sa
 void rt_bg_minute(void) { if (InterlockedExchange(&bg_busy_min, 1) == 0) { HANDLE t = CreateThread(NULL, 0, bg_minute_thread, NULL, 0, NULL); if (t) CloseHandle(t); else bg_busy_min = 0; } }
 void rt_bg_profile(void) { if (InterlockedExchange(&bg_busy_prof, 1) == 0) { HANDLE t = CreateThread(NULL, 0, bg_prof_thread, NULL, 0, NULL); if (t) CloseHandle(t); else bg_busy_prof = 0; } }
 #else
-void rt_bg_minute(void) { extern void rt_pcache_save(void); rt_pcache_save(); }
+void rt_bg_minute(void) { extern void rt_pcache_save(void); extern void rt_pgo_flush(const char *); rt_pcache_save(); rt_pgo_flush("every minute"); }
 void rt_bg_profile(void) { rt_dump_threads(); rt_sample_threads(1000); }
 #endif
 /* [device] lines at the top of wzm_log.txt (2026-12-05): what the PC is, so a bug report shows the CPU, GPU, RAM,
