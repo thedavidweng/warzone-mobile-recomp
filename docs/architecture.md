@@ -61,17 +61,18 @@ When the runtime needs something from the target, it calls a weak function decla
 | Files and network | `shims_io.c`, `cdn_agg.h`, `wzmnet.c` | The local content server, missing-file downloads, and [LAN traffic](lan.md) |
 | Android | `jni.c`, `jni_table.c`, `shims_android.c` | The Java side of the app |
 | Window and input | `shims_window.c`, `shims_window_sdl.inc` | Win32 on Windows, SDL2 on macOS and Linux. Mouse and keyboard act as a virtual controller |
-| Graphics | `shims_vulkan.c`, `astc_decode.cpp`, `fsr/`, `fsr4.c` | Sits between the game and the Vulkan driver: swapchain, render scale, upscaling, ASTC decoding where the GPU lacks it |
+| Graphics | `shims_vulkan.c`, `pso_async.c`, `astc_decode.cpp`, `fsr/`, `fsr4.c` | Sits between the game and the Vulkan driver: swapchain, render scale, upscaling, ASTC decoding where the GPU lacks it |
 | Settings and overlay | `settings.c`, `gfx_settings.c`, `overlay_vk.c` | `wzm_settings.ini`, and the `F10` menu and performance display, drawn just before `vkQueuePresentKHR` |
 | Sound | `shims_audio.c` | |
 
 ### Vulkan on macOS
 
-MoltenVK needs help with three things:
+MoltenVK needs help with four things:
 
 - **Descriptor limits.** The engine picks its fully bindless layout only if the limits are high enough, so the runtime reports those of Metal Tier 2 argument buffers (`maxDescriptorSetSampledImages = 500000`).
 - **Unbounded arrays.** Each descriptor `OpTypeRuntimeArray` in the shaders is rewritten to an `OpTypeArray` with the size the game declared in `vkCreateDescriptorSetLayout`. That is `137216` for binding 306 in 4.5.2 and `208896` for binding 294 in 3.10. Windows and Linux use unbounded arrays directly.
 - **Color format.** The swapchain offers `VK_FORMAT_R8G8B8A8_UNORM` and copies it to `BGRA8` on an opaque `CAMetalLayer`, which has to be created on the main thread.
+- **Pipeline creation.** MoltenVK compiles shaders while it holds the lock of the pipeline cache, so the game's worker threads and the frame wait for each other. `pso_async.c` compiles with separate caches and merges them. If the frame itself needs a new pipeline that tests or writes depth, its draws are left out until a background thread has built it. Other pipelines, such as full-screen passes, still make the frame wait, because their result may be used in later frames.
 
 ## `targets/4.5.2/`
 

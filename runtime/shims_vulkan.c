@@ -21,6 +21,7 @@
 #endif
 #include "rt_dev.h"
 #include "overlay_vk.h"
+#include "pso_async.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -477,10 +478,17 @@ static void tr_frame(void) {   /* called at every present */
     } else if (rt_trace_request) { rt_trace_request = 0; pthread_mutex_lock(&tr_mu); tr_n = 0; pthread_mutex_unlock(&tr_mu); trace_on = 1; }
 }
 static __thread uint64_t tl_pipe;
+#ifdef __APPLE__
+static __thread int tl_records;   /* this thread records render passes: it must not wait for a compiler */
+static int pso_bind(uint64_t cmd, uint64_t *pipe); static int pso_skip_draw(uint64_t cmd);
+#endif
 /* [debug] skip_rp = n (live): the draws of the n-th render pass begun in a frame are skipped (n as listed by the
  * trace; -1 = off). Its target then keeps its old content. */
 static __thread uint64_t tl_mbg_cmd, tl_mbg_rp, tl_mbg_fb; static __thread uint32_t tl_mbg_area[4];
 static void h_begin_rp(Ctx *c) {
+#ifdef __APPLE__
+    tl_records = 1;
+#endif
     tl_mbg_cmd = c->x[0]; tl_mbg_rp = ld64(A(1) + 16); tl_mbg_fb = ld64(A(1) + 24); memcpy(tl_mbg_area, (const void *)(uintptr_t)(A(1) + 32), 16);
     tl_rp_cmd = c->x[0]; tl_rp_idx = __atomic_fetch_add(&rp_index, 1, __ATOMIC_RELAXED);   /* vkCmdBeginRenderPass / 2 (cmd, VkRenderPassBeginInfo: renderPass 16, framebuffer 24, renderArea 32) */
     if (trace_on) { uint64_t rp = ld64(A(1) + 16); tr_add(c->x[0], 1, rp, rp_zfmt(rp) | ((uint32_t)tl_rp_idx << 16), ld32(A(1) + 40), ld32(A(1) + 44), 0); }
@@ -499,6 +507,9 @@ static void h_begin_rendering(Ctx *c) {   /* vkCmdBeginRendering (cmd, VkRenderi
 }
 static void h_end_rp(Ctx *c) { uint64_t cmd = c->x[0]; if (trace_on) tr_add(cmd, 3, 0, 0, 0, 0, 0); h_generic(c); mbg_after_end(cmd); fx_end(cmd); }   /* (h_generic leaves the return value in x0) */
 static void h_draw(Ctx *c) {   /* vkCmdDraw*, first argument = command buffer */
+#ifdef __APPLE__
+    if (pso_skip_draw(c->x[0])) return;
+#endif
     if (trace_on) { const char *nm = ENT()->name; int ind = strstr(nm, "Indirect") != NULL;
                     tr_add(c->x[0], 2, tl_cmd == c->x[0] ? tl_pipe : 0, tl_cmd == c->x[0] ? tl_pflags : 0, 0, 0, ind ? 0 : (uint32_t)c->x[1] * (unsigned long long)(uint32_t)c->x[2]); }
     skip_tune();
@@ -575,6 +586,9 @@ static float clamp_fix(float cl) { return clamp_fix_v && cl == 0.0f ? 0.0f : cl;
 static long long bias_binds;
 static void trk_compute_pipe(uint64_t cmd, uint64_t pipe);
 static void h_bind_pipeline(Ctx *c) {   /* (commandBuffer, pipelineBindPoint, pipeline) */
+#ifdef __APPLE__
+    if ((uint32_t)c->x[1] == 0 && !pso_bind(c->x[0], &c->x[2])) return;
+#endif
     ((void (*)(uint64_t, uint32_t, uint64_t))ENT()->host)(c->x[0], (uint32_t)c->x[1], c->x[2]);
     if ((uint32_t)c->x[1] == 1) trk_compute_pipe(c->x[0], c->x[2]);
     if ((uint32_t)c->x[1] == 1) fx_bind_note(c->x[0], c->x[2]);   /* [fsr4] */
@@ -743,7 +757,8 @@ static void h_create_instance(Ctx *c) {
     int32_t  mvk_sem_style    = (int32_t)env_int_mvk  ("WZM_MVK_SEMAPHORE_STYLE", "MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE",             1);
     int32_t  mvk_prefill      = (int32_t)env_int_mvk  ("WZM_MVK_PREFILL",         "MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS",          0);
     uint32_t mvk_tex1d_as_2d  = (uint32_t)(env_int_mvk("WZM_MVK_TEX1D_AS_2D",     "MVK_CONFIG_TEXTURE_1D_AS_2D",                       1) != 0);
-    MvkLayerSetting mvk_settings[7] = {
+    int32_t  mvk_compress     = 3;   /* LZ4: the pipeline cache holds the Metal source of every shader, uncompressed it reaches 500 MB */
+    MvkLayerSetting mvk_settings[8] = {
         { "MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS",               VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &mvk_sync_submits },
         { "MoltenVK", "MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION",  VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &mvk_max_compile  },
         { "MoltenVK", "MVK_CONFIG_FAST_MATH_ENABLED",                       VK_LAYER_SETTING_TYPE_INT32_EXT,  1, &mvk_fast_math    },
@@ -751,8 +766,9 @@ static void h_create_instance(Ctx *c) {
         { "MoltenVK", "MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE",              VK_LAYER_SETTING_TYPE_INT32_EXT,  1, &mvk_sem_style    },
         { "MoltenVK", "MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS",           VK_LAYER_SETTING_TYPE_INT32_EXT,  1, &mvk_prefill      },
         { "MoltenVK", "MVK_CONFIG_TEXTURE_1D_AS_2D",                        VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &mvk_tex1d_as_2d  },
+        { "MoltenVK", "MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM",            VK_LAYER_SETTING_TYPE_INT32_EXT,  1, &mvk_compress     },
     };
-    MvkLayerSettingsCI mvk_lsci = { ST_LAYER_SETTINGS_CREATE_INFO_EXT, NULL, 7, mvk_settings };
+    MvkLayerSettingsCI mvk_lsci = { ST_LAYER_SETTINGS_CREATE_INFO_EXT, NULL, 8, mvk_settings };
     int use_mvk_ls = env_int_def("WZM_MVK_LAYER_SETTINGS", 1) && host_has_instance_ext("VK_EXT_layer_settings");
     if (use_mvk_ls) {
         int has_ls = 0; for (uint32_t i = 0; i < ke; i++) if (!strcmp(ne2[i], "VK_EXT_layer_settings")) has_ls = 1;
@@ -797,6 +813,9 @@ static void mask_bools(Patches *ps, uint64_t guest, const uint32_t *have, int n,
         }
     }
 }
+#ifdef __APPLE__
+static void pso_init(void *dev);
+#endif
 static void *last_phys;      /* physical device of the device the game created (it makes one) */
 static int dev_aniso_ok;     /* samplerAnisotropy enabled on the device */
 /* vkCreateSampler: [graphics] anisotropy = 2..16 turns anisotropic filtering on for the game's filtered samplers
@@ -862,16 +881,18 @@ static void h_create_device(Ctx *c) {
     /* extensions */
     uint32_t cnt = 0; enumx(phys, NULL, &cnt, NULL);
     char *have = calloc(cnt ? cnt : 1, EXT_PROPS_SIZE); enumx(phys, NULL, &cnt, have);
-    uint32_t ne = *(uint32_t *)(ci + 48), ke = 0; const char **en = *(const char ***)(ci + 56), **ne2 = calloc(ne + 2, sizeof *ne2);
+    uint32_t ne = *(uint32_t *)(ci + 48), ke = 0; const char **en = *(const char ***)(ci + 56), **ne2 = calloc(ne + 3, sizeof *ne2);
     for (uint32_t i = 0; i < ne; i++) {
         int ok = 0; for (uint32_t j = 0; j < cnt; j++) if (!strcmp(have + j * EXT_PROPS_SIZE, en[i])) ok = 1;
         if (ok) ne2[ke++] = en[i]; else fprintf(stderr, "[vk] device extension %s not supported by this GPU: skipped\n", en[i]);
     }
 #ifdef __APPLE__
-    { int has_ps = 0, req_ps = 0;
-      for (uint32_t j = 0; j < cnt; j++) if (!strcmp(have + j * EXT_PROPS_SIZE, "VK_KHR_portability_subset")) has_ps = 1;
+    { int has_ps = 0, req_ps = 0, has_cc = 0;
+      for (uint32_t j = 0; j < cnt; j++) { if (!strcmp(have + j * EXT_PROPS_SIZE, "VK_KHR_portability_subset")) has_ps = 1; if (!strcmp(have + j * EXT_PROPS_SIZE, "VK_EXT_pipeline_creation_cache_control")) has_cc = 1; }
       for (uint32_t i = 0; i < ke; i++) if (!strcmp(ne2[i], "VK_KHR_portability_subset")) req_ps = 1;
-      if (has_ps && !req_ps) ne2[ke++] = "VK_KHR_portability_subset"; }
+      if (has_ps && !req_ps) ne2[ke++] = "VK_KHR_portability_subset";
+      if (!has_cc) { fprintf(stderr, "[vk] this MoltenVK is too old: it has no VK_EXT_pipeline_creation_cache_control. Update it with: brew upgrade molten-vk\n"); extern void rt_log_flush(void); rt_log_flush(); _exit(1); }
+      ne2[ke++] = "VK_EXT_pipeline_creation_cache_control"; }
 #endif
     { int dbc = 0; for (uint32_t j = 0; j < cnt; j++) if (!strcmp(have + j * EXT_PROPS_SIZE, "VK_EXT_depth_bias_control")) dbc = 1;
       fprintf(stderr, "[vk] GPU %s VK_EXT_depth_bias_control\n", dbc ? "has" : "does not have"); }
@@ -928,10 +949,17 @@ static void h_create_device(Ctx *c) {
         if (!done) { memset(fcopy, 0, sizeof fcopy); ((uint32_t *)fcopy)[19] = 1; *(uint64_t *)(ci + 64) = (uint64_t)(uintptr_t)fcopy; }
         dev_aniso_ok = 1;
     }
+#ifdef __APPLE__
+    struct { int32_t st; uint64_t next; uint32_t on; } cache_control = { 1000297000, *(uint64_t *)(ci + 8), 1 };   /* VkPhysicalDevicePipelineCreationCacheControlFeatures, for build_pipelines */
+    *(uint64_t *)(ci + 8) = (uint64_t)(uintptr_t)&cache_control;
+#endif
     if (A(2)) fprintf(stderr, "[vk] vkCreateDevice: guest allocation callbacks replaced by the driver's own\n");
     VkResult r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(phys, ci, NULL, P(3));
     if (r == 0) {
         last_phys = phys; last_device = (void *)(uintptr_t)ld64(A(3));
+#ifdef __APPLE__
+        pso_init(last_device);
+#endif
         if (probe_done) {   /* the boot memory probe assumed physical device 0 */
             static uint8_t pp[1024]; ((void (*)(void *, void *))get_export("vkGetPhysicalDeviceProperties"))(phys, pp);
             if (*(uint32_t *)(pp + 8) != probe_vendor || *(uint32_t *)(pp + 12) != probe_devid)
@@ -2902,7 +2930,7 @@ static void mbg_after_end(uint64_t cmd) {   /* right after the game's vkCmdEndRe
     if (mbg_draws++ < 3) { fprintf(stderr, "[menubg] picture drawn behind the scene (depth %g, gain %g, area %ux%u)\n", mbg_z, mbg_gain, tl_mbg_area[2], tl_mbg_area[3]); fflush(stderr); }
 }
 /* graphics state of the game's command buffer, put back after our draw */
-typedef struct { uint64_t gpipe; TrkSets gsb[8]; int ngsb; float vp[6]; int has_vp; uint32_t sc[4]; int has_sc; } TrkG;
+typedef struct { uint64_t gpipe; TrkSets gsb[8]; int ngsb; float vp[6]; int has_vp; uint32_t sc[4]; int has_sc; int pso_pending; } TrkG;
 static HMap m_trkg;
 static TrkG *trkg_get(uint64_t cmd) {
     static __thread uint64_t lc; static __thread TrkG *lt;
@@ -3198,6 +3226,9 @@ void rt_astc_report(char *b, size_t n) {
 static void h_get_swapchain_images(Ctx *c); static void h_destroy_swapchain(Ctx *c); static void h_get_device_queue(Ctx *c);
 static void h_get_device_queue2(Ctx *c); static void h_queue_present(Ctx *c);
 static void h_create_pipeline_cache(Ctx *c); static void h_destroy_pipeline_cache(Ctx *c); static void h_create_pipelines(Ctx *c);
+#ifdef __APPLE__
+static void h_pipeline_cache_data(Ctx *c); static void h_destroy_pipeline(Ctx *c); static void h_destroy_pso_input(Ctx *c);
+#endif
 /* ======================= invariant vertex positions =======================
  * The game draws characters in passes that must land on exactly the same depth (a depth-only pass, then material and
  * overlay passes testing EQUAL / LESS_OR_EQUAL against it). Each pass has its own vertex shader; phone compilers happen
@@ -3750,6 +3781,10 @@ static void (*astc_handler(const char *name))(Ctx *) {
         {"vkGetPhysicalDeviceProperties2", h_get_phys_props2}, {"vkGetPhysicalDeviceProperties2KHR", h_get_phys_props2},
         {"vkCreatePipelineCache", h_create_pipeline_cache}, {"vkDestroyPipelineCache", h_destroy_pipeline_cache},
         {"vkCreateGraphicsPipelines", h_create_pipelines}, {"vkCreateComputePipelines", h_create_pipelines},
+#ifdef __APPLE__
+        {"vkGetPipelineCacheData", h_pipeline_cache_data}, {"vkDestroyPipeline", h_destroy_pipeline},
+        {"vkDestroyShaderModule", h_destroy_pso_input}, {"vkDestroyPipelineLayout", h_destroy_pso_input}, {"vkDestroyRenderPass", h_destroy_pso_input},
+#endif
         {"vkCmdDispatch", h_fx_dispatch},   /* [fsr4] */
         {NULL, NULL} };
     for (int i = 0; P2[i].n; i++) if (!strcmp(P2[i].n, name)) return P2[i].h;
@@ -4365,12 +4400,21 @@ static uint64_t g_pcache; static void *g_pcache_dev;
 static uint64_t game_caches[16]; static void *game_cache_devs[16]; static int ngame_caches;
 static long long pl_count; static double pl_secs; static size_t pc_loaded, game_pc_loaded;
 static int pcache_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("WZM_PIPELINE_CACHE"); on = e ? strcmp(e, "0") != 0 : atoi(rt_setting("graphics", "pipeline_cache", "1")) != 0; } return on; }
+#ifdef __APPLE__
+static void pso_init(void *dev) {
+    PsoDriver d = { VKF("vkCreatePipelineCache"), VKF("vkMergePipelineCaches"), VKF("vkCreateGraphicsPipelines"), VKF("vkCreateComputePipelines"), VKF("vkDestroyPipelineCache"), VKF("vkDestroyPipeline") };
+    rt_pso_init(dev, &d);
+}
+#define CACHE_FLAGS PSO_CACHE_MERGE_SYNC
+#else
+#define CACHE_FLAGS 0u
+#endif
 static uint64_t pcache_get(void *dev) {   /* vk_mu held */
     if (g_pcache || !pcache_on() || !dev) return g_pcache;
     FILE *f = fopen("pipeline_cache.bin", "rb"); void *data = NULL; size_t n = 0;
     if (f) { fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET); if (L > 0) { data = malloc((size_t)L); n = fread(data, 1, (size_t)L, f); } fclose(f); }
     /* VkPipelineCacheCreateInfo: sType 17, pNext, flags 16, initialDataSize 24, pInitialData 32 (40 bytes) */
-    uint8_t ci[40]; memset(ci, 0, sizeof ci); *(int32_t *)ci = 17; *(uint64_t *)(ci + 24) = n; *(uint64_t *)(ci + 32) = (uint64_t)(uintptr_t)data;
+    uint8_t ci[40]; memset(ci, 0, sizeof ci); *(int32_t *)ci = 17; *(uint32_t *)(ci + 16) = CACHE_FLAGS; *(uint64_t *)(ci + 24) = n; *(uint64_t *)(ci + 32) = (uint64_t)(uintptr_t)data;
     VkResult r = ((VkResult (*)(void *, void *, void *, uint64_t *))VKF("vkCreatePipelineCache"))(dev, ci, NULL, &g_pcache);
     if (r != 0 && n) {
         fprintf(stderr, "[pcache] vkCreatePipelineCache with %zu KB from pipeline_cache.bin failed (%d), retrying empty\n", n >> 10, (int)r);
@@ -4384,38 +4428,40 @@ static uint64_t pcache_get(void *dev) {   /* vk_mu held */
     fprintf(stderr, "[pcache] pipeline cache %s (%zu KB from pipeline_cache.bin)\n", n ? "loaded" : "started empty", n >> 10);
     return g_pcache;
 }
-void rt_pcache_save(void) {
-    /* nothing new since the last save: skip (reading the whole cache back holds vk_mu, which the render thread needs) */
+static pthread_mutex_t pc_save_mu = PTHREAD_MUTEX_INITIALIZER;   /* one save at a time, and none of a cache that is being destroyed. Not vk_mu: reading the whole cache back takes long and the render thread needs that one */
+static void *pcache_read(void *dev, uint64_t cache, size_t *n) {   /* the whole cache, or NULL; the caller frees it */
+    VkResult (*get)(void *, uint64_t, size_t *, void *) = (VkResult (*)(void *, uint64_t, size_t *, void *))VKF("vkGetPipelineCacheData");
+    void *data = NULL; VkResult r;
+    do {
+        free(data); data = NULL;
+        if ((r = get(dev, cache, n, NULL)) == 0) { data = malloc(*n); r = get(dev, cache, n, data); }
+    } while (r == 5);   /* VK_INCOMPLETE: it grew between the two calls */
+    if (r) { free(data); data = NULL; }
+    return data;
+}
+static void pl_refresh(void) {   /* fr_mu held; deferred builds finish outside h_create_pipelines */
+#ifdef __APPLE__
+    pl_count = rt_pso_built(&pl_secs);
+#endif
+}
+static void pcache_save(void) {
     if (!pcache_on()) return;
-    static long long saved_pl = -1; if (pl_count == saved_pl) return;
+    pthread_mutex_lock(&fr_mu); pl_refresh(); pthread_mutex_unlock(&fr_mu);
+    static long long saved_pl = -1; if (pl_count == saved_pl) return;   /* nothing new since the last save */
+#ifdef __APPLE__
+    if (rt_pso_loading()) return;   /* the file has more in it than the cache so far */
+#endif
     pthread_mutex_lock(&vk_mu);
-    uint64_t target = g_pcache;
-    void *target_dev = g_pcache_dev;
-    /* When the game created an empty VkPipelineCache (no pipeline_cache.psob on disk), persist it to pipeline_cache.bin. */
-    if (!target && !game_pc_loaded && ngame_caches > 0) {
-        target = game_caches[0];
-        target_dev = game_cache_devs[0];
-    }
-    if (!target || !target_dev) { pthread_mutex_unlock(&vk_mu); return; }
-    long long cur_pl = pl_count;
-    size_t n = 0; void *data = NULL;
-    int got = 0;
-    typedef VkResult (*PFN_GD)(void *, uint64_t, size_t *, void *);
-    PFN_GD get_data = (PFN_GD)VKF("vkGetPipelineCacheData");
-    if (get_data && get_data(target_dev, target, &n, NULL) == 0) {
-        if (n == 0) {
-            got = 1;
-        } else {
-            data = malloc(n);
-            if (data && get_data(target_dev, target, &n, data) == 0) {
-                got = 1;
-            } else {
-                n = 0;
-            }
-        }
-    }
+    uint64_t target = ngame_caches ? game_caches[0] : g_pcache;
+    void *target_dev = ngame_caches ? game_cache_devs[0] : g_pcache_dev;
     pthread_mutex_unlock(&vk_mu);
-    if (!got) { free(data); return; }
+    if (!target) return;
+    long long cur_pl = pl_count;
+#ifdef __APPLE__
+    rt_pso_collect(target);
+#endif
+    size_t n = 0; void *data = pcache_read(target_dev, target, &n);
+    if (!data) return;
     static size_t last_saved;
     int persisted = 1;
     if (n && n != last_saved) {
@@ -4441,59 +4487,59 @@ void rt_pcache_save(void) {
     free(data);
     if (persisted) saved_pl = cur_pl;
 }
+void rt_pcache_save(void) { pthread_mutex_lock(&pc_save_mu); pcache_save(); pthread_mutex_unlock(&pc_save_mu); }
 static const char *game_pc_state = "not requested";
 const char *rt_pcache_game_state(void) { return __atomic_load_n(&game_pc_state, __ATOMIC_ACQUIRE); }
+/* A cache file or the game's own copy is only useful if this driver wrote it (VkPipelineCacheHeaderVersionOne). */
+static int pcache_fits(const uint8_t *d, size_t n) {
+    static uint8_t pp[1024];   /* VkPhysicalDeviceProperties: vendorID 8, deviceID 12, pipelineCacheUUID 276 */
+    ((void (*)(void *, void *))get_export("vkGetPhysicalDeviceProperties"))(last_phys, pp);
+    return n > 32 && !memcmp(d + 8, pp + 8, 8) && !memcmp(d + 16, pp + 276, 16);
+}
+/* The game writes its own copy (pipeline_cache.psob) rarely, so pipeline_cache.bin usually knows more: the larger one
+ * of those that fit is used. */
 static void h_create_pipeline_cache(Ctx *c) {   /* (device, pCreateInfo, pAllocator, pCache) */
-    uint64_t init_sz = ld64(A(1) + 24);
-    void *fallback_data = NULL; size_t fallback_sz = 0;
+    uint8_t ci[40]; memcpy(ci, P(1), 40); *(uint32_t *)(ci + 16) |= CACHE_FLAGS;
+    size_t own = *(uint64_t *)(ci + 24), n = 0; const uint8_t *own_data = *(const uint8_t **)(ci + 32);
     __atomic_store_n(&game_pc_state, "in vkCreatePipelineCache", __ATOMIC_RELEASE);
-    VkResult r;
-    if (init_sz == 0 && pcache_on()) {
-        FILE *f = fopen("pipeline_cache.bin", "rb");
-        if (f) {
-            fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET);
-            if (L > 0) { fallback_data = malloc((size_t)L); if (fallback_data) fallback_sz = fread(fallback_data, 1, (size_t)L, f); }
-            fclose(f);
-        }
+    fprintf(stderr, "[pcache] the game creates a pipeline cache (%zu bytes of its own data)\n", own);
+    if (own && !pcache_fits(own_data, own)) { fprintf(stderr, "[pcache] the game's data is from another driver or system version: not used\n"); own = 0; }
+    uint8_t *data = NULL;
+    FILE *f = pcache_on() ? fopen("pipeline_cache.bin", "rb") : NULL;
+    if (f) {
+        fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET);
+        if (L > 0) { data = malloc((size_t)L); n = fread(data, 1, (size_t)L, f); }
+        fclose(f);
+        if (!pcache_fits(data, n)) { fprintf(stderr, "[pcache] pipeline_cache.bin is from another driver or system version: not used\n"); n = 0; }
     }
-    if (fallback_sz > 0) {
-        uint8_t ci[40]; memcpy(ci, P(1), 40);
-        *(uint64_t *)(ci + 24) = fallback_sz; *(uint64_t *)(ci + 32) = (uint64_t)(uintptr_t)fallback_data;
-        r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), ci, NULL, P(3));
-        if (r == 0) {
-            pc_loaded = fallback_sz;
-            fprintf(stderr, "[pcache] seeded empty game pipeline cache from pipeline_cache.bin (%zu KB)\n", fallback_sz >> 10);
-        } else {
-            fprintf(stderr, "[pcache] seeding game cache from pipeline_cache.bin failed (%d), retrying empty\n", (int)r);
-            r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), P(1), NULL, P(3));
-        }
-        free(fallback_data);
-    } else {
-        free(fallback_data);
-        r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), P(1), NULL, P(3));
-    }
-    if (r != 0) fprintf(stderr, "[pcache] the game's vkCreatePipelineCache failed (%d) with %llu bytes of its own data\n", (int)r, (unsigned long long)init_sz);
-    if (r != 0 && init_sz > 0) {
-        uint8_t ci[40]; memcpy(ci, P(1), 40);
-        *(uint64_t *)(ci + 24) = 0; *(uint64_t *)(ci + 32) = 0;
-        r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), ci, NULL, P(3));
-        if (r == 0) {
-            fprintf(stderr, "[pcache] corrupt guest pipeline cache (%llu bytes) ignored -> created fresh cache\n", (unsigned long long)init_sz);
-            init_sz = 0;
-        } else fprintf(stderr, "[pcache] the empty-cache retry failed too (%d)\n", (int)r);
-    }
+    if (n > own) game_pc_loaded = 0, pc_loaded = n;
+    else { game_pc_loaded = own; free(data); data = NULL; if (own) { data = malloc(own); memcpy(data, own_data, own); } n = own; }
+#ifdef __APPLE__
+    *(uint64_t *)(ci + 24) = 0; *(uint64_t *)(ci + 32) = 0;   /* filled in the background by rt_pso_load */
+#else
+    *(uint64_t *)(ci + 24) = n; *(uint64_t *)(ci + 32) = (uint64_t)(uintptr_t)data;
+#endif
+    VkResult r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), ci, NULL, P(3));
+    if (r != 0) fprintf(stderr, "[pcache] vkCreatePipelineCache failed (%d) with %zu KB\n", (int)r, n >> 10);
     __atomic_store_n(&game_pc_state, r == 0 ? "created" : "failed", __ATOMIC_RELEASE);
+#ifdef __APPLE__
+    if (r == 0 && n) { rt_pso_load(ld64(A(3)), data, n); data = NULL; }
+#endif
+    free(data);
     if (r == 0) {
         pthread_mutex_lock(&vk_mu);
         if (ngame_caches < 16) { game_caches[ngame_caches] = ld64(A(3)); game_cache_devs[ngame_caches] = P(0); ngame_caches++; }
-        if (init_sz > game_pc_loaded) game_pc_loaded = (size_t)init_sz;
         pthread_mutex_unlock(&vk_mu);
-        fprintf(stderr, "[pcache] the game created a pipeline cache (%llu bytes of its own data)\n", (unsigned long long)init_sz);
+        if (n) fprintf(stderr, "[pcache] %zu KB of cached shaders from %s\n", n >> 10, game_pc_loaded ? "the game's own file" : "pipeline_cache.bin");
     }
     RET(r);
 }
 static void h_destroy_pipeline_cache(Ctx *c) {   /* (device, cache, pAllocator) */
-    rt_pcache_save();                               /* persist fallback cache while it still exists */
+#ifdef __APPLE__
+    rt_pso_drain();
+#endif
+    pthread_mutex_lock(&pc_save_mu);
+    pcache_save();                               /* while the cache still exists */
     pthread_mutex_lock(&vk_mu);
     for (int i = 0; i < ngame_caches; i++) if (game_caches[i] == A(1)) {
         game_caches[i] = game_caches[--ngame_caches];
@@ -4502,6 +4548,7 @@ static void h_destroy_pipeline_cache(Ctx *c) {   /* (device, cache, pAllocator) 
     }
     pthread_mutex_unlock(&vk_mu);
     ((void (*)(void *, uint64_t, void *))ENT()->host)(P(0), A(1), NULL);
+    pthread_mutex_unlock(&pc_save_mu);
 }
 /* diagnostics: vertex attribute formats the GPU cannot fetch from vertex buffers (mobile drivers accept some packed /
  * 3-component formats that desktop GPUs do not: such attributes read garbage) */
@@ -4565,6 +4612,56 @@ void rt_dynstate_report(void) {
     pthread_mutex_unlock(&vk_mu); fflush(stderr);
 }
 
+typedef struct { uint32_t flags, zfmt; int on; float c, cl, s; } PipeNote;   /* what the tables above keep of a graphics pipeline */
+static PipeNote pipe_note_of(const uint8_t *ci, const BiasEnt *li) {
+    uint64_t rp = *(const uint64_t *)(ci + 112); uint32_t zf = rp ? rp_zfmt(rp) : 0;
+    if (!rp) for (uint64_t nd = *(const uint64_t *)(ci + 8); nd; nd = ld64(nd + 8)) if (ld32(nd) == 1000044002u) { zf = ld32(nd + 32); break; }   /* VkPipelineRenderingCreateInfo */
+    PipeNote pn = { pipe_flags(ci), zf, 0, 0, 0, 0 };
+    if (li) { pn.on = li->on; pn.c = li->c; pn.cl = li->cl; pn.s = li->s; }
+    return pn;
+}
+static void pipe_note(uint64_t pipe, const void *note) {   /* a reused handle must not keep an old pipeline's bias */
+    const PipeNote *pn = note;
+    pipe_tab_flags(pipe, pn->flags, pn->zfmt); bias_tab_put(pipe, pn->on, pn->c, pn->cl, pn->s);
+}
+#ifdef __APPLE__
+static long long pl_deferred, pl_late_draws; static double pl_rec_secs, pl_rec_max;
+/* Which pipelines may appear late: those of scene geometry (depth test or depth write). A full-screen pass has neither,
+ * and leaving it out would lose the whole picture. */
+static int pso_may_wait(const PipeNote *pn) { return tl_records && (pn->flags & (PF_DTEST | PF_DWRITE)); }
+/* The recording thread waits for quick builds up to 8 ms per frame. */
+static double pso_wait_left(double spent) {
+    extern long long rt_vk_frames_total(void);
+    static __thread long long frame = -1; static __thread double left; long long f = rt_vk_frames_total();
+    if (f != frame) { frame = f; left = 0.008; }
+    left -= spent; return left;
+}
+static int pso_bind(uint64_t cmd, uint64_t *pipe) {   /* 0 = not built yet: the draws that follow are left out */
+    TrkG *t = trkg_get(cmd); uint64_t real = rt_pso_resolve(*pipe);
+    t->pso_pending = !real; *pipe = real;
+    return real != 0;
+}
+static int pso_skip_draw(uint64_t cmd) {
+    if (!pl_deferred || !trkg_get(cmd)->pso_pending) return 0;
+    __atomic_fetch_add(&pl_late_draws, 1, __ATOMIC_RELAXED); return 1;
+}
+static void h_destroy_pipeline(Ctx *c) { rt_pso_destroy(A(1)); }
+static void h_destroy_pso_input(Ctx *c) { PsoDestroyFn fn = (PsoDestroyFn)ENT()->host; if (!rt_pso_hold(fn, A(1))) fn(P(0), A(1), NULL); }
+/* (device, cache, pDataSize, pData): the game asks for the size, then for the data. Both answers come from one copy:
+ * the cache may grow in between, and MoltenVK crashes when it loads a file that was cut off. */
+static void h_pipeline_cache_data(Ctx *c) {
+    static void *copy; static size_t copy_n; static uint64_t copy_of; size_t *n = P(2); VkResult r;
+    pthread_mutex_lock(&pc_save_mu);
+    if (!A(3)) {
+        rt_pso_collect(A(1)); free(copy); copy = pcache_read(P(0), A(1), &copy_n); copy_of = A(1);
+        *n = copy ? copy_n : 0; r = copy ? 0 : -1;   /* VK_ERROR_OUT_OF_HOST_MEMORY */
+    } else if (copy && copy_of == A(1) && *n >= copy_n) {
+        memcpy(P(3), copy, copy_n); *n = copy_n; free(copy); copy = NULL; r = 0;
+    } else r = ((VkResult (*)(void *, uint64_t, void *, void *))ENT()->host)(P(0), A(1), n, P(3));
+    pthread_mutex_unlock(&pc_save_mu);
+    RET(r);
+}
+#endif
 static void h_create_pipelines(Ctx *c) {   /* (device, cache, count, pCreateInfos, pAllocator, pPipelines) */
     vtx_formats_check((const uint8_t *)P(3), (uint32_t)A(2));
     /* Depth bias of graphics pipelines: the game's biases are static pipeline state (VK_DYNAMIC_STATE_DEPTH_BIAS = 3 is
@@ -4630,10 +4727,25 @@ static void h_create_pipelines(Ctx *c) {   /* (device, cache, count, pCreateInfo
         }
     }
     uint64_t cache = A(1);
-    if (!cache) { pthread_mutex_lock(&vk_mu); cache = pcache_get(P(0)); pthread_mutex_unlock(&vk_mu); }
+    if (!cache) { pthread_mutex_lock(&vk_mu); cache = ngame_caches ? game_caches[0] : pcache_get(P(0)); pthread_mutex_unlock(&vk_mu); }
     double t0 = mono();
-    VkResult r = ((VkResult (*)(void *, uint64_t, uint32_t, void *, void *, void *))ENT()->host)(P(0), cache, npl, cis ? (void *)cis : P(3), NULL, P(5));
+    const uint8_t *cip = cis ? cis : (const uint8_t *)P(3);
+#ifdef __APPLE__
+    VkResult r = 0;
+    for (uint32_t k = 0; k < npl; k++) {
+        uint64_t *out = (uint64_t *)P(5) + k; *out = 0;
+        if (gfx) {
+            PipeNote pn = pipe_note_of((const uint8_t *)P(3) + 144ull * k, li ? &li[k] : NULL); uint8_t note[PSO_NOTE_SIZE] = {0}; memcpy(note, &pn, sizeof pn);
+            if (pso_may_wait(&pn)) { double w0 = mono(); *out = rt_pso_defer(cache, cip + 144ull * k, pso_wait_left(0), pipe_note, note); pso_wait_left(mono() - w0); }
+            if (*out) { __atomic_fetch_add(&pl_deferred, 1, __ATOMIC_RELAXED); continue; }
+        }
+        VkResult r1 = rt_pso_build(cache, gfx, 1, cip + (gfx ? 144ull : 96ull) * k, out, tl_records ? 2 : 0); if (r1) r = r1;
+    }
+    if (tl_records) { double w = mono() - t0; pthread_mutex_lock(&fr_mu); pl_rec_secs += w; if (w > pl_rec_max) pl_rec_max = w; pthread_mutex_unlock(&fr_mu); }
+#else
+    VkResult r = ((VkResult (*)(void *, uint64_t, uint32_t, const void *, void *, void *))ENT()->host)(P(0), cache, npl, cip, NULL, P(5));
     double dt = mono() - t0;
+#endif
     if (r == 0 && npl && *(const int32_t *)P(3) == 29) for (uint32_t k = 0; k < npl; k++) fx_pipe_note(ld64(A(5) + 8ull * k), *(const char *const *)((const uint8_t *)P(3) + 96ull * k + 56));   /* [fsr4] */
     if (r == 0 && npl && dt_sub() && *(const int32_t *)P(3) == 29) for (uint32_t k = 0; k < npl; k++) dt_note_pipe(ld64(A(5) + 8ull * k), *(const char *const *)((const uint8_t *)P(3) + 96ull * k + 56));
     if (r != 0) {
@@ -4644,22 +4756,27 @@ static void h_create_pipelines(Ctx *c) {   /* (device, cache, count, pCreateInfo
             fflush(stderr);
         }
     }
-    if (gfx && r == 0) for (uint32_t k = 0; k < npl; k++) {   /* a reused handle must not keep an old pipeline's bias */
-        uint64_t h = ld64(A(5) + 8ull * k);
-        { const uint8_t *ci = (const uint8_t *)P(3) + 144ull * k; uint64_t rp = *(const uint64_t *)(ci + 112); uint32_t zf = rp ? rp_zfmt(rp) : 0;
-          if (!rp) for (uint64_t nd = *(const uint64_t *)(ci + 8); nd; nd = ld64(nd + 8)) if (ld32(nd) == 1000044002u) { zf = ld32(nd + 32); break; }   /* VkPipelineRenderingCreateInfo */
-          pipe_tab_flags(h, pipe_flags(ci), zf); }
-        if (li && li[k].on) bias_tab_put(h, li[k].on, li[k].c, li[k].cl, li[k].s); else bias_tab_put(h, 0, 0, 0, 0);
+    if (gfx && r == 0) for (uint32_t k = 0; k < npl; k++) {
+        uint64_t h = ld64(A(5) + 8ull * k); if (rt_pso_is_deferred(h)) continue;   /* noted when it is built */
+        PipeNote pn = pipe_note_of((const uint8_t *)P(3) + 144ull * k, li ? &li[k] : NULL); pipe_note(h, &pn);
     }
     free(li); free(cis); free(rs); free(dss); free(zss); free(dyn_lists);
-    pthread_mutex_lock(&fr_mu); pl_count += npl; pl_secs += dt; pthread_mutex_unlock(&fr_mu);
+    pthread_mutex_lock(&fr_mu);
+#ifndef __APPLE__
+    pl_count += npl; pl_secs += dt;
+#endif
+    pthread_mutex_unlock(&fr_mu);
     RET(r);
 }
 void rt_pcache_report(char *b, size_t n) {
-    pthread_mutex_lock(&fr_mu);
+    pthread_mutex_lock(&fr_mu); pl_refresh();
     size_t loaded_kb = (game_pc_loaded ? game_pc_loaded : pc_loaded) >> 10;
     const char *cache_kind = game_pc_loaded ? "game-psob" : (pc_loaded ? "loaded" : "new");
-    snprintf(b, n, "%lld pipelines built (%.1f s), cache %s %zu KB; %lld of %lld shader modules with invariant position; depth bias: %lld static / %lld dynamic pipelines, %lld vkCmdSetDepthBias (constant %g..%g, slope %g..%g), scale %g",
+    int o = 0;
+#ifdef __APPLE__
+    o = snprintf(b, n, "%lld deferred, %lld draws left out, frame threads waited %.1f s (worst since the last report %.0f ms); ", pl_deferred, pl_late_draws, pl_rec_secs, pl_rec_max * 1e3); pl_rec_max = 0;
+#endif
+    snprintf(b + o, n - (size_t)o, "%lld pipelines built (%.1f s), cache %s %zu KB; %lld of %lld shader modules with invariant position; depth bias: %lld static / %lld dynamic pipelines, %lld vkCmdSetDepthBias (constant %g..%g, slope %g..%g), scale %g",
         pl_count, pl_secs, cache_kind, loaded_kb, spv_patched, spv_modules, pl_bias_static, pl_bias_dynamic, bias_calls, bias_calls ? bias_min : 0, bias_calls ? bias_max : 0, bias_calls ? slope_min : 0, bias_calls ? slope_max : 0, bias_scale());
     pthread_mutex_unlock(&fr_mu);
 }

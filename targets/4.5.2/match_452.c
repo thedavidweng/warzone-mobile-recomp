@@ -192,7 +192,11 @@ extern void bots452_reset(int is_br);
 static void lan452_on_lobby_queued(void);
 static void lan452_on_match_queued(void);
 
+static volatile int g_ov_play_pending;   /* a match that starts once the lobby is live (request_match_452) */
+
+/* The newest choice counts: both of these drop a match that still waits. */
 int wzm452_queue_lobby(void) {
+    g_ov_play_pending = 0;
     g_pending_match = 0;
     g_pending_lobby = 1;
     lan452_on_lobby_queued();
@@ -206,6 +210,7 @@ static void surv452_reset(int arm);
 int wzm452_is_in_match(void);
 
 int wzm452_queue_match(const char *map_id, const char *mode_id, int enemies, int allies, int diff) {
+    g_ov_play_pending = 0;
     const char *eng_map = map_id;
     for (size_t i = 0; i < sizeof(g_maps_452) / sizeof(g_maps_452[0]); i++) {
         if (!strcmp(g_maps_452[i].id, map_id)) { eng_map = g_maps_452[i].engine_name; break; }
@@ -665,10 +670,15 @@ static volatile int g_fov_dirty = 1;
 static volatile int g_last_applied_gen = -1;
 
 /* Overlay Play-tab pending request (consumed on LUI thread in wzm452_poll_match_triggers) */
-static volatile int g_ov_play_pending;
 static char g_ov_play_map[32];
 static char g_ov_play_mode[32];
 static int  g_ov_play_en = 5, g_ov_play_al = 2, g_ov_play_df = 1;
+static void request_match_452(const char *map, const char *mode, int en, int al, int df) {
+    snprintf(g_ov_play_map, sizeof g_ov_play_map, "%s", map);
+    snprintf(g_ov_play_mode, sizeof g_ov_play_mode, "%s", mode);
+    g_ov_play_en = en; g_ov_play_al = al; g_ov_play_df = df;
+    g_ov_play_pending = 1;
+}
 
 /* ---------------- 4.5.2 Real Engine LAN Multiplayer (DemonWare bdNet UDP 28960-28999) ---------------- */
 extern int rt_net_is_offline(void);
@@ -2100,10 +2110,7 @@ int rt_target_overlay_action(const char *cmd) {
         char map[32] = "nuketown", mode[32] = "tdm";
         int en = 5, al = 2, df = 1, side = 0;
         sscanf(cmd + 5, "%31[^:]:%31[^:]:%d:%d:%d:%d", map, mode, &en, &al, &df, &side);
-        snprintf(g_ov_play_map, sizeof g_ov_play_map, "%s", map);
-        snprintf(g_ov_play_mode, sizeof g_ov_play_mode, "%s", mode);
-        g_ov_play_en = en; g_ov_play_al = al; g_ov_play_df = df;
-        g_ov_play_pending = 1;
+        request_match_452(map, mode, en, al, df);
         fprintf(stderr, "[452-ovl] play: map=%s mode=%s enemies=%d allies=%d diff=%d side=%d\n",
                 map, mode, en, al, df, side);
         fflush(stderr);
@@ -3120,46 +3127,23 @@ void wzm452_poll_match_triggers(Ctx *c) {
             }
         }
     }
-    /* One-shot env auto-play trigger: WZM_AUTO_PLAY=nuketown:tdm:5:2:2
-     * Wait until CDNi is Idle (state 24 at 0x5759db8) AND frontend hub is live (cls==2, mode==10). */
+    /* One-shot env auto-play trigger: WZM_AUTO_PLAY=nuketown:tdm:5:2:2 */
     static int auto_checked;
     if (!auto_checked) {
+        auto_checked = 1;
         const char *ap = getenv("WZM_AUTO_PLAY");
         if (ap && *ap) {
-            uint32_t cdni_st = ld32(IMG(G_cdniState));
-            uint32_t cls = ld32(IMG(G_clsState));
-            uint8_t mode = ld8(IMG(G_gameMode));
-            static double menu_ready_ms;
-            double t = now_ms_452();
-            if (cdni_st == 24 && cls >= 2 && mode == 10) {
-                if (menu_ready_ms == 0) menu_ready_ms = t;
-                if (t - menu_ready_ms >= 4000.0) {
-                    auto_checked = 1;
-                    char map[32] = "nuketown", mode_s[32] = "tdm";
-                    int en = 5, al = 2, df = 2;
-                    sscanf(ap, "%31[^:]:%31[^:]:%d:%d:%d", map, mode_s, &en, &al, &df);
-                    wzm452_before_match_lua(c);
-                    wzm452_capture_lua_assets(c);
-                    wzm452_queue_match(map, mode_s, en, al, df);
-                }
-            }
-        } else {
-            auto_checked = 1;
+            char map[32] = "nuketown", mode_s[32] = "tdm";
+            int en = 5, al = 2, df = 2;
+            sscanf(ap, "%31[^:]:%31[^:]:%d:%d:%d", map, mode_s, &en, &al, &df);
+            request_match_452(map, mode_s, en, al, df);
         }
-    }
-    /* F10 Overlay Play-tab launch trigger */
-    if (__atomic_exchange_n(&g_ov_play_pending, 0, __ATOMIC_SEQ_CST)) {
-        if (!g_frontend_room) wzm452_before_match_lua(c);
-        wzm452_capture_lua_assets(c);
-        wzm452_queue_match(g_ov_play_map, g_ov_play_mode, g_ov_play_en, g_ov_play_al, g_ov_play_df);
     }
     /* Hotkey quick-launch trigger (F6=Nuketown, F7=Crash, F8=Shipment) */
     const char *hmap = (const char *)g_hotkey_map;
     if (hmap) {
         g_hotkey_map = NULL;
-        if (!g_frontend_room) wzm452_before_match_lua(c);
-        wzm452_capture_lua_assets(c);
-        wzm452_queue_match(hmap, "tdm", 5, 2, 2);
+        request_match_452(hmap, "tdm", 5, 2, 2);
     }
     /* Live file trigger: wzm_play.flag ("nuketown tdm 5 2 2" or "lobby") */
     FILE *f = fopen("wzm_play.flag", "rb");
@@ -3173,10 +3157,21 @@ void wzm452_poll_match_triggers(Ctx *c) {
             if (!strcmp(map, "lobby") || !strcmp(map, "leave")) {
                 wzm452_queue_lobby();
             } else {
-                if (!g_frontend_room) wzm452_before_match_lua(c);
-                wzm452_capture_lua_assets(c);
-                wzm452_queue_match(map, mode, en, al, df);
+                request_match_452(map, mode, en, al, df);
             }
+        }
+    }
+    /* Start the match that was asked for once the lobby is live (CDNi idle, menu up, player in the lobby's world for 4 s).
+     * From a running match, leave for the lobby first: this code runs inside the match's screen update, a map load waits
+     * for the render thread to draw a frame, and the render thread draws none until that update is over. The picture
+     * would stop for good. A match that is left as soon as the player enters it crashes, so that waits 10 s. */
+    if (g_ov_play_pending && g_human_entered && !g_pending_lobby && !g_pending_match) {
+        double in_world_ms = now_ms_452() - g_enter_world_ms;
+        if (!g_frontend_room) {
+            if (in_world_ms >= 10000.0) { wzm452_queue_lobby(); g_ov_play_pending = 1; }
+        } else if (in_world_ms >= 4000.0 && ld32(IMG(G_cdniState)) == 24 && ld32(IMG(G_clsState)) >= 2 && ld8(IMG(G_gameMode)) == 10) {
+            wzm452_capture_lua_assets(c);
+            wzm452_queue_match(g_ov_play_map, g_ov_play_mode, g_ov_play_en, g_ov_play_al, g_ov_play_df);
         }
     }
 }
@@ -3374,7 +3369,6 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                 if (b) g_saved_fe_byte = b;
             }
         }
-        int was_mp = g_mp_active;
         g_pending_match = 0;
         g_frontend_room = 0;
         g_mp_active = 1;
@@ -3402,7 +3396,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         g_connect_steer_on = 1;
 
         Ctx sv = *c;
-        if ((g_from_room || was_mp) && !g_room_stopped) {
+        if (g_from_room && !g_room_stopped) {
             /* Match pipeline.js line 385 exactly: pause ECS world update counter (*0xbeb07f4=0), then run
              * prep1(0)=0x134754c, prep2()=0x3a545c0, prep3()=0x218fbd4, worldUnload(1)=0x138462c BEFORE
              * disabling FrontEndScene or mutating mode/map/gametype (calling 0x3aadd40 before worldUnload
@@ -4627,6 +4621,15 @@ int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
     }
     if (off == 0x4d597acull) {
         if (c->x[0] == 0) return 2;
+        return 0;
+    }
+    if (off == 0x3e969f4ull) {
+        /* The main thread cancels the image streams and waits here for their reads while it holds
+         * critical section 0x28. Only the database thread submits queued reads, and it takes the
+         * same lock when a zone finishes loading. Submit from here so the wait always ends. */
+        c->x[0] = IMG(G_fileStreamManager);
+        rt_call(c, IMG(FN_FileStream_SubmitReads));
+        c->x[0] = 0;  /* the sleep time that this instruction passes on */
         return 0;
     }
     if (off == 0x3a5b33cull) {
