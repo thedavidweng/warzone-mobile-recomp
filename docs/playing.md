@@ -33,7 +33,7 @@ In Survival, you earn cash for kills and cleared waves. Press `B` to open the bu
 | `C` or `Ctrl` | Crouch |
 | `Shift` | Sprint |
 | `R` | Reload |
-| `E`, `1`, `2` or mouse wheel up | Switch weapon |
+| `E`, `1`, `2` or mouse wheel | Switch weapon |
 | `Q` or mouse button 4 | Tactical equipment |
 | `G` or mouse button 5 | Lethal equipment |
 | `V`, `F` or middle button | Melee |
@@ -53,7 +53,7 @@ These keys belong to the desktop version:
 | `F11` | Fullscreen |
 | `B` | Buy station, in Survival |
 
-To change the first table's keys, add a `[keybinds]` section to the settings file. Each action takes up to four keys:
+To change the first table's keys, add a `[keybinds]` section to the settings file. Each action takes up to five keys:
 
 ```ini
 [keybinds]
