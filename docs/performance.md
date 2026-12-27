@@ -49,7 +49,7 @@ The second build also compiles the largest translated files with `-O1` instead o
 
 ## Compiler optimization
 
-On Apple Silicon the translated code is compiled with `-O2`. On the same hot computer that gave 44 FPS instead of the 41 to 42 FPS of `-O1`, with 10% less energy per frame. A profile-guided build on top of it was not faster.
+On Apple Silicon most translated code is compiled with `-O2`, frequently used files with `-O3` and the largest with `-O1`. On the same hot computer, `-O2` for the first group gave 44 FPS instead of the 41 to 42 FPS of `-O1`, with 10% less energy per frame. A profile-guided build on top of it was not faster.
 
 ## Earlier results
 

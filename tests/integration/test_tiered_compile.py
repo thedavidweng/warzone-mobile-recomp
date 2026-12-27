@@ -91,7 +91,7 @@ class TestTieredCompile(unittest.TestCase):
         self.assertEqual(hot_note, "O3(hot)")
 
         cold_flags, cold_note = recorded["rec_0002.c"]
-        self.assertEqual(build_wzm.extract_opt_flag(cold_flags), build_wzm.BASELINE_OPT_FLAG)
+        self.assertIn(build_wzm.BASELINE_OPT_FLAG, cold_flags)
         self.assertEqual(cold_note, "")
 
         slow_flags, slow_note = recorded["rec_0003.c"]

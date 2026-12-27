@@ -920,7 +920,10 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
                                 run_lua_chunk_452_out(c, L, (const char *)wzm_shop_lua, "wzmShop.lua", sout, sizeof sout);
                                 dispatch_lua_lines_452(sout);
                             }
-                        } else dispatch_lua_lines_452(tout);
+                            /* the snapshot already took the queued key presses: hand it to the new scripts */
+                            run_lua_chunk_452_out(c, L, tsrc, "wzm452_surv_tick", tout, sizeof tout);
+                        }
+                        dispatch_lua_lines_452(tout);
                     }
                     char po[8] = {0};
                     run_lua_chunk_452_out(c, L, LUA_452_PAUSE_CHECK, "wzm452_pause", po, sizeof po);

@@ -142,7 +142,7 @@ FORMS = {
 
 
 @unittest.skipUnless(platform.machine() in ("arm64", "aarch64"), "needs an arm64 host")
-class NativeSimdTests(unittest.TestCase):
+class TestNativeSimd(unittest.TestCase):
     def test_native_instructions_match_the_c_model(self):
         insns = [f"{mn} {ops}" for ops, mns in FORMS.items() for mn in mns.split()]
         with tempfile.TemporaryDirectory() as tmp:
