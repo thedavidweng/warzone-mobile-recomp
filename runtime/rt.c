@@ -1312,6 +1312,22 @@ __asm__(
     "  movq 48(%rdi), %r12\n  movq 56(%rdi), %r13\n  movq 64(%rdi), %r14\n  movq 72(%rdi), %r15\n"
     "  ldmxcsr 80(%rdi)\n  fldcw 84(%rdi)\n"
     "  movq 16(%rdi), %rsp\n  jmpq *24(%rdi)\n.size rt_hlongjmp, .-rt_hlongjmp\n.popsection\n");
+#elif defined(__aarch64__) && defined(__linux__)
+/* AAPCS64 version (see rt.h). Callee-saved: x19-x29, sp, d8-d15; x30 is the return address.
+ * Buffer: 0-1 x19-x20, 2 sp, 3 x30, 4-11 x21-x28, 12 x29, 13-20 d8-d15. */
+__asm__(
+    ".pushsection .text\n.globl rt_hsetjmp\n.type rt_hsetjmp, %function\n.p2align 4\nrt_hsetjmp:\n"
+    "  stp x19, x20, [x0]\n  mov x2, sp\n  stp x2, x30, [x0, #16]\n"
+    "  stp x21, x22, [x0, #32]\n  stp x23, x24, [x0, #48]\n  stp x25, x26, [x0, #64]\n  stp x27, x28, [x0, #80]\n"
+    "  str x29, [x0, #96]\n"
+    "  stp d8, d9, [x0, #104]\n  stp d10, d11, [x0, #120]\n  stp d12, d13, [x0, #136]\n  stp d14, d15, [x0, #152]\n"
+    "  mov w0, #0\n  ret\n.size rt_hsetjmp, .-rt_hsetjmp\n"
+    ".globl rt_hlongjmp\n.type rt_hlongjmp, %function\n.p2align 4\nrt_hlongjmp:\n"
+    "  ldp x19, x20, [x0]\n  ldp x2, x30, [x0, #16]\n  mov sp, x2\n"
+    "  ldp x21, x22, [x0, #32]\n  ldp x23, x24, [x0, #48]\n  ldp x25, x26, [x0, #64]\n  ldp x27, x28, [x0, #80]\n"
+    "  ldr x29, [x0, #96]\n"
+    "  ldp d8, d9, [x0, #104]\n  ldp d10, d11, [x0, #120]\n  ldp d12, d13, [x0, #136]\n  ldp d14, d15, [x0, #152]\n"
+    "  cmp w1, #0\n  csinc w0, w1, wzr, ne\n  ret\n.size rt_hlongjmp, .-rt_hlongjmp\n.popsection\n");
 #endif
 #define JMP_MAGIC 0x524543534a4d5021ull
 RtJmp *rt_setjmp_prepare(Ctx *c, uint64_t gbuf) {
@@ -3615,8 +3631,7 @@ __attribute__((weak)) void rt_target_request_resize(void) {
     uint64_t p = ld64(IMG(0x5657488));
     if (!p) return;
     __atomic_fetch_or((uint32_t *)HP(p + 0xe550), 0x40u, __ATOMIC_SEQ_CST);
-    fprintf(stderr, "[gfx] render resolution change requested (%d%%)
-", rt_gfx_render_scale());
+    fprintf(stderr, "[gfx] render resolution change requested (%d%%)\n", rt_gfx_render_scale());
 #endif
 }
 __attribute__((weak)) int rt_target_fps_apply(Ctx *c, int fps_limit) {
@@ -3625,8 +3640,7 @@ __attribute__((weak)) int rt_target_fps_apply(Ctx *c, int fps_limit) {
     static int last_game = -1, last_set = -1;
     int game = (int)(int32_t)ld32(IMG(0x567e3e4));
     if (game != last_game || fps_limit != last_set) {
-        fprintf(stderr, "[gfx] frame-rate target: game %d -> %s%d
-", game, fps_limit ? "" : "unchanged ", fps_limit ? fps_limit : game);
+        fprintf(stderr, "[gfx] frame-rate target: game %d -> %s%d\n", game, fps_limit ? "" : "unchanged ", fps_limit ? fps_limit : game);
         fflush(stderr);
         last_game = game; last_set = fps_limit;
     }

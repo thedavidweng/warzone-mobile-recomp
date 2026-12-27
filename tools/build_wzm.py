@@ -496,6 +496,7 @@ def compile_one(args):
 
 def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir):
     os.makedirs(run_dir, exist_ok=True)
+    sys_name = platform.system()
     if apks:
         with open(os.path.join(run_dir, "apk_paths.txt"), "w", encoding="utf-8") as f:
             for p in apks:
@@ -507,7 +508,16 @@ def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir):
         try:
             os.symlink(os.path.abspath(src), dst)
         except OSError:
-            shutil.copy2(src, dst)
+            if sys_name == "Windows" and os.path.isdir(src):
+                import _winapi  # Windows only; a junction needs no privilege, unlike a directory symlink
+                try:
+                    _winapi.CreateJunction(os.path.abspath(src), dst)
+                except OSError:
+                    if os.path.lexists(dst):
+                        os.rmdir(dst)  # a failed call can leave an empty folder, which the next run would take for the link
+                    raise
+            else:
+                shutil.copy2(src, dst)
 
     for so in glob.glob(os.path.join(bins_dir, "*.so")):
         link_or_copy(so, os.path.join(run_dir, os.path.basename(so)))
@@ -530,15 +540,15 @@ def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir):
             os.makedirs(guest_files, exist_ok=True)
             link_or_copy(shard_src, os.path.join(guest_files, "shard_cache"))
 
-    sys_name = platform.system()
     if sys_name == "Windows":
         bat = os.path.join(run_dir, "launch.bat")
-        with open(bat, "w", encoding="utf-8") as f:
-            f.write("@echo off\r\n")
+        with open(bat, "w", encoding="utf-8", newline="") as f:
+            f.write("@echo off\r\npushd \"%~dp0\"\r\n")
             f.write("set WZM_OFFLINE=1\r\nset WZM_NO_EXIT=1\r\nset WZM_TRUST_SHARDS=1\r\n")
             f.write("set WZM_UNKNOWN_CALL=skip\r\nset WZM_RUN_SECONDS=100000000\r\nset WZM_ZONE_SURVIVE=1\r\n")
             f.write("set WZM_APP_TASKS=0\r\nset WZM_DEFAULTS=0\r\nset WZM_JNI_QUIET=1\r\n")
             f.write(f'"{os.path.abspath(exe_path)}" libgame.so %*\r\n')
+            f.write("set WZM_RC=%ERRORLEVEL%\r\npopd\r\nexit /b %WZM_RC%\r\n")
     else:
         sh = os.path.join(run_dir, "launch.sh")
         with open(sh, "w", encoding="utf-8") as f:

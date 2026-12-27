@@ -252,7 +252,7 @@ static void kbm_raw_(HWND h, LPARAM l) {
 volatile LONG rt_kbm_wheel;
 /* Virtual controller from keyboard + mouse (a match has no keyboard / mouse controls of its own, the controller works):
  * main.c reads it as controller slot 4. Every action can be bound in [keybinds] of wzm_settings.ini (also the launcher's
- * Controls tab): up to four keys / buttons per action, comma separated, e.g. "jump=Space,Mouse4". Names: letters,
+ * Controls tab): up to five keys / buttons per action, comma separated, e.g. "jump=Space,Mouse4". Names: letters,
  * digits, F1-F12, Space, Shift, Ctrl, Alt, Tab, Escape, Enter, Backspace, CapsLock, Up, Down, Left, Right, Insert,
  * Delete, Home, End, PageUp, PageDown, Num0-Num9, symbols ; = , - . / ` [ \ ] ', Mouse1-Mouse5, WheelUp, WheelDown.
  * Mouse movement = right stick: speed -> deflection, [input] mouse_sensitivity (1.0), mouse_sensitivity_y (multiplier
@@ -271,7 +271,8 @@ static const KbmAct KBM_ACT[] = {
     { "free_mouse", "Alt", KB_FREE, 0 },
 };
 #define KBM_NACT (int)(sizeof KBM_ACT / sizeof KBM_ACT[0])
-static int kbm_bind[KBM_NACT][4];
+#define KBM_MAX_KEYS 5   /* keys / buttons per action: switch_weapon's defaults are five */
+static int kbm_bind[KBM_NACT][KBM_MAX_KEYS];
 static int kbm_key_code(const char *s) {   /* key name -> code (VK, KC_MOUSE+n, KC_WHEEL_*), 0 = unknown */
     while (*s == ' ') s++;
     char n[24]; int i = 0; while (s[i] && s[i] != ',' && i < 23) { n[i] = s[i]; i++; } while (i > 0 && n[i - 1] == ' ') i--; n[i] = 0;
@@ -297,7 +298,7 @@ static void kbm_load_binds(void) {
     for (int a = 0; a < KBM_NACT; a++) {
         const char *v = rt_setting("keybinds", KBM_ACT[a].name, KBM_ACT[a].def); int n = 0;
         memset(kbm_bind[a], 0, sizeof kbm_bind[a]);
-        for (const char *p = v; *p && n < 4; ) { int k = kbm_key_code(p); if (k) kbm_bind[a][n++] = k;
+        for (const char *p = v; *p && n < KBM_MAX_KEYS; ) { int k = kbm_key_code(p); if (k) kbm_bind[a][n++] = k;
             else { char bad[24]; int i = 0; while (p[i] && p[i] != ',' && i < 23) { bad[i] = p[i]; i++; } bad[i] = 0;
                    if (bad[0] && strcmp(bad, "none")) fprintf(stderr, "[kbm] keybind %s: unknown key \"%s\" ignored\n", KBM_ACT[a].name, bad); }
             while (*p && *p != ',') p++; if (*p == ',') p++; }
@@ -310,13 +311,13 @@ static int kbm_code_down(int k, double t) {
     if (k == KC_WHEEL_DOWN) return t < kbm_wheel_dn_until;
     return k > 0 && k < 256 && kbm_keys[k] != 0;
 }
-static int kbm_act_down(int a, double t) { for (int i = 0; i < 4 && kbm_bind[a][i]; i++) if (kbm_code_down(kbm_bind[a][i], t)) return 1; return 0; }
+static int kbm_act_down(int a, double t) { for (int i = 0; i < KBM_MAX_KEYS && kbm_bind[a][i]; i++) if (kbm_code_down(kbm_bind[a][i], t)) return 1; return 0; }
 static int kbm_binds_gen = -1;
 static void kbm_binds_fresh(void) { extern int rt_settings_gen(void); int g = rt_settings_gen(); if (g != kbm_binds_gen) { kbm_binds_gen = g; kbm_load_binds(); } }
 static int kbm_free_held(void) {   /* the free-mouse key(s), read straight from the keyboard (they matter while not captured too) */
     kbm_binds_fresh();
     for (int a = 0; a < KBM_NACT; a++) if (KBM_ACT[a].kind == KB_FREE)
-        for (int i = 0; i < 4 && kbm_bind[a][i]; i++) { int k = kbm_bind[a][i];
+        for (int i = 0; i < KBM_MAX_KEYS && kbm_bind[a][i]; i++) { int k = kbm_bind[a][i];
             if (k >= KC_MOUSE && k < KC_MOUSE + 5) { static const int vb[5] = { VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2 }; if (GetAsyncKeyState(vb[k - KC_MOUSE]) < 0) return 1; }
             else if (k > 0 && k < 256 && GetAsyncKeyState(k) < 0) return 1; }
     return 0;
@@ -366,7 +367,7 @@ static int kbm_try_capture(int code) {   /* window thread: 1 = this input was th
         int n = 1, dup = 0; char tmp[128]; snprintf(tmp, sizeof tmp, "%s", cur);
         for (char *p = tmp; *p; p++) if (*p == ',') n++;
         for (char *t = tmp; t && *t; ) { char *e = strchr(t, ','); if (e) *e = 0; if (!_stricmp(t, nm)) dup = 1; t = e ? e + 1 : NULL; }
-        if (dup || n >= 4) snprintf(out, sizeof out, "%s", cur); else snprintf(out, sizeof out, "%s,%s", cur, nm);
+        if (dup || n >= KBM_MAX_KEYS) snprintf(out, sizeof out, "%s", cur); else snprintf(out, sizeof out, "%s,%s", cur, nm);
     } else snprintf(out, sizeof out, "%s", nm);
     kbm_set_binding(a, out);
     kbm_capreq = -1; InterlockedIncrement(&kbm_ui_gen);

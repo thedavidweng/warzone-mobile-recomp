@@ -22,13 +22,11 @@ macOS 14.4 is the minimum because the runtime uses `os_sync_wait_on_address`. On
 sudo apt install clang lld llvm libsdl2-dev pkg-config python3 libvulkan-dev
 ```
 
-x86-64 only for now. On arm64 the runtime does not compile ([#16](https://github.com/thedavidweng/warzone-mobile-recomp/issues/16)).
+Linux arm64 is untested. The runtime compiles on Ubuntu 24.04.
 
 **Windows, x86-64**
 
 Install Python and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) (the `ucrt-x86_64` package), then add `--toolchain C:\llvm-mingw` to the build command. Run the commands in this guide in Git Bash, which has `unzip` and `cp`.
-
-Turn on Developer Mode in the Windows settings. The build links to your content folder, and Windows blocks links otherwise ([#19](https://github.com/thedavidweng/warzone-mobile-recomp/issues/19)).
 
 ## Check your APK
 
@@ -83,7 +81,7 @@ python3 tools/build_wzm.py \
   --jobs 6
 ```
 
-Keep `--out` outside this repository: it will contain game files. Start the game with `run/launch.sh`. On Windows, open the `run` folder and start `launch.bat` from there.
+Keep `--out` outside this repository: it will contain game files. Start the game with `run/launch.sh`, or `run\launch.bat` on Windows.
 
 | Option | Use |
 | --- | --- |
