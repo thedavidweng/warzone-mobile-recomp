@@ -26,7 +26,9 @@ x86-64 only for now. On arm64 the runtime does not compile ([#16](https://github
 
 **Windows, x86-64**
 
-Install Python and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) (the `ucrt-x86_64` package), then add `--toolchain C:\llvm-mingw` to the build command.
+Install Python and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) (the `ucrt-x86_64` package), then add `--toolchain C:\llvm-mingw` to the build command. Run the commands in this guide in Git Bash, which has `unzip` and `cp`.
+
+Turn on Developer Mode in the Windows settings. The build links to your content folder, and Windows blocks links otherwise ([#19](https://github.com/thedavidweng/warzone-mobile-recomp/issues/19)).
 
 ## Check your APK
 
@@ -81,7 +83,7 @@ python3 tools/build_wzm.py \
   --jobs 6
 ```
 
-Keep `--out` outside this repository: it will contain game files. Start the game with `run/launch.sh`, or `run\launch.bat` on Windows.
+Keep `--out` outside this repository: it will contain game files. Start the game with `run/launch.sh`. On Windows, open the `run` folder and start `launch.bat` from there.
 
 | Option | Use |
 | --- | --- |
@@ -126,9 +128,9 @@ A profile-guided build makes frame times in matches steadier. [Performance](perf
 3. Merge the profile and build again:
 
    ```sh
-   llvm-profdata merge -o /path/to/wzm.profdata /path/to/wzm_*.profraw
+   "$(brew --prefix llvm)/bin/llvm-profdata" merge -o /path/to/wzm.profdata /path/to/wzm_*.profraw
    python3 tools/build_wzm.py --apk /path/to/warzone_mobile.apkm \
      --out /path/to/wzm-build --skip-translate --pgo-use /path/to/wzm.profdata
    ```
 
-Homebrew does not put `llvm-profdata` on your `PATH`. You will find it in `$(brew --prefix llvm)/bin`.
+The path to `llvm-profdata` is for Homebrew. On other systems, use the one that belongs to your compiler.

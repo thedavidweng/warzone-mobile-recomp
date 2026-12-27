@@ -1,6 +1,6 @@
 # Playing
 
-This guide covers version 4.5.2. Start the game with `run/launch.sh` (`run\launch.bat` on Windows) in your build folder and wait for the lobby.
+This guide covers version 4.5.2. Start the game with `run/launch.sh` in your build folder and wait for the lobby. On Windows, open the `run` folder and start `launch.bat` from there.
 
 - [Start a match](#start-a-match)
 - [Keys](#keys)
@@ -33,7 +33,7 @@ In Survival, you earn cash for kills and cleared waves. Press `B` to open the bu
 | `C` or `Ctrl` | Crouch |
 | `Shift` | Sprint |
 | `R` | Reload |
-| `E`, `1`, `2` or mouse wheel | Switch weapon |
+| `E`, `1`, `2` or mouse wheel up | Switch weapon |
 | `Q` or mouse button 4 | Tactical equipment |
 | `G` or mouse button 5 | Lethal equipment |
 | `V`, `F` or middle button | Melee |
@@ -67,7 +67,7 @@ Controllers are detected automatically and use the game's own button layout.
 
 ## Settings
 
-The **Graphics** tab in the `F10` menu applies changes immediately and saves them to `wzm_settings.ini` in the `run` folder. You can also edit that file. Lines starting with `;` or `#` are comments.
+The **Graphics** tab in the `F10` menu saves changes to `wzm_settings.ini` in the `run` folder. Most apply immediately. V-sync changes after a restart. You can also edit that file. Lines starting with `;` or `#` are comments.
 
 ### Graphics
 

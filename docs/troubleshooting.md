@@ -1,6 +1,10 @@
 # Troubleshooting
 
-The game writes its log to the terminal and to `wzm_log.txt` in the `run` folder.
+The game writes its log to the terminal. To keep it in a file, start the game from the `run` folder like this:
+
+```sh
+./launch.sh > wzm_log.txt 2>&1
+```
 
 - [The APK is not recognized](#the-apk-is-not-recognized)
 - [The build fails or runs out of memory](#the-build-fails-or-runs-out-of-memory)
@@ -71,7 +75,7 @@ Set the in-match HUD to **Console** in `F10`, **Graphics**. Battle royale still 
 Remove private data from the log first. This replaces local paths, IP addresses, email addresses and tokens:
 
 ```sh
-python3 tools/scrub_log.py wzm_log.txt -o wzm_log.clean.txt
+python3 tools/scrub_log.py /path/to/wzm-build/run/wzm_log.txt -o /path/to/wzm_log.clean.txt
 ```
 
 Read the result, then [open an issue](https://github.com/thedavidweng/warzone-mobile-recomp/issues/new/choose) with the last part of it, your system and graphics card, and what you did. Never attach game files.

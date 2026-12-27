@@ -9,7 +9,7 @@ This has been tested on Nuketown Team Deathmatch with two copies of the game on 
 Both players need version 4.5.2 and must be in the lobby.
 
 1. On the host, press `F10`, open **LAN** and select **Host**.
-2. On the other computer, open **LAN** and select **Scan**. If the host is not found, enter its IP address and select **Join**.
+2. On the other computer, open **LAN** and select **Scan**. When the status shows `FOUND` and an IP address, enter that address and select **Join**. Scanning does not join by itself. If nothing is found, enter the host's address by hand.
 3. When the host sees the other player in the party, the host opens **Play** and selects **Launch match**.
 4. Select **Leave** in the LAN tab to leave. The host's match keeps running.
 
@@ -23,7 +23,7 @@ Environment variables:
 | --- | --- |
 | `WZM_LAN_ROLE` | `host` or `client`. A client without `WZM_LAN_HOST` scans and joins the first host it finds |
 | `WZM_LAN_HOST` | Host address for a client |
-| `WZM_LAN_PORT` | Port, in the range above |
+| `WZM_LAN_PORT` | Game port, 28960 to 28969. Other values are ignored |
 
 You can also write one of these commands to `wzm_lan.flag` in the `run` folder of a running game: `host 28960`, `scan`, `join 127.0.0.1`, `leave`.
 
