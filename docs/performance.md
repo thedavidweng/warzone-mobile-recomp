@@ -2,7 +2,9 @@
 
 All results are for version 4.5.2.22729281 on one computer: an Apple M3 with 8 CPU cores, 10 GPU cores and 16 GB of memory, without a fan. There are no measurements for other systems yet.
 
-A steady 60 FPS needs a lower render scale on this computer. These runs had `fps_limit=60` and started from a cool computer:
+With `fps_limit=60`, `render_scale=60` and `upscaler=fsr1` this computer holds about 60 FPS in normal use. Five matches in a row on four maps, without breaks, averaged 58.1 to 59.9 FPS, not counting the first 25 seconds of each. After hours of full load it no longer does, see [Heat](#heat).
+
+These single runs are from a slightly older build. They had `fps_limit=60` and started from a cool computer:
 
 | Scene | Render scale | Median FPS | Average | Power per frame |
 | --- | --- | --- | --- | --- |
@@ -20,6 +22,18 @@ In the first 20 seconds of a match, expect about 40 FPS: the renderer then waits
 
 A computer without a fan slows down when it gets warm, and the CPU and GPU share what is left. In every Nuketown run macOS reported thermal pressure by the end of the recording. So less work for the GPU also leaves more for the CPU, and a frame rate limit you can hold is better than a high one: at 60% scale, 60 FPS took 13.8 W and 80 FPS took 17.3 W.
 
+The hotter it gets, the lower the scale has to be. After several hours of testing without a break, the CPU and GPU together had only 7 to 8 W left:
+
+| Settings | Average FPS in Nuketown |
+| --- | --- |
+| `render_scale=60`, `balanced` | 46 |
+| `render_scale=60`, `native60` | 49 |
+| `render_scale=45`, `balanced` | 56 |
+| `render_scale=45`, `native60` | 55 |
+| `render_scale=40`, `native60` | 58 |
+
+At 45% edges look jagged, but the HUD stays sharp. After 25 minutes of rest, 60% held 59.4 FPS again.
+
 To see the thermal pressure, run `notifyutil -g com.apple.system.thermalpressurelevel`. 0 is normal.
 
 ## Translated SIMD instructions
@@ -32,6 +46,10 @@ On Apple Silicon the translated code runs the game's SIMD and floating-point ins
 | Original instructions | 59.9 | 57.0 | 6.4 W | 242 mJ | 401 MB |
 
 The second build also compiles the largest translated files with `-O1` instead of `-O0`.
+
+## Compiler optimization
+
+On Apple Silicon the translated code is compiled with `-O2`. On the same hot computer that gave 44 FPS instead of the 41 to 42 FPS of `-O1`, with 10% less energy per frame. A profile-guided build on top of it was not faster.
 
 ## Earlier results
 
