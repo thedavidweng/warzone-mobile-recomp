@@ -463,6 +463,17 @@ static void hit_add(int x, int y, int w, int h, int kind, int idx) {
     }
 }
 
+static int parse_double_strict(const char *s, double *out) {
+    if (!s || !*s) return 0;
+    char *end = NULL;
+    double v = strtod(s, &end);
+    if (end == s) return 0;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end != '\0') return 0;
+    *out = v;
+    return 1;
+}
+
 static int gfx_row_cur_idx(int r) {
     const GfxRow *row = &GFX_ROWS[r];
     if (!strcmp(row->key, "render_scale")) {
@@ -476,18 +487,36 @@ static int gfx_row_cur_idx(int r) {
         for (int i = 0; i < row->n_opts; i++) if (atoi(row->vals[i]) == fl) return i;
         return 0;
     }
+    if (!strcmp(row->key, "anisotropy")) {
+        const char *ae = getenv("WZM_ANISOTROPY");
+        const char *av = (ae && *ae) ? ae : rt_setting(row->sec, row->ini, NULL);
+        int af;
+        if (av && *av) {
+            af = atoi(av);
+        } else {
+            const char *pe = getenv("WZM_GFX_PRESET");
+            const char *pr = (pe && *pe) ? pe : rt_setting("graphics", "preset", "balanced");
+            af = !strcmp(pr, "native60") ? 4 : !strcmp(pr, "balanced") ? 8 : 16;
+        }
+        if (af > 16) af = 16;
+        if (af < 2) af = 0;
+        for (int i = 0; i < row->n_opts; i++) if (atoi(row->vals[i]) == af) return i;
+        return 0;
+    }
     const char *def = row->vals[0];
     if (!strcmp(row->key, "preset")) def = "balanced";
     else if (!strcmp(row->key, "fsr_upscale")) def = "auto";
     else if (!strcmp(row->key, "fov")) def = "90";
-    else if (!strcmp(row->key, "anisotropy")) def = "8";
     else if (!strcmp(row->key, "fsr_sharpness")) def = "0.25";
     const char *cur = rt_setting(row->sec, row->ini, def);
     if (!cur || !*cur) cur = def;
+    double cur_num = 0.0;
+    int cur_is_num = parse_double_strict(cur, &cur_num);
     for (int i = 0; i < row->n_opts; i++) {
         if (!strcmp(cur, row->vals[i])) return i;
-        if (isdigit((unsigned char)cur[0]) || cur[0] == '-') {
-            if (fabs(atof(cur) - atof(row->vals[i])) < 0.01) return i;
+        double val_num = 0.0;
+        if (cur_is_num && parse_double_strict(row->vals[i], &val_num)) {
+            if (fabs(cur_num - val_num) < 0.01) return i;
         }
     }
     return 0;

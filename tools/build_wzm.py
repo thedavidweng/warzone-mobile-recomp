@@ -224,6 +224,14 @@ def native_cpu_flags():
     return []
 
 
+def _file_sha256_prefix(path, length=12):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:length]
+
+
 def resolve_pgo_flags(pgo_gen=False, pgo_use=""):
     """Return (compile_flags, link_flags, variant_subdir) for optional LLVM PGO builds."""
     if pgo_gen and pgo_use:
@@ -234,7 +242,7 @@ def resolve_pgo_flags(pgo_gen=False, pgo_use=""):
         prof = os.path.abspath(pgo_use)
         if not os.path.isfile(prof):
             raise FileNotFoundError(f"PGO profile data not found: {prof}")
-        return [f"-fprofile-instr-use={prof}"], [], "pgo-use"
+        return [f"-fprofile-instr-use={prof}"], [], f"pgo-use-{_file_sha256_prefix(prof)}"
     return [], [], ""
 _DEFN_ADDR_RE = re.compile(
     rb"^(?:RT_OPTNONE )?(?:static )?void (?:m\d+_)?(?:f|fb)_([0-9a-fA-F]+)\([^;{\n]*\)\s*\{",

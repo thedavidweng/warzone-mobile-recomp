@@ -253,13 +253,67 @@ _SP_MEM_MN = frozenset((
 ))
 _SP_TOKEN_RE = re.compile(r'\bw?sp\b')
 
-def _is_sp_imm_mem(mem_tok):
-    t = mem_tok.strip()
-    if t.endswith('!'): t = t[:-1]
-    if not (t.startswith('[') and t.endswith(']')): return False
+_SP_FIXED_SIZE = {
+    'ldrb': 1, 'ldrsb': 1, 'strb': 1, 'ldurb': 1, 'ldursb': 1, 'sturb': 1, 'ldtrb': 1, 'ldtrsb': 1, 'sttrb': 1,
+    'ldrh': 2, 'ldrsh': 2, 'strh': 2, 'ldurh': 2, 'ldursh': 2, 'sturh': 2, 'ldtrh': 2, 'ldtrsh': 2, 'sttrh': 2,
+    'ldrsw': 4, 'ldursw': 4, 'ldtrsw': 4, 'ldpsw': 8,
+}
+
+def _parse_sp_imm_mem(mn, o):
+    """Parse a [sp{, #imm}] scalar memory op into (kind, off, size, sp_delta), or None if not provably [sp, #imm]."""
+    is_pair = mn in ('ldp', 'ldpsw', 'ldnp', 'stp', 'stnp')
+    mem_idx = 2 if is_pair else 1
+    if mem_idx >= len(o) or any(_SP_TOKEN_RE.search(o[k]) for k in range(mem_idx)):
+        return None
+    t = o[mem_idx].strip()
+    pre = t.endswith('!')
+    if pre:
+        t = t[:-1].strip()
+    if not (t.startswith('[') and t.endswith(']')):
+        return None
     parts = [p.strip() for p in t[1:-1].split(',')]
-    if parts[0] != 'sp': return False
-    return len(parts) == 1 or (len(parts) == 2 and is_imm(parts[1]))
+    if parts[0] != 'sp':
+        return None
+    try:
+        if len(parts) == 1:
+            off = 0
+        elif len(parts) == 2 and is_imm(parts[1]):
+            off = imm(parts[1])
+        else:
+            return None
+        if len(o) == mem_idx + 1:
+            kind = 'pre' if pre else 'plain'
+            sp_delta = -off if pre else 0
+        elif len(o) == mem_idx + 2 and not pre and off == 0 and is_imm(o[mem_idx + 1]):
+            kind = 'post'
+            sp_delta = -imm(o[mem_idx + 1])
+        else:
+            return None
+        if mn in _SP_FIXED_SIZE:
+            size = _SP_FIXED_SIZE[mn]
+        else:
+            bits = width(o[0]) if is_gpr(o[0]) else fpr(o[0])[1]
+            size = (bits // 8) * (2 if is_pair else 1)
+    except (Unsupported, KeyError, IndexError, ValueError):
+        return None
+    return kind, off, size, sp_delta
+
+def _sp_imm_delta(mn, o):
+    """Return frame-depth delta (entry_sp - sp) for constant add/sub sp, sp, #imm{, lsl #n}, or None."""
+    if mn not in ('add', 'sub') or len(o) < 3 or len(o) > 4:
+        return None
+    if o[0].strip() != 'sp' or o[1].strip() != 'sp' or not is_imm(o[2]):
+        return None
+    try:
+        v = imm(o[2])
+        if len(o) == 4:
+            sh = o[3].split()
+            if len(sh) != 2 or sh[0] != 'lsl' or not is_imm(sh[1]):
+                return None
+            v <<= imm(sh[1])
+    except (Unsupported, ValueError):
+        return None
+    return v if mn == 'sub' else -v
 
 def _build_cfg(fc, insns):
     """Build intra-function CFG (succs, exits, direct_targets, has_br, br_sites)."""
@@ -305,41 +359,6 @@ def _restricted_br_targets(tr, start, fc_addrs, direct_targets, br_sites):
         return tg
     return None
 
-def _cycle_nodes(n, succs):
-    """Iterative Tarjan SCC: return set of node indices that lie on any directed cycle."""
-    index = [-1] * n; low = [0] * n; onstack = [False] * n
-    stack = []; in_cycle = set(); counter = 0
-    for root in range(n):
-        if index[root] != -1: continue
-        work = [(root, 0)]
-        index[root] = low[root] = counter; counter += 1
-        stack.append(root); onstack[root] = True
-        while work:
-            v, ei = work[-1]
-            sv = succs[v]
-            if ei < len(sv):
-                work[-1] = (v, ei + 1)
-                w = sv[ei]
-                if index[w] == -1:
-                    index[w] = low[w] = counter; counter += 1
-                    stack.append(w); onstack[w] = True
-                    work.append((w, 0))
-                elif onstack[w]:
-                    if index[w] < low[v]: low[v] = index[w]
-            else:
-                work.pop()
-                if work:
-                    p = work[-1][0]
-                    if low[v] < low[p]: low[p] = low[v]
-                if low[v] == index[v]:
-                    comp = []
-                    while True:
-                        w = stack.pop(); onstack[w] = False; comp.append(w)
-                        if w == v: break
-                    if len(comp) > 1 or (len(comp) == 1 and comp[0] in succs[comp[0]]):
-                        in_cycle.update(comp)
-    return in_cycle
-
 def _analyze_flags(fc, insns, cfg):
     """Exact backward NZCV liveness analysis over the function's CFG.
     Returns (live_out, all_targets). Conservatively treats calls, returns, br,
@@ -381,39 +400,85 @@ def _analyze_flags(fc, insns, cfg):
 
 def _analyze_stack_nv(fc, insns, cfg):
     """Return set of instruction addresses where [sp, #imm] scalar loads/stores
-    are provably thread-safe without volatile:
-      1. If sp never escapes to any GPR (frame-private sp), all [sp, #imm] accesses
-         in the function are thread-private (even inside loops).
-      2. Otherwise, in functions with no br, any [sp, #imm] access outside all CFG
-         cycles executes at most once per call and cannot form a spinloop."""
+    are provably thread-private without volatile:
+      - sp must never escape to any GPR (or be modified by non-constant ops), AND
+      - the accessed byte range must lie strictly within the local stack frame
+        freshly allocated by this function (0 <= off and off + size <= depth),
+        so caller-frame slots that an ancestor may have published stay volatile."""
     if not STACK_NV or not insns:
         return set()
-    _, succs, _, _, has_br, _ = cfg
+    idx, succs, _, direct_targets, has_br, br_sites = cfg
+    n = len(insns)
     sl_sites = getattr(fc.tr, 'sl_sites', {})
     insn_hooks = getattr(fc.tr, 'insn_hooks', ())
-    sp_private = True
-    sp_mem_indices = []
+    sp_deltas = [0] * n
+    candidates = []
     for i, (a, mn, ops) in enumerate(insns):
         if not _SP_TOKEN_RE.search(ops):
             continue
         o = split_ops(ops)
         if mn in _SP_MEM_MN:
-            mem_idx = 2 if mn in ('ldp', 'ldpsw', 'ldnp', 'stp', 'stnp') else 1
-            if mem_idx < len(o) and _is_sp_imm_mem(o[mem_idx]) and not any(_SP_TOKEN_RE.search(o[k]) for k in range(mem_idx)):
+            parsed = _parse_sp_imm_mem(mn, o)
+            if parsed is not None:
+                kind, off, size, delta = parsed
+                sp_deltas[i] = delta
                 if a not in sl_sites and a not in insn_hooks:
-                    sp_mem_indices.append((i, a))
+                    candidates.append((i, a, kind, off, size))
                 continue
-        if mn in ('add', 'sub') and len(o) >= 3 and o[0].strip() in ('sp', 'wsp') and o[1].strip() in ('sp', 'wsp') and is_imm(o[2]):
+        delta = _sp_imm_delta(mn, o)
+        if delta is not None:
+            sp_deltas[i] = delta
             continue
-        sp_private = False
-    if not sp_mem_indices:
         return set()
-    if sp_private:
-        return {a for _, a in sp_mem_indices}
+    if not candidates:
+        return set()
+    eff_succs = succs
     if has_br:
-        return set()
-    in_cycle = _cycle_nodes(len(insns), succs)
-    return {a for i, a in sp_mem_indices if i not in in_cycle}
+        rtg = _restricted_br_targets(fc.tr, fc.start, fc.addrs, direct_targets, br_sites)
+        if rtg is None:
+            return set()
+        br_dests = [idx[t] for t in rtg if t in idx]
+        eff_succs = [list(s) for s in succs]
+        for b in br_sites:
+            if b in idx:
+                eff_succs[idx[b]].extend(br_dests)
+    # Forward dataflow tracking constant frame depth (entry_sp - sp):
+    # None = unvisited, -1 = unknown/conflicting/negative, >= 0 = exact allocated bytes.
+    in_depth = [None] * n
+    work = []
+    entry_indices = {0}
+    for e in fc.tr.extra_entries.get(fc.start, ()):
+        if e in idx:
+            entry_indices.add(idx[e])
+    for ei in entry_indices:
+        in_depth[ei] = 0
+        work.append(ei)
+    while work:
+        i = work.pop()
+        d = in_depth[i]
+        if d < 0:
+            out_d = -1
+        else:
+            nd = d + sp_deltas[i]
+            out_d = nd if nd >= 0 else -1
+        for s in eff_succs[i]:
+            cur = in_depth[s]
+            merged = out_d if cur is None else (cur if cur == out_d else -1)
+            if merged != cur:
+                in_depth[s] = merged
+                work.append(s)
+    safe = set()
+    for i, a, kind, off, size in candidates:
+        d = in_depth[i]
+        if d is None or d < 0:
+            continue
+        if kind == 'pre':
+            eff_d = d - off
+            if eff_d >= 0 and size <= eff_d:
+                safe.add(a)
+        elif 0 <= off and off + size <= d:
+            safe.add(a)
+    return safe
 
 class FuncCtx:
     def __init__(self, tr, start, end, insns):

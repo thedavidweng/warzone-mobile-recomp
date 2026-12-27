@@ -39,9 +39,9 @@ Both `tools/build_wzm.py` and `tools/build_452_macos.py` read `hot_functions.txt
 
 1. **Protector VM (`m1_rec_*.c`)**: Always compiled at `-O2` for sibling tail-call optimization.
 2. **Slow / oversized chunks (`-O0`)**: Any `rec_*.c` defining a function listed in `slow_files.txt` (or any generated C file `>= 3.5 MB`) compiles directly at `-O0`, skipping clang optimization timeouts and multi-GB memory spikes. `slow_files.txt` takes precedence over `hot_functions.txt`.
-3. **Hot chunks (`-O3` + `-mcpu=native` on ARM64 / `-march=native` on x86_64)**: Any `rec_*.c` defining (not merely prototyping) a function listed in `hot_functions.txt` compiles at `-O3` with native CPU tuning (override with `--hot-opt`).
-4. **Baseline chunks (`-O2` / `--opt`)**: All remaining chunks compile at `-O2` by default (override with `--opt`).
-5. **Per-object `.opt` sidecar cache**: Each translated `.o` stores its compiled optimization flag and PGO tag in `<obj>.opt`, so tier or PGO changes recompile only affected chunks.
+3. **Hot chunks (`-O3`, plus `-mcpu=native` on Apple Silicon macOS)**: Any `rec_*.c` defining (not merely prototyping) a function listed in `hot_functions.txt` compiles at `-O3` (with `-mcpu=native` on Apple Silicon macOS).
+4. **Baseline chunks (`-O1`)**: All remaining translated chunks compile at `-O1` by default (override in `tools/build_wzm.py` with `--opt`, e.g. `--opt O2`).
+5. **Per-object `.opt` sidecar & PGO subdirectories**: Each translated `.o` stores its compiled optimization flag in `<obj>.opt`, and PGO builds use separate object subdirectories (`pgo-gen`, `pgo-use-<sha256>`), so tier or profile changes recompile only affected chunks.
 6. **Optional Profile-Guided Optimization (`--pgo-gen` / `--pgo-use`)**:
    - Build an instrumented binary with `--pgo-gen` (compiles with `-fprofile-instr-generate -DWZM_PGO_GEN`, flushing profiles periodically on all platforms).
    - Run a 2-3 minute representative session (3D Lobby + Nuketown TDM) with `LLVM_PROFILE_FILE=/path/to/wzm_%p.profraw`, merge via `llvm-profdata merge -o /path/to/wzm.profdata /path/to/wzm_*.profraw`, then rebuild with `--pgo-use /path/to/wzm.profdata`.
@@ -152,7 +152,7 @@ Measured on the same Apple M3 (8-core CPU, 10-core GPU, 16 GB RAM, fanless, macO
 
 - **Slice 1 (MoltenVK & Vulkan runtime)**: Replaced runtime `setenv("MVK_CONFIG_*")` (which MoltenVK ignores because `NSProcessInfo` is snapshotted at launch) with `VK_EXT_layer_settings` (`MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0`, `MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION=1`, `MVK_CONFIG_FAST_MATH_ENABLED=1`, `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1`, `MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE=1`, `MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS=0`, `MVK_CONFIG_TEXTURE_1D_AS_2D=1`), added `fsr_upscale=auto` near-native bypass, and fixed `rt_pcache_report` for `pipeline_cache.psob`. Render-thread `vkQueueSubmit` blocking samples dropped from `544` to `2` (`-99.6%`) and pipeline build time dropped from `243.6 s` to `48.5-87.0 s`.
 - **Slice 2 (Native-resolution presets)**: Added `[graphics] preset` (`native60` / `balanced` / `ultra`) and `F10` Graphics tab controls.
-- **Slice 3 (Recompiler codegen + `-O3 -mcpu=native` + PGO)**: Added computed-goto indirect dispatch, NZCV flag elision/fusion, stack-allocated `_nv` scratchpad, `-O3` hot / `-O2` baseline tiered compilation, and macOS/Linux PGO profile flushing (`--pgo-gen` / `--pgo-use`).
+- **Slice 3 (Recompiler codegen + `-O3 -mcpu=native` + PGO)**: Added computed-goto indirect dispatch, NZCV flag elision/fusion, stack-allocated `_nv` scratchpad, `-O3` hot / `-O1` baseline tiered compilation (with `-mcpu=native` on Apple Silicon macOS), and macOS/Linux PGO profile flushing (`--pgo-gen` / `--pgo-use`).
 
 | Stage / Configuration (Native Retina `100%`) | 3D Lobby FPS (med / avg / max) | Nuketown TDM `5:2:2` FPS (med / avg / max) | TDM Frame Avg / Worst (ms) | TDM CPU % | Pipeline Build (`pl_secs`) |
 | --- | --- | --- | --- | --- | --- |

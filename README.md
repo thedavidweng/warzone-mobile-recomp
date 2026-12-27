@@ -69,7 +69,7 @@ python3 tools/cdn_backup.py --manifest ./meta_out/manifest.json --out /path/to/c
 
 ### 3. Recompile and build natively
 
-Place `--out` on a drive with at least ~10 GB free space (outside this git repo). Default builds compile in Release mode (`-DWZM_RELEASE`) with tiered `-O3 -mcpu=native` (hot chunks) / `-O2` (baseline) / `-O0` (oversized slow chunks) and optional `--pgo-gen` / `--pgo-use`; pass `--dev` to include diagnostic screenshot capture:
+Place `--out` on a drive with at least ~10 GB free space (outside this git repo). Default builds compile in Release mode (`-DWZM_RELEASE`) with tiered `-O3` hot chunks (plus `-mcpu=native` on Apple Silicon macOS) / `-O1` baseline chunks / `-O0` oversized slow chunks and optional `--pgo-gen` / `--pgo-use`; pass `--dev` to include diagnostic screenshot capture:
 
 ```sh
 python3 tools/build_wzm.py \

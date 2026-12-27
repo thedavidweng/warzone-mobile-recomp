@@ -1,8 +1,12 @@
 """Unit and integration tests for arm64rec.py CPU codegen optimizations and -O3/PGO build plumbing."""
 
+import ast
+import hashlib
 import io
+import operator
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -85,61 +89,51 @@ def _signed(val, width):
     return val - (1 << width) if val >= (1 << (width - 1)) else val
 
 
-def _eval_fused_model(kind, width, cc, a, b):
+_CMP_OPS = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+}
+
+
+def _eval_c_cond(expr, width, fa, fb, fr):
+    """Evaluate the actual emitted C condition string returned by _fused_cond_expr."""
     mask = (1 << width) - 1
-    fa, fb = a & mask, b & mask
-    if kind == "sub":
-        fr = (fa - fb) & mask
-    elif kind == "add":
-        fr = (fa + fb) & mask
-    else:
-        fr = (fa & fb) & mask
-    sfa, sfb, sfr = _signed(fa, width), _signed(fb, width), _signed(fr, width)
-    cc = {"cs": "hs", "cc": "lo"}.get(cc, cc)
-    if cc in ("al", "nv"):
-        return True
-    if kind == "sub":
-        return {
-            "eq": fa == fb,
-            "ne": fa != fb,
-            "hs": fa >= fb,
-            "lo": fa < fb,
-            "hi": fa > fb,
-            "ls": fa <= fb,
-            "ge": sfa >= sfb,
-            "lt": sfa < sfb,
-            "gt": sfa > sfb,
-            "le": sfa <= sfb,
-            "mi": sfr < 0,
-            "pl": sfr >= 0,
-        }[cc]
-    if kind == "and":
-        return {
-            "eq": fr == 0,
-            "ne": fr != 0,
-            "mi": sfr < 0,
-            "pl": sfr >= 0,
-            "lt": sfr < 0,
-            "ge": sfr >= 0,
-            "gt": sfr > 0,
-            "le": sfr <= 0,
-            "hs": False,
-            "lo": True,
-            "hi": False,
-            "ls": True,
-            "vs": False,
-            "vc": True,
-        }[cc]
-    return {
-        "eq": fr == 0,
-        "ne": fr != 0,
-        "hs": fr < fa,
-        "lo": fr >= fa,
-        "hi": (fr < fa) and (fr != 0),
-        "ls": (fr >= fa) or (fr == 0),
-        "mi": sfr < 0,
-        "pl": sfr >= 0,
-    }[cc]
+    py_expr = (
+        expr.replace("(int32_t)", "_s32(")
+        .replace("(int64_t)", "_s64(")
+        .replace("&&", " and ")
+        .replace("||", " or ")
+    )
+    py_expr = re.sub(r"(_s(?:32|64)\()([a-z_]+)", r"\1\2)", py_expr)
+    names = {"fa_": fa & mask, "fb_": fb & mask, "fr_": fr & mask}
+    tree = ast.parse(py_expr, mode="eval")
+
+    def walk(node):
+        if isinstance(node, ast.Expression):
+            return walk(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, int):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in names:
+            return names[node.id]
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 1:
+            if node.func.id == "_s32":
+                return _signed(walk(node.args[0]), 32)
+            if node.func.id == "_s64":
+                return _signed(walk(node.args[0]), 64)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            return _CMP_OPS[type(node.ops[0])](walk(node.left), walk(node.comparators[0]))
+        if isinstance(node, ast.BoolOp):
+            vals = [bool(walk(v)) for v in node.values]
+            return all(vals) if isinstance(node.op, ast.And) else any(vals)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not bool(walk(node.operand))
+        raise AssertionError(f"Unsupported C condition AST in {expr!r}: {ast.dump(node)}")
+
+    return bool(walk(tree))
 
 
 class TestComputedGotoDispatch(unittest.TestCase):
@@ -232,16 +226,16 @@ class TestFlagElisionAndFusion(unittest.TestCase):
                     for a in vals:
                         for b in vals:
                             if kind == "sub":
-                                _, flags = _ref_awc(a, (~b) & mask, 1, width)
+                                r, flags = _ref_awc(a, (~b) & mask, 1, width)
                             elif kind == "add":
-                                _, flags = _ref_awc(a, b, 0, width)
+                                r, flags = _ref_awc(a, b, 0, width)
                             else:
                                 r = (a & b) & mask
                                 flags = ((r >> (width - 1)) & 1, 1 if r == 0 else 0, 0, 0)
                             self.assertEqual(
-                                _eval_fused_model(kind, width, cc, a, b),
+                                _eval_c_cond(expr, width, a, b, r),
                                 _ref_cond(flags, cc),
-                                f"mismatch for kind={kind} w={width} cc={cc} a={a:#x} b={b:#x}",
+                                f"mismatch for kind={kind} w={width} cc={cc} expr={expr!r} a={a:#x} b={b:#x}",
                             )
 
     def test_dead_flag_elision_drops_awc_and_nz_when_overwritten(self):
@@ -332,9 +326,24 @@ class TestFlagElisionAndFusion(unittest.TestCase):
         arm64rec.emit_function(tr_call, 0x4000, 0x4010, insns_call, buf_c)
         self.assertIn("/* 4000 */ (void)(awc32(", buf_c.getvalue())
 
+    def test_cmp_fcsel_and_tst_bls_preserve_aarch64_pstate_nzcv_semantics(self):
+        # AArch64 FCSEL reads PSTATE.NZCV (shared with integer CMP); TST sets C=0 so LS (!(C && !Z)) is always true.
+        insns = [
+            (0x1000, "cmp", "w0, w1"),
+            (0x1004, "fcsel", "d0, d1, d2, eq"),
+            (0x1008, "tst", "x0, #1"),
+            (0x100C, "b.ls", "0x1014"),
+            (0x1010, "mov", "x0, #0"),
+            (0x1014, "cmp", "w2, #0"),
+            (0x1018, "ret", ""),
+        ]
+        _, code = _emit_single(0x1000, 0x101C, insns)
+        self.assertIn("V0 = vU64((fa_ == fb_) ? V1.d[0] : V2.d[0]);", code)
+        self.assertIn("if (1) { goto L_1014; }", code)
+
 
 class TestNonVolatileStackAccess(unittest.TestCase):
-    def test_frame_private_sp_uses_nv_even_in_loop_while_heap_stays_volatile(self):
+    def test_frame_private_sp_uses_nv_within_allocated_frame_while_heap_stays_volatile(self):
         insns = [
             (0x1000, "sub", "sp, sp, #0x20"),
             (0x1004, "stp", "x0, x1, [sp]"),
@@ -351,21 +360,47 @@ class TestNonVolatileStackAccess(unittest.TestCase):
         # Heap load from x0 MUST stay volatile ld64
         self.assertIn("/* 100c */ { uint64_t ea_ = (R0 + (uint64_t)(int64_t)8); R3 = (uint64_t)(ld64(ea_));", code)
 
-    def test_escaped_sp_keeps_volatile_inside_loop_and_nv_outside_loop(self):
+    def test_pre_and_post_indexed_prologue_epilogue_track_frame_depth(self):
+        insns = [
+            (0x1100, "stp", "x29, x30, [sp, #-0x30]!"),
+            (0x1104, "str", "x0, [sp, #0x20]"),
+            (0x1108, "ldr", "x1, [sp, #0x30]"),   # caller frame (beyond 0x30) -> MUST stay volatile
+            (0x110C, "ldp", "x29, x30, [sp], #0x30"),
+            (0x1110, "ret", ""),
+        ]
+        _, code = _emit_single(0x1100, 0x1114, insns)
+        self.assertIn("/* 1100 */ { uint64_t ea_ = (SP + (uint64_t)(int64_t)-48); st64_nv(", code)
+        self.assertIn("/* 1104 */ { uint64_t ea_ = (SP + (uint64_t)(int64_t)32); st64_nv(", code)
+        self.assertIn("/* 1108 */ { uint64_t ea_ = (SP + (uint64_t)(int64_t)48); R1 = (uint64_t)(ld64(ea_));", code)
+        self.assertIn("/* 110c */ { uint64_t ea_ = SP; uint64_t t1_ = ld64_nv(ea_), t2_ = ld64_nv(ea_ + 8);", code)
+
+    def test_caller_frame_without_local_allocation_stays_volatile(self):
+        # Caller may have published its own SP before calling this leaf polling helper.
+        insns = [
+            (0x1200, "ldrb", "w0, [sp]"),
+            (0x1204, "cbz", "w0, 0x1200"),
+            (0x1208, "ret", ""),
+        ]
+        _, code = _emit_single(0x1200, 0x120C, insns)
+        self.assertIn("/* 1200 */ { uint64_t ea_ = SP; R0 = (uint32_t)(ld8(ea_));", code)
+        self.assertNotIn("_nv(", code)
+
+    def test_escaped_sp_keeps_volatile_both_inside_and_outside_cycles(self):
         insns = [
             (0x2000, "sub", "sp, sp, #0x20"),
-            (0x2004, "str", "x0, [sp, #0x10]"),   # outside loop -> safe _nv
-            (0x2008, "add", "x0, sp, #0x10"),     # sp escapes to x0!
-            (0x200C, "ldrb", "w8, [sp, #0x10]"),  # inside loop -> MUST stay volatile ld8!
-            (0x2010, "cbz", "w8, 0x200c"),
-            (0x2014, "ldr", "x0, [sp, #0x10]"),   # outside loop -> safe _nv
-            (0x2018, "add", "sp, sp, #0x20"),
-            (0x201C, "ret", ""),
+            (0x2004, "add", "x2, sp, #0x10"),     # sp escapes to x2!
+            (0x2008, "str", "x2, [x3]"),          # publish stack pointer
+            (0x200C, "ldrb", "w0, [sp, #0x10]"),  # outside loop -> MUST stay volatile!
+            (0x2010, "ldrb", "w8, [x1]"),         # poll ready flag
+            (0x2014, "cbz", "w8, 0x2010"),
+            (0x2018, "ldrb", "w9, [sp, #0x10]"),  # outside loop -> MUST stay volatile!
+            (0x201C, "add", "sp, sp, #0x20"),
+            (0x2020, "ret", ""),
         ]
-        _, code = _emit_single(0x2000, 0x2020, insns)
-        self.assertIn("/* 2004 */ { uint64_t ea_ = (SP + (uint64_t)(int64_t)16); st64_nv(", code)
-        self.assertIn("/* 200c */ { uint64_t ea_ = (SP + (uint64_t)(int64_t)16); R8 = (uint32_t)(ld8(ea_));", code)
-        self.assertIn("/* 2014 */ { uint64_t ea_ = (SP + (uint64_t)(int64_t)16); R0 = (uint64_t)(ld64_nv(ea_));", code)
+        _, code = _emit_single(0x2000, 0x2024, insns)
+        self.assertIn("/* 200c */ { uint64_t ea_ = (SP + (uint64_t)(int64_t)16); R0 = (uint32_t)(ld8(ea_));", code)
+        self.assertIn("/* 2018 */ { uint64_t ea_ = (SP + (uint64_t)(int64_t)16); R9 = (uint32_t)(ld8(ea_));", code)
+        self.assertNotIn("_nv(", code)
 
     def test_recwriter_emits_nv_header_only_when_needed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -406,12 +441,13 @@ class TestBuildO3NativeAndPgo(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             prof = root / "merged.profdata"
-            prof.write_bytes(b"prof")
+            prof.write_bytes(b"prof-v1")
+            want_hash = hashlib.sha256(b"prof-v1").hexdigest()[:12]
             cf, lf, sub = build_wzm.resolve_pgo_flags(pgo_use=str(prof))
             want_prof = os.path.abspath(str(prof))
             self.assertEqual(cf, [f"-fprofile-instr-use={want_prof}"])
             self.assertEqual(lf, [])
-            self.assertEqual(sub, "pgo-use")
+            self.assertEqual(sub, f"pgo-use-{want_hash}")
 
             gen = root / "gen"
             gen.mkdir()
@@ -435,6 +471,22 @@ class TestBuildO3NativeAndPgo(unittest.TestCase):
             self.assertEqual(Path(by_name["rec_0001.c"][1]).parent, pgo_obj)
             self.assertNotIn(f"-fprofile-instr-use={prof.resolve()}", by_name["rec_0002.c"][0])
             self.assertEqual(Path(by_name["rec_0002.c"][1]).parent, obj)
+
+    def test_pgo_profile_content_fingerprint_invalidates_hot_and_runtime_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prof = root / "wzm.profdata"
+            prof.write_bytes(b"profile-contents-v1")
+            _, _, sub1 = build_wzm.resolve_pgo_flags(pgo_use=str(prof))
+            _, _, sub1_again = build_wzm.resolve_pgo_flags(pgo_use=str(prof))
+            self.assertEqual(sub1, sub1_again)
+            self.assertTrue(sub1.startswith("pgo-use-"))
+
+            # Same path with updated profile contents must produce a distinct cache subdir
+            prof.write_bytes(b"profile-contents-v2")
+            _, _, sub2 = build_wzm.resolve_pgo_flags(pgo_use=str(prof))
+            self.assertNotEqual(sub1, sub2)
+            self.assertTrue(sub2.startswith("pgo-use-"))
 
     def test_timeout_fallback_ladder_steps_o3_to_o1_before_o0(self):
         with tempfile.TemporaryDirectory() as tmp:

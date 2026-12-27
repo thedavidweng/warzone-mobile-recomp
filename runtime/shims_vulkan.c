@@ -709,6 +709,14 @@ static int env_int_def(const char *name, int def) {
     const char *v = getenv(name);
     return (v && *v) ? atoi(v) : def;
 }
+static int env_int_mvk(const char *wzm_name, const char *mvk_name, int def) {
+    const char *v = getenv(wzm_name);
+    if (!v || !*v) v = getenv(mvk_name);
+    if (!v || !*v) return def;
+    if (tolower((unsigned char)v[0]) == 't') return 1;
+    if (tolower((unsigned char)v[0]) == 'f') return 0;
+    return atoi(v);
+}
 #endif
 static void h_create_instance(Ctx *c) {
     uint8_t ci[64]; memcpy(ci, P(0), 64);
@@ -728,13 +736,13 @@ static void h_create_instance(Ctx *c) {
         if (!has_pe) ne2[ke++] = "VK_KHR_portability_enumeration";
         *(uint32_t *)(ci + 16) |= 1u; /* VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR */
     }
-    uint32_t mvk_sync_submits = (uint32_t)(env_int_def("WZM_MVK_SYNC_SUBMITS", 0) != 0);
-    uint32_t mvk_max_compile  = (uint32_t)(env_int_def("WZM_MVK_MAX_COMPILE", 1) != 0);
-    int32_t  mvk_fast_math    = (int32_t)env_int_def("WZM_MVK_FAST_MATH", 1);
-    uint32_t mvk_arg_buffers  = (uint32_t)(env_int_def("WZM_MVK_ARG_BUFFERS", 1) != 0);
-    int32_t  mvk_sem_style    = (int32_t)env_int_def("WZM_MVK_SEMAPHORE_STYLE", 1);
-    int32_t  mvk_prefill      = (int32_t)env_int_def("WZM_MVK_PREFILL", 0);
-    uint32_t mvk_tex1d_as_2d  = (uint32_t)(env_int_def("WZM_MVK_TEX1D_AS_2D", 1) != 0);
+    uint32_t mvk_sync_submits = (uint32_t)(env_int_mvk("WZM_MVK_SYNC_SUBMITS",    "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS",              0) != 0);
+    uint32_t mvk_max_compile  = (uint32_t)(env_int_mvk("WZM_MVK_MAX_COMPILE",     "MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", 1) != 0);
+    int32_t  mvk_fast_math    = (int32_t)env_int_mvk  ("WZM_MVK_FAST_MATH",       "MVK_CONFIG_FAST_MATH_ENABLED",                      1);
+    uint32_t mvk_arg_buffers  = (uint32_t)(env_int_mvk("WZM_MVK_ARG_BUFFERS",     "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS",             1) != 0);
+    int32_t  mvk_sem_style    = (int32_t)env_int_mvk  ("WZM_MVK_SEMAPHORE_STYLE", "MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE",             1);
+    int32_t  mvk_prefill      = (int32_t)env_int_mvk  ("WZM_MVK_PREFILL",         "MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS",          0);
+    uint32_t mvk_tex1d_as_2d  = (uint32_t)(env_int_mvk("WZM_MVK_TEX1D_AS_2D",     "MVK_CONFIG_TEXTURE_1D_AS_2D",                       1) != 0);
     MvkLayerSetting mvk_settings[7] = {
         { "MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS",               VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &mvk_sync_submits },
         { "MoltenVK", "MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION",  VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &mvk_max_compile  },
@@ -4378,6 +4386,7 @@ static uint64_t pcache_get(void *dev) {   /* vk_mu held */
 }
 void rt_pcache_save(void) {
     /* nothing new since the last save: skip (reading the whole cache back holds vk_mu, which the render thread needs) */
+    if (!pcache_on()) return;
     static long long saved_pl = -1; if (pl_count == saved_pl) return;
     pthread_mutex_lock(&vk_mu);
     uint64_t target = g_pcache;
@@ -4388,22 +4397,49 @@ void rt_pcache_save(void) {
         target_dev = game_cache_devs[0];
     }
     if (!target || !target_dev) { pthread_mutex_unlock(&vk_mu); return; }
-    saved_pl = pl_count;
+    long long cur_pl = pl_count;
     size_t n = 0; void *data = NULL;
+    int got = 0;
     typedef VkResult (*PFN_GD)(void *, uint64_t, size_t *, void *);
-    if (((PFN_GD)VKF("vkGetPipelineCacheData"))(target_dev, target, &n, NULL) == 0 && n) {
-        data = malloc(n);
-        if (data && ((PFN_GD)VKF("vkGetPipelineCacheData"))(target_dev, target, &n, data) != 0) n = 0;
+    PFN_GD get_data = (PFN_GD)VKF("vkGetPipelineCacheData");
+    if (get_data && get_data(target_dev, target, &n, NULL) == 0) {
+        if (n == 0) {
+            got = 1;
+        } else {
+            data = malloc(n);
+            if (data && get_data(target_dev, target, &n, data) == 0) {
+                got = 1;
+            } else {
+                n = 0;
+            }
+        }
     }
     pthread_mutex_unlock(&vk_mu);
+    if (!got) { free(data); return; }
     static size_t last_saved;
+    int persisted = 1;
     if (n && n != last_saved) {
+        persisted = 0;
         FILE *f = fopen("pipeline_cache.bin.part", "wb");
-        if (f) { size_t w = fwrite(data, 1, n, f); fclose(f);
-            if (w == n) { remove("pipeline_cache.bin"); rename("pipeline_cache.bin.part", "pipeline_cache.bin"); last_saved = n;
-                fprintf(stderr, "[pcache] saved %zu KB (%lld pipelines built this run, %.1f s spent building)\n", n >> 10, pl_count, pl_secs); } }
+        if (f) {
+            size_t w = fwrite(data, 1, n, f);
+            int c_ok = (fclose(f) == 0);
+            if (w == n && c_ok) {
+#ifdef _WIN32
+                remove("pipeline_cache.bin");
+#endif
+                if (rename("pipeline_cache.bin.part", "pipeline_cache.bin") == 0) {
+                    last_saved = n;
+                    persisted = 1;
+                    fprintf(stderr, "[pcache] saved %zu KB (%lld pipelines built this run, %.1f s spent building)\n",
+                            n >> 10, cur_pl, pl_secs);
+                }
+            }
+            if (!persisted) remove("pipeline_cache.bin.part");
+        }
     }
     free(data);
+    if (persisted) saved_pl = cur_pl;
 }
 static const char *game_pc_state = "not requested";
 const char *rt_pcache_game_state(void) { return __atomic_load_n(&game_pc_state, __ATOMIC_ACQUIRE); }
