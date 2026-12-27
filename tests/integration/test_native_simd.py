@@ -84,7 +84,10 @@ def run_pairs(pairs, tmp):
     exe = Path(tmp) / "simd"
     subprocess.run(["clang", "-w", "-O1", "-march=armv8-a", "-ffp-contract=off", f"-I{RUNTIME}", str(src), "-o", str(exe), "-lm"],
                    check=True)
-    return subprocess.run([str(exe)], capture_output=True, text=True).stdout.splitlines()
+    run = subprocess.run([str(exe)], capture_output=True, text=True)
+    lines = run.stdout.splitlines()
+    assert run.returncode == bool(lines), f"the comparison stopped early: exit code {run.returncode}"
+    return lines
 
 
 def mismatches(insns, tmp):
