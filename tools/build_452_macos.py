@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(REPO, "tools"))
 from build_wzm import (  # noqa: E402
     HOT_OPT_FLAG,
     SLOW_OPT_FLAG,
+    BASELINE_OPT_FLAG,
     extract_opt_flag,
     is_obj_cached,
     load_target_tiers,
@@ -155,7 +156,7 @@ def main():
         "-I", gen_dir,
     ]
     rt_cflags = common_cflags + ["-O2"] + pgo_cflags + sdl_cflags
-    gen_cflags = common_cflags + translated_cpu_flags() + ["-O1"]
+    gen_cflags = common_cflags + translated_cpu_flags() + [BASELINE_OPT_FLAG]
     cxxflags = [
         "-w", "-O2", "-std=c++20", *cpu_flags,
         "-DASTCENC_DECOMPRESS_ONLY",

@@ -82,7 +82,7 @@ def _collect_tier_flags(builder, argv: list[str], tier_dir: Path, tier_cfg: dict
 
 
 class TestTieredCompile(unittest.TestCase):
-    def _assert_all_three_tiers(self, recorded: dict[str, tuple[list[str], str]], baseline: str = "-O1") -> None:
+    def _assert_all_three_tiers(self, recorded: dict[str, tuple[list[str], str]]) -> None:
         hot_flags, hot_note = recorded["rec_0001.c"]
         self.assertIn("-O3", hot_flags)
         self.assertNotIn("-O2", hot_flags)
@@ -91,7 +91,7 @@ class TestTieredCompile(unittest.TestCase):
         self.assertEqual(hot_note, "O3(hot)")
 
         cold_flags, cold_note = recorded["rec_0002.c"]
-        self.assertIn(baseline, cold_flags)
+        self.assertEqual(build_wzm.extract_opt_flag(cold_flags), build_wzm.BASELINE_OPT_FLAG)
         self.assertEqual(cold_note, "")
 
         slow_flags, slow_note = recorded["rec_0003.c"]
@@ -163,7 +163,7 @@ class TestTieredCompile(unittest.TestCase):
                 "--jobs", "1",
             ]
             recorded = _collect_tier_flags(build_452_macos, argv, root / "tiers", tier_cfg)
-            self._assert_all_three_tiers(recorded, baseline="-O1")
+            self._assert_all_three_tiers(recorded)
 
     def test_build_wzm_applies_all_three_tiers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -186,7 +186,7 @@ class TestTieredCompile(unittest.TestCase):
                 mock.patch.object(build_wzm, "setup_run_dir"),
             ):
                 recorded = _collect_tier_flags(build_wzm, argv, root / "tiers", tier_cfg)
-            self._assert_all_three_tiers(recorded, baseline="-O1")
+            self._assert_all_three_tiers(recorded)
 
     def test_tier_scan_cache_reuses_defined_addrs_and_refreshes_on_change(self):
         with tempfile.TemporaryDirectory() as tmp:
