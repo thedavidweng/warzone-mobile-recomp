@@ -547,7 +547,8 @@ def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir):
             f.write("set WZM_OFFLINE=1\r\nset WZM_NO_EXIT=1\r\nset WZM_TRUST_SHARDS=1\r\n")
             f.write("set WZM_UNKNOWN_CALL=skip\r\nset WZM_RUN_SECONDS=100000000\r\nset WZM_ZONE_SURVIVE=1\r\n")
             f.write("set WZM_APP_TASKS=0\r\nset WZM_DEFAULTS=0\r\nset WZM_JNI_QUIET=1\r\n")
-            f.write(f'"{os.path.abspath(exe_path)}" libgame.so %*\r\npopd\r\n')
+            f.write(f'"{os.path.abspath(exe_path)}" libgame.so %*\r\n')
+            f.write("set WZM_RC=%ERRORLEVEL%\r\npopd\r\nexit /b %WZM_RC%\r\n")
     else:
         sh = os.path.join(run_dir, "launch.sh")
         with open(sh, "w", encoding="utf-8") as f:
