@@ -32,8 +32,10 @@ extern void rt_overlay_enable(int on);
 typedef struct { const char *key, *sec, *ini; int kind; double lo, hi; const char *words, *def; int clear; } GfxKey;
 static const GfxKey KEYS[] = {
     /* display */
+    { "preset",        "graphics", "preset",        2, 0, 0, "native60 balanced ultra", "balanced", 0 },
     { "render_scale",  "graphics", "render_scale",  1, 0, 100, NULL, "0", 0 },
     { "upscaler",      "graphics", "upscaler",      2, 0, 0, "fsr1 linear", "fsr1", 0 },
+    { "fsr_upscale",   "graphics", "fsr_upscale",   2, 0, 0, "auto 0 1", "auto", 0 },
     { "fsr_sharpness", "graphics", "fsr_sharpness", 1, 0, 2, NULL, "0.25", 0 },
     { "fps_limit",     "graphics", "fps_limit",     0, 0, 1000, NULL, "0", 0 },
     { "fov",           "graphics", "fov",           0, 60, 120, NULL, "90", 0 },

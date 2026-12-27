@@ -225,6 +225,261 @@ def label_addr(tok):
 # ----------------------------------------------------------------------------------
 # translator
 # ----------------------------------------------------------------------------------
+FLAG_OPT = os.environ.get('WZM_FLAG_OPT', '1') != '0'
+STACK_NV = os.environ.get('WZM_STACK_NV', '1') != '0'
+CGOTO = os.environ.get('WZM_CGOTO', '1') != '0'
+CGOTO_MAX_TARGETS = int(os.environ.get('WZM_CGOTO_MAX_TARGETS', '512'))
+
+_FLAG_READ_MN = frozenset((
+    'csel', 'csinc', 'csinv', 'csneg', 'cset', 'csetm', 'cinc', 'cinv', 'cneg', 'fcsel',
+    'ccmp', 'ccmn', 'fccmp', 'fccmpe', 'adc', 'adcs', 'sbc', 'sbcs', 'ngc', 'ngcs',
+))
+_FLAG_KILL_MN = frozenset((
+    'cmp', 'cmn', 'tst', 'adds', 'subs', 'negs', 'ands', 'bics', 'adcs', 'sbcs', 'ngcs',
+    'fcmp', 'fcmpe', 'ccmp', 'ccmn', 'fccmp', 'fccmpe',
+))
+_FLAG_BARRIER_MN = frozenset((
+    'bl', 'blr', 'blraa', 'blrab', 'blraaz', 'blrabz', 'svc', 'brk', 'hlt', 'udf',
+    'br', 'braa', 'brab', 'braaz', 'brabz', 'ret', 'retaa', 'retab',
+))
+_FUSABLE_PROD_MN = frozenset(('cmp', 'cmn', 'tst', 'adds', 'subs', 'negs', 'ands', 'bics'))
+_FUSABLE_CONS_MN = frozenset(('csel', 'csinc', 'csinv', 'csneg', 'cset', 'csetm', 'cinc', 'cinv', 'cneg', 'fcsel'))
+_SP_MEM_MN = frozenset((
+    'ldr', 'str', 'ldur', 'stur', 'ldtr', 'sttr',
+    'ldrb', 'ldrh', 'ldrsb', 'ldrsh', 'ldrsw', 'strb', 'strh',
+    'ldurb', 'ldurh', 'ldursb', 'ldursh', 'ldursw', 'sturb', 'sturh',
+    'ldtrb', 'ldtrh', 'ldtrsb', 'ldtrsh', 'ldtrsw', 'sttrb', 'sttrh',
+    'ldp', 'ldpsw', 'ldnp', 'stp', 'stnp',
+))
+_SP_TOKEN_RE = re.compile(r'\bw?sp\b')
+
+_SP_FIXED_SIZE = {
+    'ldrb': 1, 'ldrsb': 1, 'strb': 1, 'ldurb': 1, 'ldursb': 1, 'sturb': 1, 'ldtrb': 1, 'ldtrsb': 1, 'sttrb': 1,
+    'ldrh': 2, 'ldrsh': 2, 'strh': 2, 'ldurh': 2, 'ldursh': 2, 'sturh': 2, 'ldtrh': 2, 'ldtrsh': 2, 'sttrh': 2,
+    'ldrsw': 4, 'ldursw': 4, 'ldtrsw': 4, 'ldpsw': 8,
+}
+
+def _parse_sp_imm_mem(mn, o):
+    """Parse a [sp{, #imm}] scalar memory op into (kind, off, size, sp_delta), or None if not provably [sp, #imm]."""
+    is_pair = mn in ('ldp', 'ldpsw', 'ldnp', 'stp', 'stnp')
+    mem_idx = 2 if is_pair else 1
+    if mem_idx >= len(o) or any(_SP_TOKEN_RE.search(o[k]) for k in range(mem_idx)):
+        return None
+    t = o[mem_idx].strip()
+    pre = t.endswith('!')
+    if pre:
+        t = t[:-1].strip()
+    if not (t.startswith('[') and t.endswith(']')):
+        return None
+    parts = [p.strip() for p in t[1:-1].split(',')]
+    if parts[0] != 'sp':
+        return None
+    try:
+        if len(parts) == 1:
+            off = 0
+        elif len(parts) == 2 and is_imm(parts[1]):
+            off = imm(parts[1])
+        else:
+            return None
+        if len(o) == mem_idx + 1:
+            kind = 'pre' if pre else 'plain'
+            sp_delta = -off if pre else 0
+        elif len(o) == mem_idx + 2 and not pre and off == 0 and is_imm(o[mem_idx + 1]):
+            kind = 'post'
+            sp_delta = -imm(o[mem_idx + 1])
+        else:
+            return None
+        if mn in _SP_FIXED_SIZE:
+            size = _SP_FIXED_SIZE[mn]
+        else:
+            bits = width(o[0]) if is_gpr(o[0]) else fpr(o[0])[1]
+            size = (bits // 8) * (2 if is_pair else 1)
+    except (Unsupported, KeyError, IndexError, ValueError):
+        return None
+    return kind, off, size, sp_delta
+
+def _sp_imm_delta(mn, o):
+    """Return frame-depth delta (entry_sp - sp) for constant add/sub sp, sp, #imm{, lsl #n}, or None."""
+    if mn not in ('add', 'sub') or len(o) < 3 or len(o) > 4:
+        return None
+    if o[0].strip() != 'sp' or o[1].strip() != 'sp' or not is_imm(o[2]):
+        return None
+    try:
+        v = imm(o[2])
+        if len(o) == 4:
+            sh = o[3].split()
+            if len(sh) != 2 or sh[0] != 'lsl' or not is_imm(sh[1]):
+                return None
+            v <<= imm(sh[1])
+    except (Unsupported, ValueError):
+        return None
+    return v if mn == 'sub' else -v
+
+def _build_cfg(fc, insns):
+    """Build intra-function CFG (succs, exits, direct_targets, has_br, br_sites)."""
+    n = len(insns)
+    idx = {a: i for i, (a, _, _) in enumerate(insns)}
+    succs = [[] for _ in range(n)]
+    exits = [False] * n
+    direct_targets = {fc.start} | set(fc.tr.extra_entries.get(fc.start, ()))
+    has_br = False
+    br_sites = []
+    for i, (a, mn, ops) in enumerate(insns):
+        if mn in ('br', 'braa', 'brab', 'braaz', 'brabz'):
+            has_br = True; br_sites.append(a); exits[i] = True
+            continue
+        if mn in ('ret', 'retaa', 'retab', 'udf', 'hlt'):
+            exits[i] = True
+            continue
+        falls = (mn != 'b')
+        if mn == 'b' or mn.startswith('b.') or mn.startswith('bc.') or mn in ('cbz', 'cbnz', 'tbz', 'tbnz'):
+            try:
+                t = label_addr(split_ops(ops)[-1])
+            except Exception:
+                t = -1
+            if t in idx:
+                direct_targets.add(t)
+                succs[i].append(idx[t])
+            else:
+                exits[i] = True
+        if falls:
+            if i + 1 < n: succs[i].append(i + 1)
+            else: exits[i] = True
+    return idx, succs, exits, direct_targets, has_br, br_sites
+
+def _restricted_br_targets(tr, start, fc_addrs, direct_targets, br_sites):
+    bt = getattr(tr, 'br_targets', {})
+    if not br_sites or not all(b in bt for b in br_sites):
+        return None
+    tg = set()
+    for b in br_sites: tg |= bt[b][0]
+    entries = direct_targets | tg | set(tr.extra_entries.get(start, ()))
+    straight = all(bt[b][1] < b and not any(x in entries for x in fc_addrs if bt[b][1] < x <= b) for b in br_sites)
+    if tg and straight and all(x in fc_addrs for x in tg):
+        return tg
+    return None
+
+def _analyze_flags(fc, insns, cfg):
+    """Exact backward NZCV liveness analysis over the function's CFG.
+    Returns (live_out, all_targets). Conservatively treats calls, returns, br,
+    traps, out-of-function branches, sl_sites, and insn_hooks as reading F."""
+    idx, succs, exits, direct_targets, has_br, br_sites = cfg
+    n = len(insns)
+    sl_sites = getattr(fc.tr, 'sl_sites', {})
+    insn_hooks = getattr(fc.tr, 'insn_hooks', ())
+    if has_br:
+        rtg = _restricted_br_targets(fc.tr, fc.start, fc.addrs, direct_targets, br_sites)
+        all_targets = (direct_targets | rtg) if rtg is not None else set(fc.addrs)
+    else:
+        all_targets = direct_targets
+    reads = [False] * n
+    kills = [False] * n
+    for i, (a, mn, ops) in enumerate(insns):
+        if a in sl_sites or a in insn_hooks:
+            reads[i] = True
+            continue
+        if mn.startswith('b.') or mn.startswith('bc.') or mn in _FLAG_READ_MN or mn in _FLAG_BARRIER_MN:
+            reads[i] = True
+        elif mn == 'mrs' and 'nzcv' in ops.lower():
+            reads[i] = True
+        if exits[i]:
+            reads[i] = True
+        if mn in _FLAG_KILL_MN or (mn == 'msr' and 'nzcv' in ops.lower()):
+            kills[i] = True
+    live_in = [False] * n
+    live_out = [False] * n
+    changed = True
+    while changed:
+        changed = False
+        for i in range(n - 1, -1, -1):
+            lo = exits[i] or any(live_in[s] for s in succs[i])
+            li = reads[i] or (lo and not kills[i])
+            if lo != live_out[i] or li != live_in[i]:
+                live_out[i] = lo; live_in[i] = li; changed = True
+    return live_out, all_targets
+
+def _analyze_stack_nv(fc, insns, cfg):
+    """Return set of instruction addresses where [sp, #imm] scalar loads/stores
+    are provably thread-private without volatile:
+      - sp must never escape to any GPR (or be modified by non-constant ops), AND
+      - the accessed byte range must lie strictly within the local stack frame
+        freshly allocated by this function (0 <= off and off + size <= depth),
+        so caller-frame slots that an ancestor may have published stay volatile."""
+    if not STACK_NV or not insns:
+        return set()
+    idx, succs, _, direct_targets, has_br, br_sites = cfg
+    n = len(insns)
+    sl_sites = getattr(fc.tr, 'sl_sites', {})
+    insn_hooks = getattr(fc.tr, 'insn_hooks', ())
+    sp_deltas = [0] * n
+    candidates = []
+    for i, (a, mn, ops) in enumerate(insns):
+        if not _SP_TOKEN_RE.search(ops):
+            continue
+        o = split_ops(ops)
+        if mn in _SP_MEM_MN:
+            parsed = _parse_sp_imm_mem(mn, o)
+            if parsed is not None:
+                kind, off, size, delta = parsed
+                sp_deltas[i] = delta
+                if a not in sl_sites and a not in insn_hooks:
+                    candidates.append((i, a, kind, off, size))
+                continue
+        delta = _sp_imm_delta(mn, o)
+        if delta is not None:
+            sp_deltas[i] = delta
+            continue
+        return set()
+    if not candidates:
+        return set()
+    eff_succs = succs
+    if has_br:
+        rtg = _restricted_br_targets(fc.tr, fc.start, fc.addrs, direct_targets, br_sites)
+        if rtg is None:
+            return set()
+        br_dests = [idx[t] for t in rtg if t in idx]
+        eff_succs = [list(s) for s in succs]
+        for b in br_sites:
+            if b in idx:
+                eff_succs[idx[b]].extend(br_dests)
+    # Forward dataflow tracking constant frame depth (entry_sp - sp):
+    # None = unvisited, -1 = unknown/conflicting/negative, >= 0 = exact allocated bytes.
+    in_depth = [None] * n
+    work = []
+    entry_indices = {0}
+    for e in fc.tr.extra_entries.get(fc.start, ()):
+        if e in idx:
+            entry_indices.add(idx[e])
+    for ei in entry_indices:
+        in_depth[ei] = 0
+        work.append(ei)
+    while work:
+        i = work.pop()
+        d = in_depth[i]
+        if d < 0:
+            out_d = -1
+        else:
+            nd = d + sp_deltas[i]
+            out_d = nd if nd >= 0 else -1
+        for s in eff_succs[i]:
+            cur = in_depth[s]
+            merged = out_d if cur is None else (cur if cur == out_d else -1)
+            if merged != cur:
+                in_depth[s] = merged
+                work.append(s)
+    safe = set()
+    for i, a, kind, off, size in candidates:
+        d = in_depth[i]
+        if d is None or d < 0:
+            continue
+        if kind == 'pre':
+            eff_d = d - off
+            if eff_d >= 0 and size <= eff_d:
+                safe.add(a)
+        elif 0 <= off and off + size <= d:
+            safe.add(a)
+    return safe
+
 class FuncCtx:
     def __init__(self, tr, start, end, insns):
         self.tr = tr; self.start = start; self.end = end; self.insns = insns
@@ -234,6 +489,7 @@ class FuncCtx:
         self.has_br = False
         self.br_sites = []        # addresses of this function's br instructions
         self.restricted = None    # br dispatch limited to the jump-table targets (set of addresses), or None
+        self.nv_sp_addrs = set()  # addresses where [sp, #imm] scalar mem ops can safely be non-volatile
         self.unsupported = []
 
     def inside(self, a): return self.start <= a < self.end and a in self.addrs
@@ -342,7 +598,39 @@ class Translator:
         roots = [start] + sorted(self.extra_entries.get(start, ()))
         reach = self.reachable(start, insns, roots)
         fc.reach = reach
-        for a, mn, ops in insns:
+        cfg = _build_cfg(fc, insns) if (FLAG_OPT or STACK_NV) and insns else None
+        live_out, all_targets = _analyze_flags(fc, insns, cfg) if (FLAG_OPT and cfg is not None) else (None, None)
+        fc.nv_sp_addrs = _analyze_stack_nv(fc, insns, cfg) if (STACK_NV and cfg is not None) else set()
+        sl_sites = getattr(self, 'sl_sites', {})
+        insn_hooks = getattr(self, 'insn_hooks', ())
+        n_insns = len(insns)
+        i = 0
+        while i < n_insns:
+            a, mn, ops = insns[i]
+            if live_out is not None and a not in sl_sites and a not in insn_hooks:
+                if not live_out[i]:
+                    elided = self._try_elide_dead_flags(fc, a, mn, ops)
+                    if elided is not None:
+                        self.stats['info:flag-dead-elided'] += 1
+                        body.append((a, elided))
+                        i += 1
+                        continue
+                elif (
+                    mn in _FUSABLE_PROD_MN
+                    and i + 1 < n_insns
+                    and insns[i + 1][0] not in all_targets
+                    and insns[i + 1][0] not in sl_sites
+                    and insns[i + 1][0] not in insn_hooks
+                    and not live_out[i + 1]
+                ):
+                    a2, mn2, ops2 = insns[i + 1]
+                    fused = self._try_fuse_flag_pair(fc, a, mn, ops, a2, mn2, ops2)
+                    if fused is not None:
+                        self.stats['info:flag-fused'] += 1
+                        body.append((a, fused))
+                        body.append((a2, []))
+                        i += 2
+                        continue
             try:
                 lines = self.emit(fc, a, mn, ops)
             except (Unsupported, KeyError, IndexError, ValueError, AttributeError) as e:
@@ -353,7 +641,7 @@ class Translator:
                 self.stats['%s:%s' % (kind, mn)] += 1
                 if len(self.samples[mn]) < 3: self.samples[mn].append('%x: %s %s' % (a, mn, ops))
                 lines = ['STORE_ALL(); rt_trap(c, IMG(0x%x), "%s %s");' % (a, mn, ops.replace('\\', '\\\\').replace('"', "'"))]
-            if a in getattr(self, 'sl_sites', {}):
+            if a in sl_sites:
                 # script-string text access (sl_access_sites.txt): redirect node+0x14 to external text.
                 # Pre-indexed loads/stores (e.g. `ldrb w8, [x22, #0x14]!`) dereference `ea_` before
                 # writeback, so translate `ea_` at initialization so both the memory access and the
@@ -363,12 +651,171 @@ class Translator:
                     ea_expr, tail = rest.split(';', 1)
                     lines = [f'{head}uint64_t ea_ = rt_sl_translate({ea_expr});{tail}']
                 else:
-                    lines = lines + ['R%d = rt_sl_translate(R%d);' % (self.sl_sites[a], self.sl_sites[a])]
+                    lines = lines + ['R%d = rt_sl_translate(R%d);' % (sl_sites[a], sl_sites[a])]
                 self.sl_sites_done.add(a)
-            if a in getattr(self, 'insn_hooks', ()):
+            if a in insn_hooks:
                 lines = ['STORE_ALL(); { int ih_ = rt_insn_hook(c, %d, 0x%x); LOAD_ALL(); if (ih_ == 1) return; if (ih_ == 2) goto ih_skip_%x; }' % (MODULE, a, a)] + lines + ['ih_skip_%x:;' % a]
             body.append((a, lines))
+            i += 1
         return fc, body
+
+    def _try_elide_dead_flags(self, fc, a, mn, ops):
+        """When NZCV is provably dead after instruction a, drop flag computation."""
+        try:
+            if mn in ('cmp', 'cmn', 'tst'):
+                return []
+            o = split_ops(ops)
+            if mn == 'adds': return self._addsub(fc, o, False, False)
+            if mn == 'subs': return self._addsub(fc, o, True, False)
+            if mn == 'negs': return self._addsub(fc, [o[0], zr_of(o[0])] + o[1:], True, False)
+            if mn == 'adcs': return self._addsub(fc, o, False, False, carry=True)
+            if mn == 'sbcs': return self._addsub(fc, o, True, False, carry=True)
+            if mn == 'ngcs': return self._addsub(fc, [o[0], zr_of(o[0])] + o[1:], True, False, carry=True)
+            if mn == 'ands': return self._logic(fc, o, '&', setf=False)
+            if mn == 'bics': return self._logic(fc, o, '&', inv=True, setf=False)
+        except (Unsupported, KeyError, IndexError, ValueError, AttributeError):
+            return None
+        return None
+
+    def _fused_cond_expr(self, kind, w, cc):
+        """Return exact C boolean expression for ARM64 condition cc given producer kind
+        ('sub', 'add', 'and') and temps fa_, fb_, fr_ of unsigned width w, or None."""
+        cc = {'cs': 'hs', 'cc': 'lo'}.get(cc.strip(), cc.strip())
+        if cc not in COND:
+            return None
+        if cc in ('al', 'nv'):
+            return '1'
+        sw = S(w)
+        if kind == 'sub':
+            # awc(fa_, ~fb_, 1): r = fa_ - fb_, Z=(fa_==fb_), C=(fa_>=fb_), N=(sign(r)), N==V <=> (S)fa_>=(S)fb_
+            return {
+                'eq': '(fa_ == fb_)',
+                'ne': '(fa_ != fb_)',
+                'hs': '(fa_ >= fb_)',
+                'lo': '(fa_ < fb_)',
+                'hi': '(fa_ > fb_)',
+                'ls': '(fa_ <= fb_)',
+                'ge': '((%s)fa_ >= (%s)fb_)' % (sw, sw),
+                'lt': '((%s)fa_ < (%s)fb_)' % (sw, sw),
+                'gt': '((%s)fa_ > (%s)fb_)' % (sw, sw),
+                'le': '((%s)fa_ <= (%s)fb_)' % (sw, sw),
+                'mi': '((%s)fr_ < 0)' % sw,
+                'pl': '((%s)fr_ >= 0)' % sw,
+            }.get(cc)
+        if kind == 'and':
+            # nz(fr_): N=(sign(fr_)), Z=(fr_==0), C=0, V=0
+            return {
+                'eq': '(fr_ == 0)',
+                'ne': '(fr_ != 0)',
+                'mi': '((%s)fr_ < 0)' % sw,
+                'pl': '((%s)fr_ >= 0)' % sw,
+                'lt': '((%s)fr_ < 0)' % sw,
+                'ge': '((%s)fr_ >= 0)' % sw,
+                'gt': '((%s)fr_ > 0)' % sw,
+                'le': '((%s)fr_ <= 0)' % sw,
+                'hs': '0',
+                'lo': '1',
+                'hi': '0',
+                'ls': '1',
+                'vs': '0',
+                'vc': '1',
+            }.get(cc)
+        if kind == 'add':
+            # awc(fa_, fb_, 0): r = fa_ + fb_, Z=(r==0), C=(r < fa_), N=(sign(r))
+            return {
+                'eq': '(fr_ == 0)',
+                'ne': '(fr_ != 0)',
+                'hs': '(fr_ < fa_)',
+                'lo': '(fr_ >= fa_)',
+                'hi': '((fr_ < fa_) && (fr_ != 0))',
+                'ls': '((fr_ >= fa_) || (fr_ == 0))',
+                'mi': '((%s)fr_ < 0)' % sw,
+                'pl': '((%s)fr_ >= 0)' % sw,
+            }.get(cc)
+        return None
+
+    def _try_fuse_flag_pair(self, fc, a1, mn1, ops1, a2, mn2, ops2):
+        """Fuse adjacent flag-producer + flag-consumer when F is dead after consumer."""
+        is_br = mn2.startswith('b.') or mn2.startswith('bc.')
+        if not is_br and mn2 not in _FUSABLE_CONS_MN:
+            return None
+        try:
+            o1 = split_ops(ops1)
+            o2 = split_ops(ops2)
+            cc = mn2.split('.', 1)[1] if is_br else o2[-1]
+            if mn1 == 'cmp':
+                kind, d, n, op2 = 'sub', zr_of(o1[0]), o1[0], o1[1:]
+            elif mn1 == 'cmn':
+                kind, d, n, op2 = 'add', zr_of(o1[0]), o1[0], o1[1:]
+            elif mn1 == 'subs':
+                kind, d, n, op2 = 'sub', o1[0], o1[1], o1[2:]
+            elif mn1 == 'adds':
+                kind, d, n, op2 = 'add', o1[0], o1[1], o1[2:]
+            elif mn1 == 'negs':
+                kind, d, n, op2 = 'sub', o1[0], zr_of(o1[0]), o1[1:]
+            elif mn1 == 'tst':
+                kind, d, n, op2, inv = 'and', zr_of(o1[0]), o1[0], o1[1:], False
+            elif mn1 == 'ands':
+                kind, d, n, op2, inv = 'and', o1[0], o1[1], o1[2:], False
+            elif mn1 == 'bics':
+                kind, d, n, op2, inv = 'and', o1[0], o1[1], o1[2:], True
+            else:
+                return None
+            w = width(d)
+            ce = self._fused_cond_expr(kind, w, cc)
+            if ce is None:
+                return None
+            uw = U(w)
+            an = rd(n)
+            b = operand2(op2, w)
+            writes_d = gpr(d)[0] is not None
+            stmts = []
+            if kind == 'sub':
+                stmts.append('%s fa_ = %s, fb_ = %s;' % (uw, an, b))
+                if writes_d or 'fr_' in ce:
+                    stmts.append('%s fr_ = (%s)(fa_ - fb_);' % (uw, uw))
+                if writes_d:
+                    stmts.append(wr(d, 'fr_'))
+            elif kind == 'add':
+                stmts.append('%s fa_ = %s, fb_ = %s;' % (uw, an, b))
+                stmts.append('%s fr_ = (%s)(fa_ + fb_);' % (uw, uw))
+                if writes_d:
+                    stmts.append(wr(d, 'fr_'))
+            else:
+                bexpr = '((%s)~%s)' % (uw, b) if inv else b
+                stmts.append('%s fr_ = (%s)(%s & %s);' % (uw, uw, an, bexpr))
+                if writes_d:
+                    stmts.append(wr(d, 'fr_'))
+            # Emit consumer using ce instead of cond(cc)
+            if is_br:
+                j = self.jump(fc, a2, label_addr(o2[0]))
+                stmts.append('if (%s) { %s }' % (ce, ' '.join(j)))
+            elif mn2 == 'csel':
+                stmts.append(wr(o2[0], '%s ? %s : %s' % (ce, rd(o2[1]), rd(o2[2]))))
+            elif mn2 == 'csinc':
+                w2 = width(o2[0]); stmts.append(wr(o2[0], '%s ? %s : (%s)(%s + 1)' % (ce, rd(o2[1]), U(w2), rd(o2[2]))))
+            elif mn2 == 'csinv':
+                w2 = width(o2[0]); stmts.append(wr(o2[0], '%s ? %s : (%s)~%s' % (ce, rd(o2[1]), U(w2), rd(o2[2]))))
+            elif mn2 == 'csneg':
+                w2 = width(o2[0]); stmts.append(wr(o2[0], '%s ? %s : (%s)(0 - %s)' % (ce, rd(o2[1]), U(w2), rd(o2[2]))))
+            elif mn2 == 'cset':
+                stmts.append(wr(o2[0], '%s ? 1 : 0' % ce))
+            elif mn2 == 'csetm':
+                w2 = width(o2[0]); stmts.append(wr(o2[0], '%s ? (%s)~0ull : 0' % (ce, U(w2))))
+            elif mn2 == 'cinc':
+                w2 = width(o2[0]); stmts.append(wr(o2[0], '%s ? (%s)(%s + 1) : %s' % (ce, U(w2), rd(o2[1]), rd(o2[1]))))
+            elif mn2 == 'cinv':
+                w2 = width(o2[0]); stmts.append(wr(o2[0], '%s ? (%s)~%s : %s' % (ce, U(w2), rd(o2[1]), rd(o2[1]))))
+            elif mn2 == 'cneg':
+                w2 = width(o2[0]); stmts.append(wr(o2[0], '%s ? (%s)(0 - %s) : %s' % (ce, U(w2), rd(o2[1]), rd(o2[1]))))
+            elif mn2 == 'fcsel':
+                vd, fw = fpr(o2[0]); vn, _ = fpr(o2[1]); vm, _ = fpr(o2[2])
+                stmts.append('%s = vU%d(%s ? %s.%s[0] : %s.%s[0]);' % (vd, fw, ce, vn, UF[fw], vm, UF[fw]))
+            else:
+                return None
+            return ['{ %s }' % ' '.join(stmts)]
+        except (Unsupported, KeyError, IndexError, ValueError, AttributeError):
+            return None
 
     # ------------------------------------------------------------------
     def emit(self, fc, a, mn, ops):
@@ -860,28 +1307,30 @@ class Translator:
     def _ld(self, fc, a, o, size, sgn=False):
         d = o[0]
         ea, wb, _ = self.addr(o, 1)
+        nv = '_nv' if a in fc.nv_sp_addrs else ''
         if is_gpr(d):
             w = width(d)
-            if size == 8 * 8 and w == 64: v = 'ld64(ea_)'
-            elif sgn: v = '(%s)(%s)lds%d(ea_)' % (U(w), S(w), size)
-            else: v = 'ld%d(ea_)' % size
+            if size == 8 * 8 and w == 64: v = 'ld64%s(ea_)' % nv
+            elif sgn: v = '(%s)(%s)lds%d%s(ea_)' % (U(w), S(w), size, nv)
+            else: v = 'ld%d%s(ea_)' % (size, nv)
             st = wr(d, v)
         else:
             vd, fw = fpr(d)
-            st = {8: '%s = vU8(ld8(ea_));', 16: '%s = vU16(ld16(ea_));', 32: '%s = vU32(ld32(ea_));',
-                  64: '%s = vU64(ld64(ea_));', 128: '%s = ld128(ea_);'}[fw] % vd
+            if fw == 128: st = '%s = ld128(ea_);' % vd
+            else: st = '%s = vU%d(ld%d%s(ea_));' % (vd, fw, fw, nv)
         return ['{ uint64_t ea_ = %s; %s %s }' % (ea, st, wb)]
 
     def _st(self, fc, a, o, size):
         s = o[0]
         ea, wb, _ = self.addr(o, 1)
+        nv = '_nv' if a in fc.nv_sp_addrs else ''
         if is_gpr(s):
             v = rd64(s)
-            st = 'st%d(ea_, (%s)%s);' % (size, UT[size], v)
+            st = 'st%d%s(ea_, (%s)%s);' % (size, nv, UT[size], v)
         else:
             vs, fw = fpr(s)
-            st = {8: 'st8(ea_, %s.b[0]);', 16: 'st16(ea_, %s.h[0]);', 32: 'st32(ea_, %s.s[0]);',
-                  64: 'st64(ea_, %s.d[0]);', 128: 'st128(ea_, %s);'}[fw] % vs
+            if fw == 128: st = 'st128(ea_, %s);' % vs
+            else: st = 'st%d%s(ea_, %s.%s[0]);' % (fw, nv, vs, UF[fw])
         return ['{ uint64_t ea_ = %s; %s %s }' % (ea, st, wb)]
 
     def _regsize(self, tok):
@@ -906,18 +1355,20 @@ class Translator:
     def _ldp(self, fc, a, o, sgn=False):
         ea, wb, _ = self.addr(o, 2)
         sz = self._regsize(o[0]); step = (32 if sgn else sz) // 8
+        nv = '_nv' if a in fc.nv_sp_addrs else ''
         def one(tok, off):
             if is_gpr(tok):
                 w = width(tok)
-                if sgn: return wr(tok, '(uint64_t)(int64_t)lds32(ea_ + %d)' % off)
-                return wr(tok, 'ld%d(ea_ + %d)' % (w, off))
+                if sgn: return wr(tok, '(uint64_t)(int64_t)lds32%s(ea_ + %d)' % (nv, off))
+                return wr(tok, 'ld%d%s(ea_ + %d)' % (w, nv, off))
             vd, fw = fpr(tok)
-            return {32: '%s = vU32(ld32(ea_ + %d));', 64: '%s = vU64(ld64(ea_ + %d));', 128: '%s = ld128(ea_ + %d);'}[fw] % (vd, off)
+            if fw == 128: return '%s = ld128(ea_ + %d);' % (vd, off)
+            return '%s = vU%d(ld%d%s(ea_ + %d));' % (vd, fw, fw, nv, off)
         # load into temps first (base may be overwritten)
         if is_gpr(o[0]):
             w = width(o[0]); T = 'uint64_t'
-            l1 = ('(uint64_t)(int64_t)lds32(ea_)' if sgn else 'ld%d(ea_)' % w)
-            l2 = ('(uint64_t)(int64_t)lds32(ea_ + 4)' if sgn else 'ld%d(ea_ + %d)' % (w, step))
+            l1 = ('(uint64_t)(int64_t)lds32%s(ea_)' % nv if sgn else 'ld%d%s(ea_)' % (w, nv))
+            l2 = ('(uint64_t)(int64_t)lds32%s(ea_ + 4)' % nv if sgn else 'ld%d%s(ea_ + %d)' % (w, nv, step))
             return ['{ uint64_t ea_ = %s; %s t1_ = %s, t2_ = %s; %s %s %s }' % (ea, T, l1, l2, wr(o[0], 't1_'), wr(o[1], 't2_'), wb)]
         return ['{ uint64_t ea_ = %s; %s %s %s }' % (ea, one(o[0], 0), one(o[1], step), wb)]
     def i_ldp(self, fc, a, o): return self._ldp(fc, a, o)
@@ -926,10 +1377,12 @@ class Translator:
     def i_stp(self, fc, a, o):
         ea, wb, _ = self.addr(o, 2)
         sz = self._regsize(o[0]); step = sz // 8
+        nv = '_nv' if a in fc.nv_sp_addrs else ''
         def one(tok, off):
-            if is_gpr(tok): return 'st%d(ea_ + %d, (%s)%s);' % (sz, off, UT[sz], rd64(tok))
+            if is_gpr(tok): return 'st%d%s(ea_ + %d, (%s)%s);' % (sz, nv, off, UT[sz], rd64(tok))
             vs, fw = fpr(tok)
-            return {32: 'st32(ea_ + %d, %s.s[0]);', 64: 'st64(ea_ + %d, %s.d[0]);', 128: 'st128(ea_ + %d, %s);'}[fw] % (off, vs)
+            if fw == 128: return 'st128(ea_ + %d, %s);' % (off, vs)
+            return 'st%d%s(ea_ + %d, %s.%s[0]);' % (fw, nv, off, vs, UF[fw])
         return ['{ uint64_t ea_ = %s; %s %s %s }' % (ea, one(o[0], 0), one(o[1], step), wb)]
     i_stnp = i_stp
 
@@ -2156,14 +2609,41 @@ def emit_function(tr, start, end, insns, out):
     out.write('#define LOAD_ALL() do { %s } while (0)\n' % ld)
     out.write('#define STORE_ALL() do { %s } while (0)\n' % stv)
     out.write('  LOAD_ALL();\n')
+    is_optnone = optnone_fn(fc, insns)
+    cgoto_plan = None
     if fc.has_br:
-        # indirect jump: dispatch to any instruction of this function, else tail call
-        # one shared dispatch block per function (emitted after the body)
+        # indirect jump: dispatch to intra-function targets, else tail call / trap
         out.write('  uint64_t ijt_ = 0;\n')
-        out.write('#define IJUMP(t, at) do { ijt_ = (t); goto ijump_dispatch_; } while (0)\n')
+        disp_targets = sorted(fc.restricted) if fc.restricted is not None else [a for a, _, _ in insns]
         if fc.restricted is not None: fc.targets |= fc.restricted
         else:
             for a, _, _ in insns: fc.targets.add(a)
+        if CGOTO and disp_targets and all((a & 3) == 0 for a in disp_targets):
+            lo, hi = disp_targets[0], disp_targets[-1]
+            span = ((hi - lo) >> 2) + 1
+            dense_ok = span <= 8192 and (fc.restricted is None or span <= max(len(disp_targets) * 4, 64))
+            # Guard against LLVM indirectbr compile-time blowup on >512-target optimized functions;
+            # RT_OPTNONE (-O0) functions skip optimization passes so computed goto compiles instantly.
+            target_budget_ok = is_optnone or len(disp_targets) <= CGOTO_MAX_TARGETS
+            if dense_ok and target_budget_ok:
+                inline_ok = (not is_optnone) and (len(fc.br_sites) * len(disp_targets) <= 16384)
+                cgoto_plan = (lo, span, set(disp_targets), inline_ok)
+        if cgoto_plan is not None:
+            lo, span, tset, inline_ok = cgoto_plan
+            entries = ', '.join(('&&L_%x' % (lo + k * 4)) if (lo + k * 4) in tset else '&&ijump_miss_' for k in range(span))
+            out.write('#if defined(__GNUC__) || defined(__clang__)\n')
+            out.write('  static const void *const ijt_tbl_[] = { %s };\n' % entries)
+            if inline_ok:
+                out.write('#define IJUMP(t, at) do { ijt_ = (t); uint64_t ijo_ = ijt_ - IMG(0x%x); '
+                          'if (__builtin_expect(ijo_ < 0x%xull && (ijo_ & 3u) == 0, 1)) goto *ijt_tbl_[ijo_ >> 2]; '
+                          'goto ijump_miss_; } while (0)\n' % (lo, span * 4))
+            else:
+                out.write('#define IJUMP(t, at) do { ijt_ = (t); goto ijump_dispatch_; } while (0)\n')
+            out.write('#else\n')
+            out.write('#define IJUMP(t, at) do { ijt_ = (t); goto ijump_dispatch_; } while (0)\n')
+            out.write('#endif\n')
+        else:
+            out.write('#define IJUMP(t, at) do { ijt_ = (t); goto ijump_dispatch_; } while (0)\n')
     if extra:
         out.write('  switch (entry_) { %s default: break; }\n' % ' '.join('case %d: goto L_%x;' % (i + 1, e) for i, e in enumerate(extra)))
     for a, lines in body:
@@ -2171,13 +2651,30 @@ def emit_function(tr, start, end, insns, out):
         out.write('  /* %x */ %s\n' % (a, ' '.join(lines) if lines else ';'))
     # fallthrough off the end of the function: continue into next function
     out.write('  STORE_ALL(); %s return;\n' % (tr.callee_expr(end) or 'rt_call(c, IMG(0x%x));' % end))
-    if fc.has_br and fc.restricted is not None:
-        cases = ' '.join('case 0x%x: goto L_%x;' % (a, a) for a in sorted(fc.restricted))
-        out.write('ijump_dispatch_:\n  switch (ijt_ - IMG(0)) { %s default: STORE_ALL(); if (ijt_ >= IMG(0x%x) && ijt_ < IMG(0x%x)) '
-                  'rt_trap(c, ijt_, "indirect jump outside its jump table"); else rt_call(c, ijt_); return; }\n' % (cases, start, end))
-    elif fc.has_br:
-        cases = ' '.join('case 0x%x: goto L_%x;' % (a, a) for a, _, _ in insns)
-        out.write('ijump_dispatch_:\n  switch (ijt_ - IMG(0)) { %s default: STORE_ALL(); rt_call(c, ijt_); return; }\n' % cases)
+    if fc.has_br:
+        if fc.restricted is not None:
+            miss_stmt = ('STORE_ALL(); if (ijt_ >= IMG(0x%x) && ijt_ < IMG(0x%x)) '
+                         'rt_trap(c, ijt_, "indirect jump outside its jump table"); else rt_call(c, ijt_); return;' % (start, end))
+            disp_targets = sorted(fc.restricted)
+        else:
+            miss_stmt = 'STORE_ALL(); rt_call(c, ijt_); return;'
+            disp_targets = [a for a, _, _ in insns]
+        if not disp_targets:
+            out.write('ijump_dispatch_:\n  %s\n' % miss_stmt)
+        elif cgoto_plan is not None:
+            lo, span, _, inline_ok = cgoto_plan
+            cases = ' '.join('case 0x%x: goto L_%x;' % (a, a) for a in disp_targets)
+            out.write('#if defined(__GNUC__) || defined(__clang__)\n')
+            if not inline_ok:
+                out.write('ijump_dispatch_:\n  { uint64_t ijo_ = ijt_ - IMG(0x%x); '
+                          'if (__builtin_expect(ijo_ < 0x%xull && (ijo_ & 3u) == 0, 1)) goto *ijt_tbl_[ijo_ >> 2]; }\n' % (lo, span * 4))
+            out.write('ijump_miss_:\n  %s\n' % miss_stmt)
+            out.write('#else\n')
+            out.write('ijump_dispatch_:\n  switch (ijt_ - IMG(0)) { %s default: %s }\n' % (cases, miss_stmt))
+            out.write('#endif\n')
+        else:
+            cases = ' '.join('case 0x%x: goto L_%x;' % (a, a) for a in disp_targets)
+            out.write('ijump_dispatch_:\n  switch (ijt_ - IMG(0)) { %s default: %s }\n' % (cases, miss_stmt))
     out.write('#undef LOAD_ALL\n#undef STORE_ALL\n')
     if fc.has_br: out.write('#undef IJUMP\n')
     out.write('}\n\n')
@@ -2337,6 +2834,19 @@ class RecWriter:
         names = sorted(set(_CALLED_RE.findall(body)))
         with ChangedOnlyWriter(self.path) as out:
             out.write('#include "rt.h"\n#include "imports.h"\n\n')
+            if '_nv(' in body:
+                out.write(
+                    '#ifndef RT_NV_MEM\n#define RT_NV_MEM\n'
+                    '#define DEF_LD_NV(n, T, UT) RT_INLINE T n(uint64_t a) { return *(const UT *)HP(a); }\n'
+                    '#define DEF_ST_NV(n, T, UT) RT_INLINE void n(uint64_t a, T v) { *(UT *)HP(a) = v; }\n'
+                    'DEF_LD_NV(ld8_nv, uint8_t, rt_u8_u) DEF_LD_NV(ld16_nv, uint16_t, rt_u16_u) '
+                    'DEF_LD_NV(ld32_nv, uint32_t, rt_u32_u) DEF_LD_NV(ld64_nv, uint64_t, rt_u64_u)\n'
+                    'DEF_LD_NV(lds8_nv, int8_t, rt_i8_u) DEF_LD_NV(lds16_nv, int16_t, rt_i16_u) '
+                    'DEF_LD_NV(lds32_nv, int32_t, rt_i32_u)\n'
+                    'DEF_ST_NV(st8_nv, uint8_t, rt_u8_u) DEF_ST_NV(st16_nv, uint16_t, rt_u16_u) '
+                    'DEF_ST_NV(st32_nv, uint32_t, rt_u32_u) DEF_ST_NV(st64_nv, uint64_t, rt_u64_u)\n'
+                    '#endif\n\n'
+                )
             if MODULE: out.write('#undef IMG\n#define IMG(a) (rt_mod_base[%d] + (uint64_t)(a))\n\n' % MODULE)
             if names: out.write(''.join('void %s(Ctx *c);\n' % n for n in names) + '\n')
             out.write(body)

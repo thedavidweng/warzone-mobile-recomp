@@ -242,6 +242,8 @@ typedef struct {
 } GfxRow;
 
 static const GfxRow GFX_ROWS[] = {
+    { "GRAPHICS PRESET",   "preset",          "graphics", "preset",           3,
+      {"native60","balanced","ultra"}, {"NATIVE 60","BALANCED","ULTRA"} },
     { "RENDER SCALE",      "render_scale",    "graphics", "render_scale",     6,
       {"100","90","85","75","65","50"}, {"100% (NATIVE)","90%","85%","75%","65%","50%"} },
     { "FPS LIMIT",         "fps_limit",       "graphics", "fps_limit",        8,
@@ -250,16 +252,18 @@ static const GfxRow GFX_ROWS[] = {
       {"1","0"}, {"ON","OFF"} },
     { "UPSCALER",          "upscaler",        "graphics", "upscaler",         2,
       {"fsr1","linear"}, {"FSR 1","LINEAR"} },
+    { "FSR 1 UPSCALE",     "fsr_upscale",     "graphics", "fsr_upscale",      3,
+      {"auto","0","1"}, {"AUTO (BYPASS NATIVE)","OFF (LINEAR)","FORCE ON"} },
     { "FSR SHARPNESS",     "fsr_sharpness",   "graphics", "fsr_sharpness",    6,
       {"0.00","0.25","0.50","0.80","1.00","1.50"}, {"0.00 (MAX)","0.25","0.50","0.80","1.00","1.50"} },
     { "ANTI-ALIASING",     "aa_mode",         "dvars",    "d2a2a59552643885", 4,
-      {"-1","0","1","2"}, {"DEFAULT (SMAA)","OFF","SMAA","SGSR"} },
+      {"-1","0","1","2"}, {"PRESET DEFAULT","OFF","SMAA","SGSR"} },
     { "SHADOW QUALITY",    "shadow_cascades", "dvars",    "6d194d6c7f21172e", 4,
-      {"-1","1","2","3"}, {"DEFAULT (HIGH)","LOW","MEDIUM","HIGH"} },
+      {"-1","1","2","3"}, {"PRESET DEFAULT","LOW","MEDIUM","HIGH"} },
     { "SHADER QUALITY",    "shader_quality",  "dvars",    "b96259c923b7ac85", 4,
-      {"-1","0","1","2"}, {"DEFAULT (HIGH)","LOW","MEDIUM","HIGH"} },
+      {"-1","0","1","2"}, {"PRESET DEFAULT","LOW","MEDIUM","HIGH"} },
     { "AMBIENT OCCLUSION", "ao_mode",         "dvars",    "a2745f0302a0d8df", 3,
-      {"-1","0","1"}, {"DEFAULT (GT AO)","OFF","GT AO"} },
+      {"-1","0","1"}, {"PRESET DEFAULT","OFF","GT AO"} },
     { "ANISOTROPY",        "anisotropy",      "graphics", "anisotropy",       5,
       {"16","8","4","2","0"}, {"16X","8X","4X","2X","OFF"} },
     { "FIELD OF VIEW",     "fov",             "graphics", "fov",              7,
@@ -459,6 +463,17 @@ static void hit_add(int x, int y, int w, int h, int kind, int idx) {
     }
 }
 
+static int parse_double_strict(const char *s, double *out) {
+    if (!s || !*s) return 0;
+    char *end = NULL;
+    double v = strtod(s, &end);
+    if (end == s) return 0;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end != '\0') return 0;
+    *out = v;
+    return 1;
+}
+
 static int gfx_row_cur_idx(int r) {
     const GfxRow *row = &GFX_ROWS[r];
     if (!strcmp(row->key, "render_scale")) {
@@ -472,16 +487,36 @@ static int gfx_row_cur_idx(int r) {
         for (int i = 0; i < row->n_opts; i++) if (atoi(row->vals[i]) == fl) return i;
         return 0;
     }
+    if (!strcmp(row->key, "anisotropy")) {
+        const char *ae = getenv("WZM_ANISOTROPY");
+        const char *av = (ae && *ae) ? ae : rt_setting(row->sec, row->ini, NULL);
+        int af;
+        if (av && *av) {
+            af = atoi(av);
+        } else {
+            const char *pe = getenv("WZM_GFX_PRESET");
+            const char *pr = (pe && *pe) ? pe : rt_setting("graphics", "preset", "balanced");
+            af = !strcmp(pr, "native60") ? 4 : !strcmp(pr, "balanced") ? 8 : 16;
+        }
+        if (af > 16) af = 16;
+        if (af < 2) af = 0;
+        for (int i = 0; i < row->n_opts; i++) if (atoi(row->vals[i]) == af) return i;
+        return 0;
+    }
     const char *def = row->vals[0];
-    if (!strcmp(row->key, "fov")) def = "90";
-    else if (!strcmp(row->key, "anisotropy")) def = "16";
+    if (!strcmp(row->key, "preset")) def = "balanced";
+    else if (!strcmp(row->key, "fsr_upscale")) def = "auto";
+    else if (!strcmp(row->key, "fov")) def = "90";
     else if (!strcmp(row->key, "fsr_sharpness")) def = "0.25";
     const char *cur = rt_setting(row->sec, row->ini, def);
     if (!cur || !*cur) cur = def;
+    double cur_num = 0.0;
+    int cur_is_num = parse_double_strict(cur, &cur_num);
     for (int i = 0; i < row->n_opts; i++) {
         if (!strcmp(cur, row->vals[i])) return i;
-        if (isdigit((unsigned char)cur[0]) || cur[0] == '-') {
-            if (fabs(atof(cur) - atof(row->vals[i])) < 0.01) return i;
+        double val_num = 0.0;
+        if (cur_is_num && parse_double_strict(row->vals[i], &val_num)) {
+            if (fabs(cur_num - val_num) < 0.01) return i;
         }
     }
     return 0;

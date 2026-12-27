@@ -3755,8 +3755,9 @@ void __llvm_profile_set_filename(const char *);
 #endif
 void rt_pgo_start(void) {
 #ifdef WZM_PGO_GEN
-    __llvm_profile_set_filename("wzm-pgo-%p.profraw");
-    fprintf(stderr, "[pgo] instrumented build: counts go to wzm-pgo-<pid>.profraw\n");
+    const char *env_file = getenv("LLVM_PROFILE_FILE");
+    if (!env_file || !*env_file) __llvm_profile_set_filename("wzm-pgo-%p.profraw");
+    fprintf(stderr, "[pgo] instrumented build: counts go to %s\n", (env_file && *env_file) ? env_file : "wzm-pgo-<pid>.profraw");
 #endif
 }
 void rt_pgo_flush(const char *why) {

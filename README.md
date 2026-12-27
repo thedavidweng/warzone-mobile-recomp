@@ -16,10 +16,10 @@ Open-source, version-decoupled static recompiler and cross-platform native runti
   - **CDNi & boot stability**: Local offline CDNi responder and streamed asset cache with reliable cold-boot progression past `state=20` to `state=24(Idle)` and zero Activision server dependency.
   - **Native PC controls**: Foreground 1:1 mouse aim with yaw/pitch clamping, `Esc` pause menu with clean cursor release/recapture, KBM HUD text prompts, and virtual/native gamepad movement support without KBM regression.
   - **All 7 MP maps & Battle Royale**: Play `nuketown`, `crash`, `shipment` (`slaughterhouse`), `hardhat`, `downtown`, `rebirth`, and `verdansk` with single-PID multi-map switching, plus full **Verdansk** (`vanilla`) and **Rebirth Island** (`resurgence`) Battle Royale (fixed squad drops, armed bot starter loadouts, bot death weapon drops, downed protection, and clean BR exit back to the 3D lobby).
-  - **Cross-platform Vulkan Overlay & Visuals**: Pure-Vulkan `F10` Interactive Menu (`Graphics`, `Play` / Match Hub, and `LAN` tabs) and `Shift+F12` Performance HUD (FPS, frametime graph, CPU, RSS, swapchain/3D resolution) on macOS, Linux, and Windows; Retina HiDPI support; 19 INI-driven graphics Dvars (`wzm_settings.ini`) with default 16x anisotropic filtering; and Console HUD (`hud_style=console`) hiding mobile touch overlays.
+  - **Cross-platform Vulkan Overlay & Visuals**: Pure-Vulkan `F10` Interactive Menu (`Graphics`, `Play` / Match Hub, and `LAN` tabs) and `Shift+F12` Performance HUD (FPS, frametime graph, CPU, RSS, swapchain/3D resolution) on macOS, Linux, and Windows; Retina HiDPI support; native-resolution graphics presets (`native60` / `balanced` / `ultra`) and `fsr_upscale=auto` near-native bypass in `wzm_settings.ini` and `F10`; and Console HUD (`hud_style=console`) hiding mobile touch overlays.
   - **Survival Wave Mode & BO6 Buy Station**: Embedded Lua survival director (`wzmSurvival.lua`) with wave progression, scaling, and kill/wave cash rewards, paired with the `[B]` BO6 Buy Station (`wzmShop.lua`) for weapons, equipment, and killstreaks.
   - **4.5.2 LAN Multiplayer**: Host and Client discover and join through the `F10` Overlay LAN tab, then enter the same live 3D match on the Host server over UDP `28960-28999`. Native SystemLink parties, remote `SV_DirectConnect`, shared gamestate/NCS loading, clean leave, and abrupt-Client disconnect survival are verified without a Client-local solo-match fallback (see [`docs/runbooks.md`](docs/runbooks.md#7-452-lan-multiplayer-status-and-diagnostics)).
-  - **Performance & Human-like Bots**: Multi-core `engine_workers` scaling, lock-free `_Thread_local` `rt_emutls` fast path, compact `sl_pool` string-list pooling, tiered `-O2`/`-O0` compilation (`hot_functions.txt` / `slow_files.txt`), and toggleable Human-like Bots (`[bots] humanlike=1/0`). See the [4.5.2 Before/After Benchmark](docs/runbooks.md#9-452-beforeafter-performance-benchmark) in `docs/runbooks.md`.
+  - **Performance & Human-like Bots**: MoltenVK `VK_EXT_layer_settings` async Metal queue submission, near-native FSR 1 auto-bypass, computed-goto indirect dispatch, NZCV flag elision/fusion, stack-allocated `_nv`, multi-core `engine_workers` scaling, lock-free `_Thread_local` `rt_emutls`, compact `sl_pool`, tiered `-O3`/`-O2`/`-O0` + optional PGO (`--pgo-gen` / `--pgo-use`), and toggleable Human-like Bots (`[bots] humanlike=1/0`). On Apple M3 at native Retina (`2876x1616`), 3D Lobby runs at `101-115 FPS` and Nuketown TDM (`5:2:2`) runs at `48-58 FPS` (`51.4` med / `52.0` avg with PGO `native60`). See the [4.5.2 Before/After Benchmark](docs/runbooks.md#9-452-beforeafter-performance-benchmark) in `docs/runbooks.md`.
 
 ## Repository Layout
 
@@ -69,7 +69,7 @@ python3 tools/cdn_backup.py --manifest ./meta_out/manifest.json --out /path/to/c
 
 ### 3. Recompile and build natively
 
-Place `--out` on a drive with at least ~10 GB free space (outside this git repo). Default builds compile in Release mode (`-DWZM_RELEASE`) with tiered `-O2` (hot chunks) / `-O1` (baseline) / `-O0` (oversized slow chunks); pass `--dev` to include diagnostic screenshot capture:
+Place `--out` on a drive with at least ~10 GB free space (outside this git repo). Default builds compile in Release mode (`-DWZM_RELEASE`) with tiered `-O3` hot chunks (plus `-mcpu=native` on Apple Silicon macOS) / `-O1` baseline chunks / `-O0` oversized slow chunks and optional `--pgo-gen` / `--pgo-use`; pass `--dev` to include diagnostic screenshot capture:
 
 ```sh
 python3 tools/build_wzm.py \
@@ -119,7 +119,7 @@ Bot difficulty (`diff`): `0` Recruit, `1` Regular, `2` Hardened, `3` Veteran. To
 
 - **Native Vulkan (Windows / Linux)**: Supports `SPV_EXT_descriptor_indexing` unbounded descriptor arrays directly without SPIR-V rewriting.
 - **macOS 14.4+ (Apple Silicon / MoltenVK 1.4.x)**: Verified end-to-end on Apple Silicon with zero MoltenVK errors, zero pipeline failures, and zero `VK_ERROR_DEVICE_LOST`:
-  - Enables `SDL_WINDOW_ALLOW_HIGHDPI` for Retina 2x swapchains (e.g. `2876x1616` swapchain / `2720x1536` 3D scene) and defaults sampler anisotropy to 16x.
+  - Enables `SDL_WINDOW_ALLOW_HIGHDPI` for Retina 2x swapchains (e.g. `2876x1616` swapchain / `2720x1536` 3D scene), configures MoltenVK via `VK_EXT_layer_settings` (async queue submits, concurrent Metal shader compilation, fast math), and applies preset-based sampler anisotropy (`4x` / `8x` / `16x`).
   - Exposes Apple Silicon Metal Tier 2 Argument Buffer descriptor limits (`maxDescriptorSetSampledImages = 500000`) so the engine builds its full bindless descriptor set layout (`set=1`, 173 bindings).
   - Automatically rewrites top-level descriptor `OpTypeRuntimeArray` declarations to `OpTypeArray[N]` matching the exact `descriptorCount` declared per binding in `vkCreateDescriptorSetLayout` (`137216` for 4.5.2 `b=306`, `208896` for 3.10 `b=294`).
   - Advertises `VK_FORMAT_R8G8B8A8_UNORM` and hardware-blits `RGBA8 -> BGRA8` onto an opaque `CAMetalLayer` created on the AppKit main thread for accurate colors and full-screen compositing.

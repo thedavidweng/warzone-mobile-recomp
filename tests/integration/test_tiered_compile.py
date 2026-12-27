@@ -1,4 +1,4 @@
-"""Integration tests for tiered -O2 / baseline / -O0 compilation in build_wzm.py and build_452_macos.py."""
+"""Integration tests for tiered -O3 / baseline / -O0 compilation in build_wzm.py and build_452_macos.py."""
 
 import json
 import os
@@ -84,10 +84,11 @@ def _collect_tier_flags(builder, argv: list[str], tier_dir: Path, tier_cfg: dict
 class TestTieredCompile(unittest.TestCase):
     def _assert_all_three_tiers(self, recorded: dict[str, tuple[list[str], str]], baseline: str = "-O1") -> None:
         hot_flags, hot_note = recorded["rec_0001.c"]
-        self.assertIn("-O2", hot_flags)
+        self.assertIn("-O3", hot_flags)
+        self.assertNotIn("-O2", hot_flags)
         self.assertNotIn("-O1", hot_flags)
         self.assertNotIn("-O0", hot_flags)
-        self.assertEqual(hot_note, "O2(hot)")
+        self.assertEqual(hot_note, "O3(hot)")
 
         cold_flags, cold_note = recorded["rec_0002.c"]
         self.assertIn(baseline, cold_flags)
@@ -124,7 +125,7 @@ class TestTieredCompile(unittest.TestCase):
                 str(oversized), base, hot, slow, large_bytes=100
             )
 
-            self.assertEqual((f_hot, n_hot), (["-w", "-O2"], "O2(hot)"))
+            self.assertEqual((f_hot, n_hot), (["-w", "-O3"], "O3(hot)"))
             self.assertEqual((f_cold, n_cold), (["-w", "-O1"], ""))
             self.assertEqual((f_slow, n_slow), (["-w", "-O0"], "O0(slow)"))
             self.assertEqual((f_big, n_big), (["-w", "-O0"], "O0(large)"))
@@ -221,7 +222,8 @@ class TestTieredCompile(unittest.TestCase):
     def test_shipped_target_tier_lists_load_cleanly(self):
         t452_dir = REPO / "targets" / "4.5.2"
         t452_cfg = json.loads((t452_dir / "target.json").read_text(encoding="utf-8"))
-        _, slow_452 = build_wzm.load_target_tiers(str(t452_dir), t452_cfg)
+        hot_452, slow_452 = build_wzm.load_target_tiers(str(t452_dir), t452_cfg)
+        self.assertIn(0x459D960, hot_452)
         self.assertGreaterEqual(len(slow_452), 10)
         self.assertIn(0x116537C, slow_452)
         self.assertIn(0x36CD02C, slow_452)

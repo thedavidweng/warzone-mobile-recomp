@@ -2203,7 +2203,24 @@ void wzm452_apply_gfx_dvars(void) {
         g_cam3p_enabled = rt_setting_int("game", "cam3p", 0) != 0;
     }
 
-    /* Read live values from wzm_settings.ini with high-quality safe defaults */
+    /* Read live values from wzm_settings.ini; [graphics] preset (native60 | balanced | ultra)
+     * chooses safe native-resolution defaults, and explicit [dvars] overrides always win. */
+    const char *preset_env = getenv("WZM_GFX_PRESET");
+    const char *gfx_preset = (preset_env && *preset_env) ? preset_env : rt_setting("graphics", "preset", "balanced");
+    int is_n60 = !strcmp(gfx_preset, "native60");
+    int is_ult = !strcmp(gfx_preset, "ultra");
+    int def_aa       = is_n60 ? 0 : 1;
+    int def_smaa     = is_n60 ? 0 : 1;
+    int def_temporal = is_ult ? 2 : 0;
+    int def_upscaler = is_n60 ? 0 : 1;
+    double def_sharp = is_n60 ? 0.0 : (is_ult ? 0.80 : 0.50);
+    int def_detail   = is_n60 ? 3 : (is_ult ? 7 : 5);
+    int def_shader   = is_n60 ? 1 : 2;
+    int def_shadows  = is_n60 ? 1 : (is_ult ? 3 : 2);
+    int def_filter   = is_n60 ? 3 : (is_ult ? 5 : 4);
+    int def_ao       = is_ult ? 1 : 0;
+    int def_aoq      = is_ult ? 2 : 0;
+
     int pct = rt_gfx_render_scale();
     if (pct <= 0) pct = 100;
     int fps_lim = rt_gfx_fps_limit();
@@ -2211,22 +2228,22 @@ void wzm452_apply_gfx_dvars(void) {
                       : (fps_lim > 0 && fps_lim <= 45) ? 2u
                       : (fps_lim > 0 && fps_lim <= 60) ? 3u : 4u;
     int preset   = rt_setting_int("dvars", "19e76c718fbb7351", -1); if (preset < 0 || preset > 6) preset = 6;
-    int aa       = rt_setting_int("dvars", "d2a2a59552643885", -1); if (aa < 0 || aa > 2) aa = 1;
-    int smaa     = rt_setting_int("dvars", "7b374f8d8b8f7d8e", -1); if (smaa < 0 || smaa > 1) smaa = 1;
-    int temporal = rt_setting_int("dvars", "5cd1f66da730bbca", -1); if (temporal < 0 || temporal > 2) temporal = (aa == 1 ? 2 : 0);
-    int upscaler = rt_setting_int("dvars", "fa96a2168c519506", -1); if (upscaler < 0 || upscaler > 2) upscaler = 1;
-    float sharp  = (float)rt_setting_num("dvars", "c56180de91339fec", 0.80);
+    int aa       = rt_setting_int("dvars", "d2a2a59552643885", -1); if (aa < 0 || aa > 2) aa = def_aa;
+    int smaa     = rt_setting_int("dvars", "7b374f8d8b8f7d8e", -1); if (smaa < 0 || smaa > 1) smaa = def_smaa;
+    int temporal = rt_setting_int("dvars", "5cd1f66da730bbca", -1); if (temporal < 0 || temporal > 2) temporal = (aa == 1 ? def_temporal : 0);
+    int upscaler = rt_setting_int("dvars", "fa96a2168c519506", -1); if (upscaler < 0 || upscaler > 2) upscaler = def_upscaler;
+    float sharp  = (float)rt_setting_num("dvars", "c56180de91339fec", def_sharp);
     if (sharp < 0.0f) sharp = 0.0f; if (sharp > 1.0f) sharp = 1.0f;
     int tex      = rt_setting_int("dvars", "791caebb225b800d", -1);
     if (tex < 2 || tex > 6) tex = 2; /* Very High (2); avoid Ultra (1) which flickers */
-    int detail   = rt_setting_int("dvars", "e3f56fe404e467cb", -1); if (detail < 0 || detail > 7) detail = 7;
-    int shader   = rt_setting_int("dvars", "b96259c923b7ac85", -1); if (shader < 0 || shader > 2) shader = 2;
-    int shadows  = rt_setting_int("dvars", "6d194d6c7f21172e", -1); if (shadows < 1 || shadows > 3) shadows = 3;
-    int filter   = rt_setting_int("dvars", "c89d1f42b13d341c", -1); if (filter < 0 || filter > 5) filter = 5;
+    int detail   = rt_setting_int("dvars", "e3f56fe404e467cb", -1); if (detail < 0 || detail > 7) detail = def_detail;
+    int shader   = rt_setting_int("dvars", "b96259c923b7ac85", -1); if (shader < 0 || shader > 2) shader = def_shader;
+    int shadows  = rt_setting_int("dvars", "6d194d6c7f21172e", -1); if (shadows < 1 || shadows > 3) shadows = def_shadows;
+    int filter   = rt_setting_int("dvars", "c89d1f42b13d341c", -1); if (filter < 0 || filter > 5) filter = def_filter;
     int ao       = rt_setting_int("dvars", "a2745f0302a0d8df", -1);
-    if (ao < 0) ao = 1; /* default safe GT AO */
+    if (ao < 0) ao = def_ao;
     if (ao > 1) ao = 1; /* clamp away from GT Bent Normals / GT Global Illum. (3 crashes matches) */
-    int aoq      = rt_setting_int("dvars", "aea2a028c757852f", -1); if (aoq < 0 || aoq > 3) aoq = 2;
+    int aoq      = rt_setting_int("dvars", "aea2a028c757852f", -1); if (aoq < 0 || aoq > 3) aoq = def_aoq;
 
     g_gfx_dvars[DV_PRESET_A].val = (uint32_t)preset;
     g_gfx_dvars[DV_PRESET_B].val = (uint32_t)preset;
@@ -2270,12 +2287,15 @@ void wzm452_apply_gfx_dvars(void) {
         g_gfx_dvars_dirty = 0;
         g_last_applied_gen = gen;
         g_fov_dirty = 1;
+        int log_aniso = rt_setting("graphics", "anisotropy", NULL)
+                      ? rt_setting_int("graphics", "anisotropy", 16)
+                      : (is_n60 ? 4 : is_ult ? 16 : 8);
         fprintf(stderr,
-                "[452-gfx] applied INI settings (%d/%d dvars): fps_limit=%d (enum=%u) render_scale=%d%% fov=%d "
+                "[452-gfx] applied INI settings (%d/%d dvars, preset=%s): fps_limit=%d (enum=%u) render_scale=%d%% fov=%d "
                 "aa=%d(smaa=%d,t=%d) shadows=%d shader=%d detail=%d tex=%d filter=%d ao=%d(q=%d) aniso=%d hud_style=%s\n",
-                resolved, (int)DV_COUNT, fps_lim, fps_enum, pct, wzm452_wanted_fov(),
+                resolved, (int)DV_COUNT, gfx_preset, fps_lim, fps_enum, pct, wzm452_wanted_fov(),
                 aa, smaa, temporal, shadows, shader, detail, tex, filter, ao, aoq,
-                rt_setting_int("graphics", "anisotropy", 16), rt_setting("game", "hud_style", "console"));
+                log_aniso, rt_setting("game", "hud_style", "console"));
         fflush(stderr);
     }
 }

@@ -213,7 +213,37 @@ def translate_module(elf_path, dis_path, out_dir, module_id, target_dir, target_
 
 
 LARGE_CHUNK_O0_BYTES = 3_500_000
+HOT_OPT_FLAG = "-O3"
 _OPT_FLAGS = frozenset(("-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"))
+
+
+def native_cpu_flags():
+    """Return host-tuned CPU codegen flags for native Apple Silicon macOS builds."""
+    if platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64"):
+        return ["-mcpu=native"]
+    return []
+
+
+def _file_sha256_prefix(path, length=12):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:length]
+
+
+def resolve_pgo_flags(pgo_gen=False, pgo_use=""):
+    """Return (compile_flags, link_flags, variant_subdir) for optional LLVM PGO builds."""
+    if pgo_gen and pgo_use:
+        raise ValueError("--pgo-gen and --pgo-use are mutually exclusive")
+    if pgo_gen:
+        return ["-fprofile-instr-generate", "-DWZM_PGO_GEN"], ["-fprofile-instr-generate"], "pgo-gen"
+    if pgo_use:
+        prof = os.path.abspath(pgo_use)
+        if not os.path.isfile(prof):
+            raise FileNotFoundError(f"PGO profile data not found: {prof}")
+        return [f"-fprofile-instr-use={prof}"], [], f"pgo-use-{_file_sha256_prefix(prof)}"
+    return [], [], ""
 _DEFN_ADDR_RE = re.compile(
     rb"^(?:RT_OPTNONE )?(?:static )?void (?:m\d+_)?(?:f|fb)_([0-9a-fA-F]+)\([^;{\n]*\)\s*\{",
     re.M,
@@ -276,7 +306,7 @@ def resolve_chunk_opt_flags(
     allow_o0_fallback=True,
     large_bytes=LARGE_CHUNK_O0_BYTES,
 ):
-    """Resolve tiered (-O2 hot / baseline / -O0 slow or oversized) flags for a translated C file."""
+    """Resolve tiered (-O3 hot / baseline / -O0 slow or oversized) flags for a translated C file."""
     base = os.path.basename(src)
     if base.startswith("m1_rec_"):
         # Protector VM uses direct-threaded tail calls; -O2 enables sibling tail-call optimization.
@@ -296,7 +326,7 @@ def resolve_chunk_opt_flags(
         if defined is None:
             defined = scan_defined_addrs(src)
         if defined & hot_addrs:
-            return replace_opt_flag(base_flags, "-O2"), "O2(hot)"
+            return replace_opt_flag(base_flags, HOT_OPT_FLAG), "O3(hot)"
 
     return list(base_flags), ""
 
@@ -310,6 +340,8 @@ def plan_translated_jobs(
     slow_addrs=frozenset(),
     max_workers=1,
     large_bytes=LARGE_CHUNK_O0_BYTES,
+    hot_extra_flags=(),
+    hot_obj_dir="",
 ):
     """Build compile jobs, object list, and tier counts for translated C sources."""
     need_scan = bool(hot_addrs or slow_addrs)
@@ -359,7 +391,10 @@ def plan_translated_jobs(
                 if defined is None:
                     defined = _defined_for(src)
                 if defined & hot_addrs:
-                    return replace_opt_flag(base_flags, "-O2"), "O2(hot)"
+                    flags = replace_opt_flag(base_flags, HOT_OPT_FLAG)
+                    if hot_extra_flags:
+                        flags = flags + list(hot_extra_flags)
+                    return flags, "O3(hot)"
         return list(base_flags), ""
 
     if need_scan and max_workers > 1 and len(gen_srcs) > 16:
@@ -382,10 +417,11 @@ def plan_translated_jobs(
     counts = {"hot": 0, "slow": 0, "large": 0, "m1": 0, "baseline": 0}
     for src, (use_flags, note) in zip(gen_srcs, resolved, strict=True):
         tag = os.path.basename(os.path.dirname(src))
-        dst = os.path.join(obj_dir, f"{tag}_{os.path.basename(src)}.o")
+        dst_dir = hot_obj_dir if (hot_obj_dir and note == "O3(hot)") else obj_dir
+        dst = os.path.join(dst_dir, f"{tag}_{os.path.basename(src)}.o")
         jobs.append((compiler, use_flags, src, dst, True, 0.0, note))
         objs.append(dst)
-        if note == "O2(hot)":
+        if note == "O3(hot)":
             counts["hot"] += 1
         elif note == "O0(slow)":
             counts["slow"] += 1
@@ -438,18 +474,23 @@ def compile_one(args):
         return (src, r.returncode, r.stdout, note)
     except subprocess.TimeoutExpired:
         if allow_o0_fallback and want_opt != "-O0":
-            use_flags = replace_opt_flag(use_flags, "-O0")
-            r = subprocess.run(
-                [compiler] + use_flags + ["-c", src, "-o", dst],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                timeout=300,
-            )
-            if r.returncode == 0:
-                write_opt_stamp(dst, "-O0")
-            return (src, r.returncode, r.stdout, "O0(timeout)")
+            ladder = ("-O1", "-O0") if want_opt in ("-O3", "-O2") else ("-O0",)
+            for fb_opt in ladder:
+                fb_flags = replace_opt_flag(use_flags, fb_opt)
+                try:
+                    r = subprocess.run(
+                        [compiler] + fb_flags + ["-c", src, "-o", dst],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        errors="replace",
+                        timeout=300,
+                    )
+                    if r.returncode == 0:
+                        write_opt_stamp(dst, fb_opt)
+                    return (src, r.returncode, r.stdout, f"{fb_opt.lstrip('-')}(timeout)")
+                except subprocess.TimeoutExpired:
+                    continue
         return (src, 124, "compile timed out", "timeout")
 
 
@@ -529,11 +570,18 @@ def main():
     ap.add_argument("--cdn-dir", default="", help="Optional local offline CDN backup directory (cdn_cache/, shard_cache/, manifest_decoded.json)")
     ap.add_argument("--toolchain", default="", help="Optional LLVM / llvm-mingw toolchain directory")
     ap.add_argument("--jobs", type=int, default=max(1, min(os.cpu_count() or 4, 8)), help="Parallel workers")
-    ap.add_argument("--opt", default="O1", choices=("O0", "O1", "O2", "-O0", "-O1", "-O2"), help="Optimization level for translated C (default: O1)")
+    ap.add_argument("--opt", default="O1", choices=("O0", "O1", "O2", "O3", "-O0", "-O1", "-O2", "-O3"), help="Optimization level for translated C (default: O1)")
     ap.add_argument("--ins-per-file", type=int, default=15000, help="Instructions per generated C chunk")
     ap.add_argument("--skip-translate", action="store_true", help="Reuse existing translated C under <out>/translated")
     ap.add_argument("--dev", action="store_true", help="development build: omit -DWZM_RELEASE and compile in diagnostic capture (wzm_shot.flag, WZM_DIAG_SHOT)")
+    ap.add_argument("--pgo-gen", action="store_true", help="instrument runtime and hot chunks with -fprofile-instr-generate")
+    ap.add_argument("--pgo-use", default="", help="optimize runtime and hot chunks using merged LLVM .profdata")
     a = ap.parse_args()
+
+    try:
+        pgo_cflags, pgo_ldflags, pgo_subdir = resolve_pgo_flags(a.pgo_gen, a.pgo_use)
+    except (ValueError, FileNotFoundError) as exc:
+        ap.error(str(exc))
 
     out_dir = os.path.abspath(a.out)
     apks_dir = os.path.join(out_dir, "apks")
@@ -542,9 +590,12 @@ def main():
     build_dir = os.path.join(out_dir, "build")
     obj_dir = os.path.join(build_dir, "obj")
     run_dir = os.path.join(out_dir, "run")
-    # runtime/target objects depend on WZM_RELEASE and are cached by mtime; translated C does not use it
+    # runtime/target objects depend on WZM_RELEASE and PGO mode and are cached by mtime
     rt_obj_dir = os.path.join(obj_dir, "dev") if a.dev else obj_dir
-    for d in (out_dir, tr_dir, rt_obj_dir):
+    hot_obj_dir = os.path.join(obj_dir, pgo_subdir) if pgo_subdir else ""
+    if pgo_subdir:
+        rt_obj_dir = os.path.join(rt_obj_dir, pgo_subdir)
+    for d in (out_dir, tr_dir, obj_dir, rt_obj_dir, *( [hot_obj_dir] if hot_obj_dir else [] )):
         os.makedirs(d, exist_ok=True)
 
     meta = target_detect.inspect_input(a.apk)
@@ -611,9 +662,11 @@ def main():
         ])
         lua_inc_flags = ["-I", lua_out_dir]
         lua_hdrs = glob.glob(os.path.join(lua_out_dir, "*.h"))
+    cpu_flags = native_cpu_flags()
     common_cflags = [
         "-w", "-fno-crash-diagnostics", "-ffp-contract=off",
         "-fno-strict-aliasing", "-fwrapv",
+        *cpu_flags,
         *([] if a.dev else ["-DWZM_RELEASE"]),
         "-I", os.path.join(REPO, "runtime"),
         "-I", os.path.join(REPO, "runtime", "fsr"),
@@ -623,12 +676,12 @@ def main():
     if tid == "4.5.2":
         common_cflags.append("-DWZM_TARGET_452")
     opt_flag = a.opt if a.opt.startswith("-") else "-" + a.opt
-    rt_cflags = common_cflags + ["-O2"] + sdl_cflags
+    rt_cflags = common_cflags + ["-O2"] + pgo_cflags + sdl_cflags
     gen_cflags = common_cflags + [opt_flag]
 
     is_arm64 = arch in ("arm64", "aarch64")
     cxxflags = [
-        "-w", "-O2", "-std=c++20", "-DASTCENC_DECOMPRESS_ONLY",
+        "-w", "-O2", "-std=c++20", *cpu_flags, "-DASTCENC_DECOMPRESS_ONLY",
         f"-DASTCENC_NEON={1 if is_arm64 else 0}",
         f"-DASTCENC_SSE={0 if is_arm64 else 41}",
         "-DASTCENC_AVX=0", "-DASTCENC_POPCNT=0", "-DASTCENC_F16C=0",
@@ -725,6 +778,8 @@ def main():
         hot_addrs=hot_addrs,
         slow_addrs=slow_addrs,
         max_workers=a.jobs,
+        hot_extra_flags=pgo_cflags,
+        hot_obj_dir=hot_obj_dir,
     )
     objs.extend(gen_objs)
 
@@ -732,7 +787,7 @@ def main():
     done, failed = 0, 0
     print(
         f"[build] Compiling {len(gjobs)} translated C files "
-        f"(baseline {opt_flag}: {tier_counts['baseline']}, hot -O2: {tier_counts['hot']}, "
+        f"(baseline {opt_flag}: {tier_counts['baseline']}, hot {HOT_OPT_FLAG}: {tier_counts['hot']}, "
         f"slow -O0: {tier_counts['slow']}, large -O0: {tier_counts['large']}, "
         f"m1 -O2: {tier_counts['m1']}; {a.jobs} workers)...",
         flush=True,
@@ -769,7 +824,7 @@ def main():
 
     print(f"[build] Linking {exe} ({len(objs)} objects)...", flush=True)
     t2 = time.time()
-    r = subprocess.run([cxx, f"@{rsp}", "-o", exe] + link_libs, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    r = subprocess.run([cxx, f"@{rsp}", "-o", exe] + pgo_ldflags + link_libs, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if r.returncode != 0:
         print(f"[LINK ERROR]\n{r.stdout[:4000]}", flush=True)
         return 1

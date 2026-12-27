@@ -88,9 +88,8 @@ int rt_vk_init(void) {
 #ifdef _WIN32
     vk_lib = (void *)LoadLibraryA("vulkan-1.dll");
 #elif defined(__APPLE__)
-    setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 0);
-    setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
-    setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 0);
+    /* MoltenVK reads NSProcessInfo environment snapshotted at process launch, so runtime
+     * MVK_CONFIG_* tuning is passed via VK_EXT_layer_settings in h_create_instance(). */
     vk_lib = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!vk_lib) vk_lib = dlopen("/opt/homebrew/opt/vulkan-loader/lib/libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!vk_lib) vk_lib = dlopen("libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
@@ -689,11 +688,41 @@ static void h_enum_inst_ext(Ctx *c) {   /* report the host's window surface exte
 }
 /* VkInstanceCreateInfo: sType 0, pNext 8, flags 16, pApplicationInfo 24, enabledLayerCount 32,
  * ppEnabledLayerNames 40, enabledExtensionCount 48, ppEnabledExtensionNames 56 (64 bytes) */
+#ifdef __APPLE__
+#define ST_LAYER_SETTINGS_CREATE_INFO_EXT 1000496000
+#define VK_LAYER_SETTING_TYPE_BOOL32_EXT  0
+#define VK_LAYER_SETTING_TYPE_INT32_EXT   1
+typedef struct {
+    const char *pLayerName;
+    const char *pSettingName;
+    int32_t     type;
+    uint32_t    valueCount;
+    const void *pValues;
+} MvkLayerSetting;
+typedef struct {
+    int32_t                sType;
+    const void            *pNext;
+    uint32_t               settingCount;
+    const MvkLayerSetting *pSettings;
+} MvkLayerSettingsCI;
+static int env_int_def(const char *name, int def) {
+    const char *v = getenv(name);
+    return (v && *v) ? atoi(v) : def;
+}
+static int env_int_mvk(const char *wzm_name, const char *mvk_name, int def) {
+    const char *v = getenv(wzm_name);
+    if (!v || !*v) v = getenv(mvk_name);
+    if (!v || !*v) return def;
+    if (tolower((unsigned char)v[0]) == 't') return 1;
+    if (tolower((unsigned char)v[0]) == 'f') return 0;
+    return atoi(v);
+}
+#endif
 static void h_create_instance(Ctx *c) {
     uint8_t ci[64]; memcpy(ci, P(0), 64);
     uint32_t nl = *(uint32_t *)(ci + 32), ne = *(uint32_t *)(ci + 48);
     const char **ln = *(const char ***)(ci + 40), **en = *(const char ***)(ci + 56);
-    const char **nl2 = calloc(nl + 1, sizeof *nl2), **ne2 = calloc(ne + 2, sizeof *ne2);
+    const char **nl2 = calloc(nl + 1, sizeof *nl2), **ne2 = calloc(ne + 3, sizeof *ne2);
     uint32_t kl = 0, ke = 0;
     for (uint32_t i = 0; i < nl; i++) { if (host_has_layer(ln[i])) nl2[kl++] = ln[i]; else fprintf(stderr, "[vk] instance layer %s not available: skipped\n", ln[i]); }
     for (uint32_t i = 0; i < ne; i++) {
@@ -707,12 +736,42 @@ static void h_create_instance(Ctx *c) {
         if (!has_pe) ne2[ke++] = "VK_KHR_portability_enumeration";
         *(uint32_t *)(ci + 16) |= 1u; /* VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR */
     }
+    uint32_t mvk_sync_submits = (uint32_t)(env_int_mvk("WZM_MVK_SYNC_SUBMITS",    "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS",              0) != 0);
+    uint32_t mvk_max_compile  = (uint32_t)(env_int_mvk("WZM_MVK_MAX_COMPILE",     "MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", 1) != 0);
+    int32_t  mvk_fast_math    = (int32_t)env_int_mvk  ("WZM_MVK_FAST_MATH",       "MVK_CONFIG_FAST_MATH_ENABLED",                      1);
+    uint32_t mvk_arg_buffers  = (uint32_t)(env_int_mvk("WZM_MVK_ARG_BUFFERS",     "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS",             1) != 0);
+    int32_t  mvk_sem_style    = (int32_t)env_int_mvk  ("WZM_MVK_SEMAPHORE_STYLE", "MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE",             1);
+    int32_t  mvk_prefill      = (int32_t)env_int_mvk  ("WZM_MVK_PREFILL",         "MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS",          0);
+    uint32_t mvk_tex1d_as_2d  = (uint32_t)(env_int_mvk("WZM_MVK_TEX1D_AS_2D",     "MVK_CONFIG_TEXTURE_1D_AS_2D",                       1) != 0);
+    MvkLayerSetting mvk_settings[7] = {
+        { "MoltenVK", "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS",               VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &mvk_sync_submits },
+        { "MoltenVK", "MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION",  VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &mvk_max_compile  },
+        { "MoltenVK", "MVK_CONFIG_FAST_MATH_ENABLED",                       VK_LAYER_SETTING_TYPE_INT32_EXT,  1, &mvk_fast_math    },
+        { "MoltenVK", "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS",              VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &mvk_arg_buffers  },
+        { "MoltenVK", "MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE",              VK_LAYER_SETTING_TYPE_INT32_EXT,  1, &mvk_sem_style    },
+        { "MoltenVK", "MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS",           VK_LAYER_SETTING_TYPE_INT32_EXT,  1, &mvk_prefill      },
+        { "MoltenVK", "MVK_CONFIG_TEXTURE_1D_AS_2D",                        VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &mvk_tex1d_as_2d  },
+    };
+    MvkLayerSettingsCI mvk_lsci = { ST_LAYER_SETTINGS_CREATE_INFO_EXT, NULL, 7, mvk_settings };
+    int use_mvk_ls = env_int_def("WZM_MVK_LAYER_SETTINGS", 1) && host_has_instance_ext("VK_EXT_layer_settings");
+    if (use_mvk_ls) {
+        int has_ls = 0; for (uint32_t i = 0; i < ke; i++) if (!strcmp(ne2[i], "VK_EXT_layer_settings")) has_ls = 1;
+        if (!has_ls) ne2[ke++] = "VK_EXT_layer_settings";
+    }
 #endif
     *(uint32_t *)(ci + 32) = kl; *(const char ***)(ci + 40) = nl2;
     *(uint32_t *)(ci + 48) = ke; *(const char ***)(ci + 56) = ne2;
     Patches ps = {0};
     static const int32_t dbg[] = { ST_DEBUG_REPORT_CALLBACK_CREATE_INFO, ST_DEBUG_UTILS_MESSENGER_CREATE_INFO };
     unlink_stypes(&ps, (uint64_t)(uintptr_t)(ci + 8), dbg, 2);   /* first link lives in our copy */
+#ifdef __APPLE__
+    if (use_mvk_ls) {
+        mvk_lsci.pNext = *(const void **)(ci + 8);
+        *(const void **)(ci + 8) = &mvk_lsci;
+        fprintf(stderr, "[vk] MoltenVK VK_EXT_layer_settings: sync_submits=%u max_concurrent_compile=%u fast_math=%d arg_buffers=%u sem_style=%d prefill=%d\n",
+                mvk_sync_submits, mvk_max_compile, mvk_fast_math, mvk_arg_buffers, mvk_sem_style, mvk_prefill);
+    }
+#endif
     if (A(1)) fprintf(stderr, "[vk] vkCreateInstance: guest allocation callbacks replaced by the driver's own\n");
     VkResult r = ((VkResult (*)(void *, void *, void *))ENT()->host)(ci, NULL, P(2));
     undo(&ps); free(nl2); free(ne2);
@@ -747,8 +806,20 @@ static void h_create_sampler(Ctx *c) {   /* (device, pCreateInfo, pAllocator, pS
     static int af = -1, af_gen = -1; static long long nset, nall;
     extern int rt_settings_gen(void);
     int g = rt_settings_gen();
-    if (af < 0 || g != af_gen) { extern int rt_setting_int(const char *, const char *, int); const char *e = getenv("WZM_ANISOTROPY");
-                  af = e ? atoi(e) : rt_setting_int("graphics", "anisotropy", 16); if (af > 16) af = 16; if (af < 2) af = 0; af_gen = g; }
+    if (af < 0 || g != af_gen) {
+        extern int rt_setting_int(const char *, const char *, int);
+        const char *e = getenv("WZM_ANISOTROPY");
+        if (e && *e) {
+            af = atoi(e);
+        } else if (rt_setting("graphics", "anisotropy", NULL)) {
+            af = rt_setting_int("graphics", "anisotropy", 16);
+        } else {
+            const char *pe = getenv("WZM_GFX_PRESET");
+            const char *pr = (pe && *pe) ? pe : rt_setting("graphics", "preset", "balanced");
+            af = !strcmp(pr, "native60") ? 4 : !strcmp(pr, "balanced") ? 8 : 16;
+        }
+        if (af > 16) af = 16; if (af < 2) af = 0; af_gen = g;
+    }
     uint8_t si[80]; memcpy(si, P(1), 80);
     nall++;
     if (*(uint32_t *)(si + 56)) {   /* comparison sampler: compareOp 60 */
@@ -3778,6 +3849,21 @@ static int fsr_wanted(void) {   /* read each time: the ADVANCED GRAPHICS menu sw
     if (!e) e = rt_setting("graphics", "upscaler", "fsr1");
     return !strcmp(e, "fsr1") || !strcmp(e, "fsr");
 }
+static int fsr_should_run(uint32_t gw, uint32_t gh, uint32_t ww, uint32_t wh) {
+    if (!fsr_wanted() || (ww <= gw && wh <= gh)) return 0;
+    const char *e = getenv("WZM_FSR_UPSCALE");
+    if (!e || !*e) e = rt_setting("graphics", "fsr_upscale", "auto");
+    if (!strcmp(e, "0") || !strcmp(e, "off")) return 0;
+    if (!strcmp(e, "1") || !strcmp(e, "on") || !strcmp(e, "force")) return 1;
+    /* auto: bypass redundant 2-pass RGBA16F EASU+RCAS when render_scale is native (>=95% or 0=native)
+     * or when the game's present image is already within 1.10x of the swapchain (e.g. 2720x1536 -> 2876x1616). */
+    extern int rt_gfx_render_scale(void);
+    int rs = rt_gfx_render_scale();
+    if (rs == 0 || rs >= 95) return 0;
+    if ((uint64_t)ww * 10ull <= (uint64_t)gw * 11ull &&
+        (uint64_t)wh * 10ull <= (uint64_t)gh * 11ull) return 0;
+    return 1;
+}
 static float fsr_sharpness(void) {
     extern const char *rt_setting(const char *, const char *, const char *);
     const char *e = getenv("WZM_FSR_SHARPNESS"); if (!e) e = rt_setting("graphics", "fsr_sharpness", "0.25");
@@ -3918,8 +4004,14 @@ static void sc_setup(void *dev, uint64_t sc, uint32_t gw, uint32_t gh, uint32_t 
             fprintf(stderr, "[vk] scaled present: memory failed\n"); free(v); return; }
     }
     if (fsr_wanted() && (ww > gw || wh > gh)) {
-        if (fsr_setup(v)) fprintf(stderr, "[vk] upscaler: FSR 1 (EASU + RCAS, sharpness %.2f) %ux%u -> %ux%u\n", fsr_sharpness(), gw, gh, ww, wh);
-        else { fprintf(stderr, "[vk] upscaler: FSR 1 setup failed, using the linear blit\n"); ((VkResult (*)(void *))VKF("vkDeviceWaitIdle"))(dev); fsr_destroy(v); }
+        if (!fsr_should_run(gw, gh, ww, wh)) {
+            fprintf(stderr, "[vk] upscaler: bypassing redundant FSR 1 at %ux%u -> %ux%u (hardware linear blit; [graphics] fsr_upscale=1 to force)\n", gw, gh, ww, wh);
+        } else if (fsr_setup(v)) {
+            fprintf(stderr, "[vk] upscaler: FSR 1 (EASU + RCAS, sharpness %.2f) %ux%u -> %ux%u\n", fsr_sharpness(), gw, gh, ww, wh);
+        } else {
+            fprintf(stderr, "[vk] upscaler: FSR 1 setup failed, using the linear blit\n");
+            ((VkResult (*)(void *))VKF("vkDeviceWaitIdle"))(dev); fsr_destroy(v);
+        }
     }
     pthread_mutex_lock(&vk_mu);
     int slot = -1; for (int i = 0; i < nvswaps; i++) if (!vswaps[i]) slot = i;
@@ -4025,7 +4117,7 @@ void rt_vk_frame_stats(int k, double *fps, double *avg_ms, double *max_ms, long 
 static void gfx_live(VSwap *v) {
     extern int rt_settings_gen(void);
     int g = rt_settings_gen(); if (v->gen == g) return; v->gen = g;
-    int want = fsr_wanted() && (v->ww > v->gw || v->wh > v->gh);
+    int want = fsr_should_run(v->gw, v->gh, v->ww, v->wh);
     if (want != v->fsr) {
         for (uint32_t i = 0; i < v->n; i++) if (v->fence[i]) ((VkResult (*)(void *, uint32_t, uint64_t *, uint32_t, uint64_t))VKF("vkWaitForFences"))(v->dev, 1, &v->fence[i], 1, 2000000000ull);
         if (want) {
@@ -4270,8 +4362,8 @@ static void h_queue_present(Ctx *c) {   /* (queue, pPresentInfo) */
  * creation without a cache (the game passes none for some) goes through one cache of ours, whose contents are saved to pipeline_cache.bin next to wzm.exe and given back to the driver on the next start
  * (drivers check the header -- GPU, driver version -- and ignore data that does not fit). WZM_PIPELINE_CACHE=0 off. */
 static uint64_t g_pcache; static void *g_pcache_dev;
-static uint64_t game_caches[16]; static int ngame_caches;
-static long long pl_count; static double pl_secs; static size_t pc_loaded;
+static uint64_t game_caches[16]; static void *game_cache_devs[16]; static int ngame_caches;
+static long long pl_count; static double pl_secs; static size_t pc_loaded, game_pc_loaded;
 static int pcache_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("WZM_PIPELINE_CACHE"); on = e ? strcmp(e, "0") != 0 : atoi(rt_setting("graphics", "pipeline_cache", "1")) != 0; } return on; }
 static uint64_t pcache_get(void *dev) {   /* vk_mu held */
     if (g_pcache || !pcache_on() || !dev) return g_pcache;
@@ -4294,33 +4386,92 @@ static uint64_t pcache_get(void *dev) {   /* vk_mu held */
 }
 void rt_pcache_save(void) {
     /* nothing new since the last save: skip (reading the whole cache back holds vk_mu, which the render thread needs) */
+    if (!pcache_on()) return;
     static long long saved_pl = -1; if (pl_count == saved_pl) return;
     pthread_mutex_lock(&vk_mu);
-    if (!g_pcache) { pthread_mutex_unlock(&vk_mu); return; }
-    saved_pl = pl_count;
-    /* the game's own pipeline cache (VkPipelineCache with its own saved data) is persisted by the game itself */
+    uint64_t target = g_pcache;
+    void *target_dev = g_pcache_dev;
+    /* When the game created an empty VkPipelineCache (no pipeline_cache.psob on disk), persist it to pipeline_cache.bin. */
+    if (!target && !game_pc_loaded && ngame_caches > 0) {
+        target = game_caches[0];
+        target_dev = game_cache_devs[0];
+    }
+    if (!target || !target_dev) { pthread_mutex_unlock(&vk_mu); return; }
+    long long cur_pl = pl_count;
     size_t n = 0; void *data = NULL;
+    int got = 0;
     typedef VkResult (*PFN_GD)(void *, uint64_t, size_t *, void *);
-    if (((PFN_GD)VKF("vkGetPipelineCacheData"))(g_pcache_dev, g_pcache, &n, NULL) == 0 && n) {
-        data = malloc(n);
-        if (((PFN_GD)VKF("vkGetPipelineCacheData"))(g_pcache_dev, g_pcache, &n, data) != 0) n = 0;
+    PFN_GD get_data = (PFN_GD)VKF("vkGetPipelineCacheData");
+    if (get_data && get_data(target_dev, target, &n, NULL) == 0) {
+        if (n == 0) {
+            got = 1;
+        } else {
+            data = malloc(n);
+            if (data && get_data(target_dev, target, &n, data) == 0) {
+                got = 1;
+            } else {
+                n = 0;
+            }
+        }
     }
     pthread_mutex_unlock(&vk_mu);
+    if (!got) { free(data); return; }
     static size_t last_saved;
+    int persisted = 1;
     if (n && n != last_saved) {
+        persisted = 0;
         FILE *f = fopen("pipeline_cache.bin.part", "wb");
-        if (f) { size_t w = fwrite(data, 1, n, f); fclose(f);
-            if (w == n) { remove("pipeline_cache.bin"); rename("pipeline_cache.bin.part", "pipeline_cache.bin"); last_saved = n;
-                fprintf(stderr, "[pcache] saved %zu KB (%lld pipelines built this run, %.1f s spent building)\n", n >> 10, pl_count, pl_secs); } }
+        if (f) {
+            size_t w = fwrite(data, 1, n, f);
+            int c_ok = (fclose(f) == 0);
+            if (w == n && c_ok) {
+#ifdef _WIN32
+                remove("pipeline_cache.bin");
+#endif
+                if (rename("pipeline_cache.bin.part", "pipeline_cache.bin") == 0) {
+                    last_saved = n;
+                    persisted = 1;
+                    fprintf(stderr, "[pcache] saved %zu KB (%lld pipelines built this run, %.1f s spent building)\n",
+                            n >> 10, cur_pl, pl_secs);
+                }
+            }
+            if (!persisted) remove("pipeline_cache.bin.part");
+        }
     }
     free(data);
+    if (persisted) saved_pl = cur_pl;
 }
 static const char *game_pc_state = "not requested";
 const char *rt_pcache_game_state(void) { return __atomic_load_n(&game_pc_state, __ATOMIC_ACQUIRE); }
 static void h_create_pipeline_cache(Ctx *c) {   /* (device, pCreateInfo, pAllocator, pCache) */
     uint64_t init_sz = ld64(A(1) + 24);
+    void *fallback_data = NULL; size_t fallback_sz = 0;
     __atomic_store_n(&game_pc_state, "in vkCreatePipelineCache", __ATOMIC_RELEASE);
-    VkResult r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), P(1), NULL, P(3));
+    VkResult r;
+    if (init_sz == 0 && pcache_on()) {
+        FILE *f = fopen("pipeline_cache.bin", "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END); long L = ftell(f); fseek(f, 0, SEEK_SET);
+            if (L > 0) { fallback_data = malloc((size_t)L); if (fallback_data) fallback_sz = fread(fallback_data, 1, (size_t)L, f); }
+            fclose(f);
+        }
+    }
+    if (fallback_sz > 0) {
+        uint8_t ci[40]; memcpy(ci, P(1), 40);
+        *(uint64_t *)(ci + 24) = fallback_sz; *(uint64_t *)(ci + 32) = (uint64_t)(uintptr_t)fallback_data;
+        r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), ci, NULL, P(3));
+        if (r == 0) {
+            pc_loaded = fallback_sz;
+            fprintf(stderr, "[pcache] seeded empty game pipeline cache from pipeline_cache.bin (%zu KB)\n", fallback_sz >> 10);
+        } else {
+            fprintf(stderr, "[pcache] seeding game cache from pipeline_cache.bin failed (%d), retrying empty\n", (int)r);
+            r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), P(1), NULL, P(3));
+        }
+        free(fallback_data);
+    } else {
+        free(fallback_data);
+        r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), P(1), NULL, P(3));
+    }
     if (r != 0) fprintf(stderr, "[pcache] the game's vkCreatePipelineCache failed (%d) with %llu bytes of its own data\n", (int)r, (unsigned long long)init_sz);
     if (r != 0 && init_sz > 0) {
         uint8_t ci[40]; memcpy(ci, P(1), 40);
@@ -4332,14 +4483,23 @@ static void h_create_pipeline_cache(Ctx *c) {   /* (device, pCreateInfo, pAlloca
         } else fprintf(stderr, "[pcache] the empty-cache retry failed too (%d)\n", (int)r);
     }
     __atomic_store_n(&game_pc_state, r == 0 ? "created" : "failed", __ATOMIC_RELEASE);
-    if (r == 0) { pthread_mutex_lock(&vk_mu); if (ngame_caches < 16) game_caches[ngame_caches++] = ld64(A(3)); pthread_mutex_unlock(&vk_mu);
-        fprintf(stderr, "[pcache] the game created a pipeline cache (%llu bytes of its own data)\n", (unsigned long long)init_sz); }
+    if (r == 0) {
+        pthread_mutex_lock(&vk_mu);
+        if (ngame_caches < 16) { game_caches[ngame_caches] = ld64(A(3)); game_cache_devs[ngame_caches] = P(0); ngame_caches++; }
+        if (init_sz > game_pc_loaded) game_pc_loaded = (size_t)init_sz;
+        pthread_mutex_unlock(&vk_mu);
+        fprintf(stderr, "[pcache] the game created a pipeline cache (%llu bytes of its own data)\n", (unsigned long long)init_sz);
+    }
     RET(r);
 }
 static void h_destroy_pipeline_cache(Ctx *c) {   /* (device, cache, pAllocator) */
-    rt_pcache_save();                               /* merge it in while it still exists */
+    rt_pcache_save();                               /* persist fallback cache while it still exists */
     pthread_mutex_lock(&vk_mu);
-    for (int i = 0; i < ngame_caches; i++) if (game_caches[i] == A(1)) { game_caches[i] = game_caches[--ngame_caches]; break; }
+    for (int i = 0; i < ngame_caches; i++) if (game_caches[i] == A(1)) {
+        game_caches[i] = game_caches[--ngame_caches];
+        game_cache_devs[i] = game_cache_devs[ngame_caches];
+        break;
+    }
     pthread_mutex_unlock(&vk_mu);
     ((void (*)(void *, uint64_t, void *))ENT()->host)(P(0), A(1), NULL);
 }
@@ -4496,8 +4656,12 @@ static void h_create_pipelines(Ctx *c) {   /* (device, cache, count, pCreateInfo
     RET(r);
 }
 void rt_pcache_report(char *b, size_t n) {
-    pthread_mutex_lock(&fr_mu); snprintf(b, n, "%lld pipelines built (%.1f s), cache %s %zu KB; %lld of %lld shader modules with invariant position; depth bias: %lld static / %lld dynamic pipelines, %lld vkCmdSetDepthBias (constant %g..%g, slope %g..%g), scale %g",
-        pl_count, pl_secs, pc_loaded ? "loaded" : "new", pc_loaded >> 10, spv_patched, spv_modules, pl_bias_static, pl_bias_dynamic, bias_calls, bias_calls ? bias_min : 0, bias_calls ? bias_max : 0, bias_calls ? slope_min : 0, bias_calls ? slope_max : 0, bias_scale()); pthread_mutex_unlock(&fr_mu);
+    pthread_mutex_lock(&fr_mu);
+    size_t loaded_kb = (game_pc_loaded ? game_pc_loaded : pc_loaded) >> 10;
+    const char *cache_kind = game_pc_loaded ? "game-psob" : (pc_loaded ? "loaded" : "new");
+    snprintf(b, n, "%lld pipelines built (%.1f s), cache %s %zu KB; %lld of %lld shader modules with invariant position; depth bias: %lld static / %lld dynamic pipelines, %lld vkCmdSetDepthBias (constant %g..%g, slope %g..%g), scale %g",
+        pl_count, pl_secs, cache_kind, loaded_kb, spv_patched, spv_modules, pl_bias_static, pl_bias_dynamic, bias_calls, bias_calls ? bias_min : 0, bias_calls ? bias_max : 0, bias_calls ? slope_min : 0, bias_calls ? slope_max : 0, bias_scale());
+    pthread_mutex_unlock(&fr_mu);
 }
 
 void rt_vk_set_render_size(uint32_t w, uint32_t h) { render_w = w; render_h = h; }
