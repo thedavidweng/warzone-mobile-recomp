@@ -242,7 +242,7 @@ _FLAG_BARRIER_MN = frozenset((
     'bl', 'blr', 'blraa', 'blrab', 'blraaz', 'blrabz', 'svc', 'brk', 'hlt', 'udf',
     'br', 'braa', 'brab', 'braaz', 'brabz', 'ret', 'retaa', 'retab',
 ))
-_FUSABLE_PROD_MN = frozenset(('cmp', 'cmn', 'tst', 'adds', 'subs', 'negs', 'ands', 'bics'))
+_FUSABLE_PROD_MN = frozenset(('cmp', 'cmn', 'tst', 'adds', 'subs', 'negs', 'ands', 'bics', 'fcmp', 'fcmpe'))
 _FUSABLE_CONS_MN = frozenset(('csel', 'csinc', 'csinv', 'csneg', 'cset', 'csetm', 'cinc', 'cinv', 'cneg', 'fcsel'))
 _SP_MEM_MN = frozenset((
     'ldr', 'str', 'ldur', 'stur', 'ldtr', 'sttr',
@@ -682,12 +682,30 @@ class Translator:
 
     def _fused_cond_expr(self, kind, w, cc):
         """Return exact C boolean expression for ARM64 condition cc given producer kind
-        ('sub', 'add', 'and') and temps fa_, fb_, fr_ of unsigned width w, or None."""
+        ('sub', 'add', 'and', 'fp') and temps fa_, fb_, fr_ of unsigned width w, or None."""
         cc = {'cs': 'hs', 'cc': 'lo'}.get(cc.strip(), cc.strip())
         if cc not in COND:
             return None
         if cc in ('al', 'nv'):
             return '1'
+        if kind == 'fp':
+            # unordered sets C and V only, so the "not less" and "not greater" forms must stay true for a NaN
+            return {
+                'eq': '(fa_ == fb_)',
+                'ne': '(fa_ != fb_)',
+                'hs': '(!(fa_ < fb_))',
+                'lo': '(fa_ < fb_)',
+                'mi': '(fa_ < fb_)',
+                'pl': '(!(fa_ < fb_))',
+                'vs': '(fa_ != fa_ || fb_ != fb_)',
+                'vc': '(fa_ == fa_ && fb_ == fb_)',
+                'hi': '(!(fa_ <= fb_))',
+                'ls': '(fa_ <= fb_)',
+                'ge': '(fa_ >= fb_)',
+                'lt': '(!(fa_ >= fb_))',
+                'gt': '(fa_ > fb_)',
+                'le': '(!(fa_ > fb_))',
+            }[cc]
         sw = S(w)
         if kind == 'sub':
             # awc(fa_, ~fb_, 1): r = fa_ - fb_, Z=(fa_==fb_), C=(fa_>=fb_), N=(sign(r)), N==V <=> (S)fa_>=(S)fb_
@@ -762,18 +780,25 @@ class Translator:
                 kind, d, n, op2, inv = 'and', o1[0], o1[1], o1[2:], False
             elif mn1 == 'bics':
                 kind, d, n, op2, inv = 'and', o1[0], o1[1], o1[2:], True
+            elif mn1 in ('fcmp', 'fcmpe'):
+                kind = 'fp'
             else:
                 return None
-            w = width(d)
+            w = 32 if kind == 'fp' else width(d)
             ce = self._fused_cond_expr(kind, w, cc)
             if ce is None:
                 return None
-            uw = U(w)
-            an = rd(n)
-            b = operand2(op2, w)
-            writes_d = gpr(d)[0] is not None
             stmts = []
-            if kind == 'sub':
+            if kind != 'fp':
+                uw = U(w)
+                an = rd(n)
+                b = operand2(op2, w)
+                writes_d = gpr(d)[0] is not None
+            if kind == 'fp':
+                _, t, an, _ = self._fsc(o1[0])
+                b = '0.0' if is_imm(o1[1]) else self._fsc(o1[1])[2]
+                stmts.append('%s fa_ = %s, fb_ = %s;' % ('double' if t == 'd' else 'float', an, b))
+            elif kind == 'sub':
                 stmts.append('%s fa_ = %s, fb_ = %s;' % (uw, an, b))
                 if writes_d or 'fr_' in ce:
                     stmts.append('%s fr_ = (%s)(fa_ - fb_);' % (uw, uw))
@@ -822,6 +847,11 @@ class Translator:
 
     # ------------------------------------------------------------------
     def emit(self, fc, a, mn, ops):
+        lines = self.emit_c(fc, a, mn, ops)
+        native = native_simd(mn, split_ops(ops))
+        return lines if native is None else ['RT_SIMD((%s), %s)' % (native, ' '.join(lines))]
+
+    def emit_c(self, fc, a, mn, ops):
         o = split_ops(ops)
         h = getattr(self, 'i_' + mn.replace('.', '_'), None)
         if h is None:
@@ -1651,8 +1681,8 @@ VBIN_INT = {
     'ushl': ('vshl_u(a_.{u}[i], (int8_t)b_.{u}[i], {es})', False), 'sshl': ('vshl_s(a_.{s}[i], (int8_t)b_.{u}[i], {es})', True),
     'urshl': ('vrshl_u(a_.{u}[i], (int8_t)b_.{u}[i], {es})', False), 'srshl': ('vrshl_s(a_.{s}[i], (int8_t)b_.{u}[i], {es})', True),
     'uqshl': ('vqshl_u(a_.{u}[i], (int8_t)b_.{u}[i], {es})', False), 'sqshl': ('vqshl_s(a_.{s}[i], (int8_t)b_.{u}[i], {es})', True),
-    'sqdmulh': ('sat_s(((int64_t)a_.{s}[i] * b_.{s}[i] * 2) >> {es}, {es})', True),
-    'sqrdmulh': ('sat_s((((int64_t)a_.{s}[i] * b_.{s}[i] * 2) + (1ll << ({es} - 1))) >> {es}, {es})', True),
+    'sqdmulh': ('sat_s(((int64_t)a_.{s}[i] * b_.{s}[i]) >> ({es} - 1), {es})', True),
+    'sqrdmulh': ('sat_s((((int64_t)a_.{s}[i] * b_.{s}[i]) + (1ll << ({es} - 2))) >> ({es} - 1), {es})', True),
     'pmul': ('pmul8(a_.b[i], b_.b[i])', False),
     'uaba': ('d_.{u}[i] + (a_.{u}[i] > b_.{u}[i] ? a_.{u}[i] - b_.{u}[i] : b_.{u}[i] - a_.{u}[i])', False),
     'saba': ('d_.{u}[i] + (a_.{s}[i] > b_.{s}[i] ? (uint64_t)((int64_t)a_.{s}[i] - b_.{s}[i]) : (uint64_t)((int64_t)b_.{s}[i] - a_.{s}[i]))', False),
@@ -2214,6 +2244,51 @@ def crypto(tr, fc, a, mn, o):
 
 def vec_scalar_add(tr, fc, a, mn, o):
     return scalar_int_bin(o, '+' if mn == 'add' else '-')
+
+# RT_SIMD (rt.h) runs the original instruction on an arm64 host instead of the C that models it, one instruction for
+# a loop over the lanes. Only instructions whose result depends on nothing but their operands are listed. In the
+# second set the destination is also an input; a "2" form of a narrowing instruction keeps the lower half.
+_SIMD_WRITE = frozenset('''fadd fsub fmul fdiv fnmul fmax fmin fmaxnm fminnm fabd frecps frsqrts fsqrt fneg fabs frecpe
+    frsqrte frintn frintp frintm frintz frinta frintx frinti fmadd fmsub fnmadd fnmsub fcvt fcvtzs fcvtzu fcvtms fcvtmu
+    fcvtps fcvtpu fcvtns fcvtnu fcvtas fcvtau scvtf ucvtf fcvtl fcvtl2 fcvtn fcvtxn fcmeq fcmge fcmgt fcmle fcmlt facge
+    facgt faddp fmaxp fminp fmaxnmp fminnmp fmaxv fminv fmaxnmv fminnmv
+    add sub mul neg abs mvn not cnt clz cls rbit rev16 rev32 rev64 and orr eor bic orn umax umin smax smin uabd sabd
+    urhadd uhadd srhadd shadd uhsub shsub uqadd uqsub sqadd sqsub ushl sshl urshl srshl uqshl sqshl sqdmulh sqrdmulh
+    pmul cmeq cmhi cmhs cmgt cmge cmtst cmle cmlt sqabs sqneg umull smull umull2 smull2 uaddl saddl uaddl2 saddl2
+    usubl ssubl usubl2 ssubl2 uabdl sabdl uabdl2 sabdl2 uaddw saddw uaddw2 saddw2 usubw ssubw usubw2 ssubw2 ushll sshll
+    ushll2 sshll2 uxtl sxtl uxtl2 sxtl2 shll shll2 xtn sqxtn uqxtn sqxtun shrn rshrn sqshrn uqshrn sqshrun sqrshrun
+    sqrshrn uqrshrn addhn subhn raddhn rsubhn shl ushr sshr urshr srshr sqshlu zip1 zip2 uzp1 uzp2 trn1 trn2 ext dup
+    addv umaxv uminv smaxv sminv uaddlv saddlv addp umaxp uminp smaxp sminp uaddlp saddlp'''.split())
+_SIMD_UPDATE = frozenset('''fmla fmls mla mls uaba saba umlal smlal umlal2 smlal2 umlsl smlsl umlsl2 smlsl2 uabal sabal
+    uabal2 sabal2 bsl bit bif usra ssra ursra srsra sli sri uadalp sadalp xtn2 sqxtn2 uqxtn2 sqxtun2 shrn2 rshrn2
+    sqshrn2 uqshrn2 sqshrun2 sqrshrun2 sqrshrn2 uqrshrn2 addhn2 subhn2 raddhn2 rsubhn2 fcvtn2 fcvtxn2'''.split())
+
+def native_simd(mn, o):
+    """The operands of an asm statement that runs this SIMD or FP instruction as it is, or None to use the C model."""
+    update = mn in _SIMD_UPDATE
+    if not (update or mn in _SIMD_WRITE) or not any(is_vec(t) or is_vel(t) or is_fpr(t) for t in o): return None
+    if mn in ('orr', 'bic') and is_imm(o[1]): update = True
+    # encrypted words can decode to forms of newer extensions, which the assembler refuses
+    if mn.startswith('fcvt') and len(o) > 2 and not is_imm(o[2]): return None
+    if mn != 'fcvt' and mn[:4] in ('fcvt', 'scvt', 'ucvt') and is_fpr(o[0]) and is_fpr(o[1]) and o[0][0] != o[1][0] and mn != 'fcvtxn': return None
+    text, args = [], []
+    for i, t in enumerate(o):
+        if i and (is_imm(t) or t in ('wzr', 'xzr') or re.match(r'(lsl|msl) #', t)):
+            text.append(t); continue
+        if is_vec(t) or is_vel(t):
+            m = re.match(r'v(\d+)(\..+)', t); reg = 'V%s.n' % m.group(1); text.append('%%%d%s' % (len(args), m.group(2)))
+            # an indexed halfword multiplier can only be v0-v15
+            cons = 'x' if is_vel(t) and '.h[' in t and mn != 'dup' else 'w'
+        elif is_fpr(t):
+            # half-precision arithmetic is an extension that the baseline arm64 of other hosts lacks
+            if t[0] == 'h' and mn != 'fcvt' and (mn[0] == 'f' or mn in ('scvtf', 'ucvtf')): return None
+            reg = 'V%s.n' % t[1:]; text.append('%%%s%d' % (t[0], len(args))); cons = 'w'
+        elif GPR_RE.match(t) and gpr(t)[0]:
+            reg = gpr(t)[0]; text.append('%%%s%d' % (t[0], len(args))); cons = 'r'
+        else:
+            return None
+        args.append('"%s"(%s)' % (cons if i else ('+' if update else '=') + cons, reg))
+    return '"%s %s" : %s : %s' % (mn, ', '.join(text), args[0], ', '.join(args[1:]))
 
 GENERIC = {}
 for _m in ['uaba', 'saba', 'umax', 'umin', 'smax', 'smin', 'uabd', 'sabd', 'urhadd', 'uhadd', 'srhadd', 'shadd', 'uhsub', 'shsub',

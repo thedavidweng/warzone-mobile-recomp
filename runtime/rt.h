@@ -29,7 +29,16 @@ typedef union V128 {
     uint64_t d[2];  int64_t sd[2];
     float    f[4];  double  fd[2];
     u128     q;
+    uint8_t  n __attribute__((vector_size(16)));
 } V128;
+
+/* One SIMD or FP instruction of the game: asm_ is that instruction in parentheses, the rest is the same operation in C.
+ * RT_SIMD_C forces the C form, for the test that compares the two. */
+#if defined(__aarch64__) && !defined(RT_SIMD_C)
+#define RT_SIMD(asm_, ...) __asm__ asm_;
+#else
+#define RT_SIMD(asm_, ...) __VA_ARGS__
+#endif
 
 typedef struct Ctx {
     uint64_t x[31];
@@ -405,11 +414,12 @@ RT_INLINE uint32_t rsqrt_est_frac(uint32_t a /* 9 bit 128..511 */) {
 }
 float frecpe_f(float x); double frecpe_d(double x);
 float frsqrte_f(float x); double frsqrte_d(double x);
-/* FPRecipStepFused / FPRSqrtStepFused: op1 is negated before NaN processing */
+/* FPRecipStepFused / FPRSqrtStepFused: op1 is negated before NaN processing. The square root step halves the larger
+ * factor first: halving the result would overflow for a result the format can still hold. */
 RT_INLINE float frecps_f(float a, float b) { float r; a = fneg_f(a); if (nan2_f(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 2.0f; return fmaf(a, b, 2.0f); }
 RT_INLINE double frecps_d(double a, double b) { double r; a = fneg_d(a); if (nan2_d(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 2.0; return fma(a, b, 2.0); }
-RT_INLINE float frsqrts_f(float a, float b) { float r; a = fneg_f(a); if (nan2_f(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 1.5f; return fmaf(a, b, 3.0f) * 0.5f; }
-RT_INLINE double frsqrts_d(double a, double b) { double r; a = fneg_d(a); if (nan2_d(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 1.5; return fma(a, b, 3.0) * 0.5; }
+RT_INLINE float frsqrts_f(float a, float b) { float r; a = fneg_f(a); if (nan2_f(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 1.5f; return fabsf(a) > fabsf(b) ? fmaf(a * 0.5f, b, 1.5f) : fmaf(a, b * 0.5f, 1.5f); }
+RT_INLINE double frsqrts_d(double a, double b) { double r; a = fneg_d(a); if (nan2_d(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 1.5; return fabs(a) > fabs(b) ? fma(a * 0.5, b, 1.5) : fma(a, b * 0.5, 1.5); }
 
 /* ---------------- exclusive monitor / atomics ---------------- */
 RT_INLINE uint64_t ldx(Ctx *c, uint64_t a, unsigned sz, int acq) {
