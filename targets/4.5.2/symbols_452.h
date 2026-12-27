@@ -23,6 +23,7 @@
 /* Errors */
 #define FN_Com_FatalError                              0x12a1104ull
 #define FN_Com_Error                                   0x3a55cc4ull
+#define FN_SV_KickClient                               0x3cc9fbcull  /* x0 = client slot, x1 = &reason hash */
 #define FN_Com_Disconnect                              0x3a55818ull  /* shares the Com_Error longjmp tail */
 #define G_comErrorText                                 0xbeb489cull
 #define G_errorNotice                                  0xc04d7e0ull  /* banner shown after returning to the lobby */

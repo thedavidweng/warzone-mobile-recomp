@@ -3085,26 +3085,10 @@ void wzm452_poll_match_triggers(Ctx *c) {
         if (wzm452_is_in_match()) saw_in_match = 1;
         else if (saw_in_match && g_mp_active && !g_pending_match && !g_pending_lobby && cs0 < 5) {
             saw_in_match = 0;
-            g_mp_active = 0;
-            g_is_br = 0;
-            g_br_cfg[0] = 0;
-            bots452_reset(0);
-            surv452_reset(0);
-            g_human_entered = 0;
-            g_flow_active = 0;
-            g_connect_steer_on = 0;
-            g_class_sent = 0;
-            g_cl_state8_ms = 0;
-            g_bot_stage = 0;
-            /* Restore frontend hub mode (10) & FrontEndScene state machine */
-            st8(IMG(G_gameMode), 10);
-            st8(IMG(G_pendingGameMode), 10);
-            st64(IMG(G_gametypeList), 0);
-            if (!IsBadWritePtr((void *)(uintptr_t)IMG(G_frontEndState), 4))
-                st32(IMG(G_frontEndState), g_saved_fe_flag ? g_saved_fe_flag : 1);
-            uint64_t fep = ld64(IMG(GOT_frontEndEnabled));
-            if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1))
-                st8(fep, g_saved_fe_byte ? g_saved_fe_byte : 1);
+            /* The engine shows its menu but starts no 3D lobby by itself, and the next match can only start from there. */
+            int play = g_ov_play_pending;
+            wzm452_queue_lobby();
+            g_ov_play_pending = play;
             fprintf(stderr, "[452-match] match ended / left (clc0=%u) -> returned to frontend\n", cs0);
             fflush(stderr);
         }
@@ -4191,6 +4175,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (c->x[0] == 0) return 1;
         return 0;
     }
+    case FN_SV_KickClient: /* The local player is the host: a kick (for giving no input) would end the match */
+        if ((uint32_t)c->x[0] != 0) return 0;
+        fprintf(stderr, "[452-match] kick of the local player ignored (reason=%#llx, lr=%#llx)\n",
+                (unsigned long long)ld64(c->x[1]), (unsigned long long)lr);
+        return 1;
     case FN_Com_Disconnect: /* Alternate fatal-error entry sharing the Com_Error longjmp tail */
         if (g_lobby_clean_return || (g_pending_lobby && c->x[0] == 1 && c->x[1] == 0x05a08cb6dbd090c0ull)) {
             g_lobby_clean_return = 0;
