@@ -22,7 +22,7 @@ macOS 14.4 is the minimum because the runtime uses `os_sync_wait_on_address`. On
 sudo apt install clang lld llvm libsdl2-dev pkg-config python3 libvulkan-dev
 ```
 
-x86-64 only for now. On arm64 the runtime does not compile ([#16](https://github.com/thedavidweng/warzone-mobile-recomp/issues/16)).
+Linux arm64 is untested. The runtime compiles on Ubuntu 24.04.
 
 **Windows, x86-64**
 

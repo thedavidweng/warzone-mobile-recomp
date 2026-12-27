@@ -27,7 +27,7 @@ This project translates the game's ARM64 machine code into C, compiles it for yo
 | macOS 14.4+, Intel | Untested |
 | Windows, x86-64 | Untested with 4.5.2. The build script supports it through llvm-mingw |
 | Linux, x86-64 | Untested. The runtime's C code compiles on Ubuntu 24.04, but nobody has reported running the game |
-| Linux, arm64 | Does not build yet ([#16](https://github.com/thedavidweng/warzone-mobile-recomp/issues/16)) |
+| Linux, arm64 | Untested. The runtime compiles on Ubuntu 24.04 |
 
 If you try an untested platform, please [open an issue](https://github.com/thedavidweng/warzone-mobile-recomp/issues) and say how far you got.
 
