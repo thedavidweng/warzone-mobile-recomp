@@ -30,7 +30,6 @@ Run `python3 tools/target_detect.py` on the file and compare the Build-ID with t
 
 - "Required tool not found" means LLVM is missing. Install the packages in [Building](building.md#requirements) or pass `--toolchain`.
 - If the compiler is killed or the computer starts swapping, lower `--jobs`.
-- On Linux arm64, `__builtin_setjmp is not supported` is a known problem ([#16](https://github.com/thedavidweng/warzone-mobile-recomp/issues/16)).
 
 ## The game does not reach the lobby
 
