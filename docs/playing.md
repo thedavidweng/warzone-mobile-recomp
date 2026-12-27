@@ -1,6 +1,6 @@
 # Playing
 
-This guide covers version 4.5.2. Start the game with `run/launch.sh` in your build folder and wait for the lobby. On Windows, open the `run` folder and start `launch.bat` from there.
+This guide covers version 4.5.2. Start the game with `run/launch.sh` (on Windows, `run\launch.bat`) in your build folder and wait for the lobby.
 
 - [Start a match](#start-a-match)
 - [Keys](#keys)
