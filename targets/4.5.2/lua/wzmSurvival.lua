@@ -77,6 +77,7 @@ local TOUCH_PATTERNS = {
   'mountbutton', 'executionsbutton', 'emotebutton', 'spraybutton', 'gesturebutton',
   'wheelbutton', 'backpackbutton', 'dropbutton', 'bagbutton', 'revivebutton',
   'selfrevivebutton', 'field_upgrade_button', 'fieldupgradebutton', 'killstreakbutton',
+  'openinventorybutton', 'brparachutewidget', 'switchcamerabutton',
 }
 
 local KEEP_PATTERNS = {
@@ -91,6 +92,12 @@ local function matchesAny(s, list)
     if s:find(list[i], 1, true) then return true end
   end
   return false
+end
+
+local function childById(e, id)
+  local c = e and e.getFirstChild and e:getFirstChild()
+  while c and tostring(c.id) ~= id do c = c:getNextSibling() end
+  return c
 end
 
 function S.applyHudStyle(style, out)
@@ -127,8 +134,8 @@ function S.applyHudStyle(style, out)
   end
 
   local touched = 0
-  local function walk(e, depth)
-    if not e or depth > 14 then return end
+  local function walk(e, depth, maxDepth)
+    if not e or depth > maxDepth then return end
     local id = tostring(e.id or ''):lower()
     if id:find('wzmsurv', 1, true) or id:find('wzmshop', 1, true) then return end
     if id ~= '' and not matchesAny(id, KEEP_PATTERNS) then
@@ -141,7 +148,8 @@ function S.applyHudStyle(style, out)
         if wantConsole then
           if e._wzm452OrigAlpha == nil then
             local okA, a = pcall(function() return e:GetAlpha() end)
-            e._wzm452OrigAlpha = (okA and type(a) == 'number') and a or 1
+            -- BR creates some wrappers at alpha 0 and fades them in later: restoring 0 would keep them invisible
+            e._wzm452OrigAlpha = (okA and type(a) == 'number' and a > 0) and a or 1
           end
           pcall(e.SetAlpha, e, 0)
           if e.SetHandleTouchInput then pcall(e.SetHandleTouchInput, e, false) end
@@ -158,18 +166,32 @@ function S.applyHudStyle(style, out)
     end
     local c = e.getFirstChild and e:getFirstChild() or nil
     while c do
-      walk(c, depth + 1)
+      walk(c, depth + 1, maxDepth)
       c = c.getNextSibling and c:getNextSibling() or nil
     end
   end
 
   if S._lastHudStyle ~= style or (wantConsole and (S._hudScanN or 0) < 12) then
-    pcall(walk, hudRoot, 0)
+    pcall(walk, hudRoot, 0, 14)
     S._hudScanN = (S._hudScanN or 0) + 1
     if S._lastHudStyle ~= style then
       S._lastHudStyle = style
       S._hudScanN = 1
       if out then out[#out + 1] = 'log:hud_style=' .. tostring(style) .. ' (touch widgets updated=' .. tostring(touched) .. ')' end
+    end
+  elseif wantConsole then
+    -- Battle royale adds its touch buttons later (plane, drop, ground), as direct children of static.fullscreen.
+    -- Each one is matched only once: the pattern lists are too slow to run over every child on every tick.
+    local fs = childById(childById(hudRoot, 'static'), 'fullscreen')
+    local c = fs and fs:getFirstChild()
+    while c do
+      if c._wzm452Hidden then
+        pcall(c.SetAlpha, c, 0)
+      elseif not c._wzm452Checked then
+        c._wzm452Checked = true
+        pcall(walk, c, 0, 0)
+      end
+      c = c:getNextSibling()
     end
   end
 end
