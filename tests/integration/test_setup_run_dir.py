@@ -46,7 +46,7 @@ class TestSetupRunDirWindows(unittest.TestCase):
                 ]),
             )
             self.assertEqual((run / "libgame.so").read_bytes(), b"so")
-            self.assertTrue((run / "launch.bat").read_bytes().startswith(b'@echo off\r\ncd /d "%~dp0"\r\n'))
+            self.assertTrue((run / "launch.bat").read_bytes().startswith(b'@echo off\r\npushd "%~dp0"\r\n'))
 
 
 if __name__ == "__main__":
