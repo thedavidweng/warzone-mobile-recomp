@@ -257,8 +257,9 @@ func (r *runner) python(script string, args ...string) *exec.Cmd {
 	if runtime.GOOS == "windows" {
 		bin = r.path("tools", "python", "python.exe")
 	}
-	cmd := exec.CommandContext(r.ctx, bin, append([]string{"-B", "-u", filepath.Join(r.Kit, "tools", script)}, args...)...)
-	cmd.Env = append(os.Environ(), "PYTHONUTF8=1")
+	cmd := exec.CommandContext(r.ctx, bin, append([]string{"-u", filepath.Join(r.Kit, "tools", script)}, args...)...)
+	// A cache file beside the scripts would break the signature of the app. The scripts start more Pythons, so -B is not enough.
+	cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONDONTWRITEBYTECODE=1")
 	ownGroup(cmd)
 	return cmd
 }

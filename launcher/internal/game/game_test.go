@@ -22,7 +22,8 @@ import (
 
 // fakePython stands in for the scripts in tools/: it records its arguments and leaves what they would leave.
 const fakePython = `#!/bin/sh
-shift 2
+: "${PYTHONDONTWRITEBYTECODE:?}"
+shift
 script=$(basename "$1"); shift
 echo "$script $*" >> "$WZM_TEST_CALLS"
 case $script in
