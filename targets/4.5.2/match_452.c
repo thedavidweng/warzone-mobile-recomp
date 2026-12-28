@@ -673,7 +673,15 @@ static volatile int g_last_applied_gen = -1;
 static char g_ov_play_map[32];
 static char g_ov_play_mode[32];
 static int  g_ov_play_en = 5, g_ov_play_al = 2, g_ov_play_df = 1;
+int rt_target_map_missing(const char *map) {
+    extern int rt_content_skipped(const char *scenario);
+    return !strcmp(map, "verdansk") && rt_content_skipped("maps_sierra");
+}
 static void request_match_452(const char *map, const char *mode, int en, int al, int df) {
+    if (rt_target_map_missing(map)) {
+        fprintf(stderr, "[452-match] %s is not downloaded: add it in the launcher\n", map);
+        return;
+    }
     snprintf(g_ov_play_map, sizeof g_ov_play_map, "%s", map);
     snprintf(g_ov_play_mode, sizeof g_ov_play_mode, "%s", mode);
     g_ov_play_en = en; g_ov_play_al = al; g_ov_play_df = df;

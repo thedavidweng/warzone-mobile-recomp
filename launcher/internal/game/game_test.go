@@ -31,7 +31,10 @@ target_detect.py) echo "{\"matched_target\": \"${WZM_TEST_TARGET:-4.5.2}\"}" ;;
 cdn_backup.py)
   echo "@progress maps 5 10"
   if [ "$WZM_TEST_OFFLINE" ]; then exit 1; fi
-  echo '{"total_shards": 2, "failed_shards": 0, "total_streams": 3, "failed_streams": 0}' > "$4/backup_summary.json" ;;
+  streams=3; case $* in *--skip-streams*) streams=0 ;; esac
+  skins=false; case $* in *--skip-skins*) skins=true ;; esac
+  maps=; case $* in *"--skip-scenario maps_sierra"*) maps='"maps_sierra"' ;; esac
+  echo "{\"total_shards\": 2, \"failed_shards\": 0, \"total_streams\": $streams, \"failed_streams\": 0, \"skipped_scenarios\": [$maps], \"skipped_skins\": $skins}" > "$4/backup_summary.json" ;;
 build_wzm.py)
   echo "@progress compile 1 2"
   echo "compiler output"
@@ -257,12 +260,58 @@ func TestInstallDirNeverTakesOverAFolderInUse(t *testing.T) {
 	}
 }
 
+func TestDownloadAddsWhatWasLeftOut(t *testing.T) {
+	g, calls := newGame(t)
+	g.Settings.Parts = Parts{}
+	if err := g.Install(t.Context(), ignore); err != nil {
+		t.Fatal(err)
+	}
+	calls()
+	if err := g.Install(t.Context(), ignore); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls(); got != "target_detect.py build_wzm.py" {
+		t.Errorf("content that is complete was downloaded again: %s", got)
+	}
+	want := Parts{Verdansk: true}
+	t.Setenv("WZM_TEST_OFFLINE", "1")
+	if err := g.Download(t.Context(), want, ignore); !errors.Is(err, ErrContent) || g.Settings.Parts != (Parts{}) {
+		t.Errorf("error %v, parts %v after a failed download", err, g.Settings.Parts)
+	}
+	t.Setenv("WZM_TEST_OFFLINE", "")
+	calls()
+	if err := g.Download(t.Context(), want, ignore); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls(); got != "target_detect.py cdn_backup.py" {
+		t.Errorf("calls: %s", got)
+	}
+	saved, err := Open(g.Kit, g.ConfigPath, "")
+	if err != nil || saved.Settings.Parts != want || g.State() != Ready {
+		t.Errorf("saved %+v, state %v, error %v", saved.Settings, g.State(), err)
+	}
+}
+
+func TestSettingsOfOlderVersionsKeepTheirMeaning(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config.json")
+	write(t, config, `{"textures": false}`)
+	g, err := Open("", config, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Such an installation has Verdansk, and no textures or skins.
+	if !(Parts{Verdansk: true}).covers(g.Settings.Parts) || (Parts{}).covers(g.Settings.Parts) {
+		t.Errorf("wants %+v", g.Settings.Parts)
+	}
+}
+
 func TestSpaceNeededGrowsWithTheClusters(t *testing.T) {
+	all := Parts{true, true, true}
 	// The content takes 81 GB on a drive with clusters of 128 KB, as large exFAT drives have.
-	if need := SpaceNeeded(false, true, Drive{Cluster: 131072}); need < 91e9 || need > 105e9 {
+	if need := SpaceNeeded(false, all, Drive{Cluster: 131072}); need < 91e9 || need > 105e9 {
 		t.Errorf("%d bytes", need)
 	}
-	if need := SpaceNeeded(false, true, Drive{Cluster: 4096}); need != 38e9 {
+	if need := SpaceNeeded(false, all, Drive{Cluster: 4096}); need != 38.35e9 {
 		t.Errorf("%d bytes", need)
 	}
 }

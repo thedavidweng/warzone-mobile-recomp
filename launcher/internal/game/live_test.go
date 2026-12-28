@@ -19,7 +19,7 @@ func TestLiveComponents(t *testing.T) {
 // WZM_LIVE_KIT=<app resources> WZM_LIVE_APK= WZM_LIVE_DIR= WZM_LIVE_CONTENT= go test -tags live -timeout 0 -v -run TestLiveInstall ./internal/game
 func TestLiveInstall(t *testing.T) {
 	g := &Game{Kit: os.Getenv("WZM_LIVE_KIT"), Settings: Settings{
-		APK: os.Getenv("WZM_LIVE_APK"), Dir: os.Getenv("WZM_LIVE_DIR"), Content: os.Getenv("WZM_LIVE_CONTENT"), Textures: true,
+		APK: os.Getenv("WZM_LIVE_APK"), Dir: os.Getenv("WZM_LIVE_DIR"), Content: os.Getenv("WZM_LIVE_CONTENT"), Parts: Parts{true, true, true},
 	}}
 	var step Step
 	err := g.Install(t.Context(), func(p Progress) {

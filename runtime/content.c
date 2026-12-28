@@ -34,3 +34,13 @@ const char *rt_content_shards(const char *guest, const char *pkg, char *out, siz
     if (strncmp(guest, pre, l) || strncmp(guest + l, "shard_cache", 11) || (guest[l + 11] && guest[l + 11] != '/')) return NULL;
     return rt_content_path(guest + l, out, n);
 }
+/* The optional scenario was left out of the download: tools/cdn_backup.py --skip-scenario names it in its summary. */
+int rt_content_skipped(const char *scenario) {
+    char path[1200], want[80], text[4096];
+    snprintf(want, sizeof want, "\"%s\"", scenario);
+    FILE *f = fopen(rt_content_path("backup_summary.json", path, sizeof path), "rb");
+    if (!f) return 0;
+    text[fread(text, 1, sizeof text - 1, f)] = 0;
+    fclose(f);
+    return strstr(text, want) != NULL;
+}

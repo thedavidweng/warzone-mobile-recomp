@@ -20,18 +20,18 @@
       }
     }
   },
-  "texturesLabel": "Textures",
-  "texturesNow": "Download now",
-  "texturesLater": "Download while playing",
   "contentLabel": "Game content",
-  "contentDownload": "Download from the official servers ({size})",
-  "@contentDownload": {
-    "placeholders": {
-      "size": {
-        "type": "String"
-      }
-    }
-  },
+  "contentDownload": "Download from the official servers",
+  "downloadsLabel": "Downloads",
+  "partRequired": "Lobby, multiplayer and Rebirth Island",
+  "partVerdansk": "Verdansk",
+  "partTextures": "Textures",
+  "partSkins": "Operator and weapon skins",
+  "downloadsHint": "Textures and skins you leave out are downloaded when the game first shows them.",
+  "missingTitle": "Not downloaded",
+  "download": "Download",
+  "downloadingTitle": "Downloading",
+  "downloadDone": "Download complete.",
   "contentUse": "Use a copy…",
   "contentInvalid": "That folder has no game content. Choose the one that contains shard_cache.",
   "contentReset": "Download instead",

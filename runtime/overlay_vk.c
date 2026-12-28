@@ -286,6 +286,19 @@ static void ov_toast(const char *msg) {
     g_toast_until = ov_mono() + 3.5;
 }
 
+/* The command that starts the chosen match, or 0 when its map is not on this computer. */
+static int ov_play(char *cmd, size_t n) {
+    if (rt_target_map_missing(MAPS_ID[g_play_map])) {
+        char msg[sizeof g_toast];
+        snprintf(msg, sizeof msg, "%s IS NOT DOWNLOADED. ADD IT IN THE LAUNCHER.", MAPS_NM[g_play_map]);
+        ov_toast(msg);
+        return 0;
+    }
+    snprintf(cmd, n, "play:%s:%s:%d:%d:%d:%d", MAPS_ID[g_play_map], MODES_ID[g_play_mode],
+             g_play_enemies, g_play_allies, g_play_diff, g_play_side);
+    return 1;
+}
+
 /* ---------------- CPU / RAM telemetry for Perf HUD ---------------- */
 static double g_cpu_pct;
 static double g_ram_mb;
@@ -911,10 +924,7 @@ int rt_overlay_vk_mouse_button(int button, int down, int x, int y) {
     case 5: g_sel_row = hit_idx; play_row_step(hit_idx, -1); break;
     case 6: g_sel_row = hit_idx; play_row_step(hit_idx, +1); break;
     case 7:
-        snprintf(action_cmd, sizeof action_cmd, "play:%s:%s:%d:%d:%d:%d",
-                 MAPS_ID[g_play_map], MODES_ID[g_play_mode],
-                 g_play_enemies, g_play_allies, g_play_diff, g_play_side);
-        close_after = 1;
+        close_after = ov_play(action_cmd, sizeof action_cmd);
         break;
     case 8:
         snprintf(action_cmd, sizeof action_cmd, "lobby");
@@ -983,10 +993,7 @@ int rt_overlay_vk_key(int vk, int down, int ch) {
     } else if (vk == 0x0D || vk == 0x20) {                                     /* Enter / Space */
         if (g_tab == 0) gfx_row_step(g_sel_row, +1);
         else if (g_tab == 1) {
-            snprintf(action_cmd, sizeof action_cmd, "play:%s:%s:%d:%d:%d:%d",
-                     MAPS_ID[g_play_map], MODES_ID[g_play_mode],
-                     g_play_enemies, g_play_allies, g_play_diff, g_play_side);
-            g_menu_open = 0;
+            if (ov_play(action_cmd, sizeof action_cmd)) g_menu_open = 0;
         } else if (g_tab == 2) {
             ov_dispatch_lan(g_sel_row % 4);
         }

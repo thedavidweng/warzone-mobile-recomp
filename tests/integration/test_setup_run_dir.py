@@ -1,5 +1,6 @@
 """The run folder points the game at its content without links, which exFAT lacks on Windows (tools/build_wzm.py, runtime/content.c)."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -64,6 +65,9 @@ class TestSetupRunDir(unittest.TestCase):
             ask("cdn_cache/android/x", "manifest_decoded.json", FILES + "shard_cache/xxh64/aa01", "/sdcard/Android/data/game/files/shard_cache/xxh64/aa01"),
             [[f"{root}/cdn_cache/android/x", "found"], [f"{root}/manifest_decoded.json", "found"], *[[f"{root}/shard_cache/xxh64/aa01", "found"]] * 2],
         )
+        self.assertEqual(ask("?maps_sierra"), [["?maps_sierra", "downloaded"]])
+        (self.content / "backup_summary.json").write_text(json.dumps({"skipped_scenarios": ["maps_sierra"]}, indent=2))
+        self.assertEqual(ask("?maps_sierra", "?maps"), [["?maps_sierra", "skipped"], ["?maps", "downloaded"]])
         self.assertEqual(ask(FILES + "shard_cache_old/a", FILES + "save.dat"), [["-", "missing"]] * 2)
 
 

@@ -108,7 +108,7 @@ func (a *App) show(p page) {
 		a.setup()
 	case pageWorking:
 		header(map[job]func() string{
-			jobInstall: locales.WorkingTitle, jobUpdate: locales.UpdatingTitle, jobRepair: locales.RepairingTitle,
+			jobInstall: locales.WorkingTitle, jobUpdate: locales.UpdatingTitle, jobRepair: locales.RepairingTitle, jobDownload: locales.DownloadingTitle,
 		}[a.job.Peek()], locales.WorkingIntro)
 		a.working()
 	case pagePlaying:
@@ -120,6 +120,7 @@ func (a *App) show(p page) {
 			a.playButton(true)
 			ui.Text(locales.ShaderNote).Style(small, s.Grow(1), s.MinWidth(0))
 		})
+		a.missing()
 		a.repairs()
 	case pageOutdated:
 		header(locales.OutdatedTitle, locales.OutdatedIntro)
@@ -209,7 +210,7 @@ func (a *App) setup() {
 			field(locales.ContentLabel, func() {
 				ui.Text(func() string {
 					if a.content.Get() == "" {
-						return locales.ContentDownload(gigabytes(game.MapSpace(a.drive())))
+						return locales.ContentDownload()
 					}
 					return a.content.Get()
 				}).Style(s.SingleLine(true))
@@ -223,11 +224,7 @@ func (a *App) setup() {
 			})
 			ui.Show(func() bool { return a.content.Get() == "" }, func() {
 				ui.Divider()
-				field(locales.TexturesLabel, func() {
-					ui.Text(func() string { return gigabytes(game.TextureSpace(a.drive())) })
-				}, func() {
-					ui.Segmented(a.textures, locales.TexturesNow(), locales.TexturesLater()).Label(locales.TexturesLabel())
-				})
+				a.downloads()
 			})
 		})
 	ui.Dynamic(func() {
@@ -246,8 +243,67 @@ func (a *App) setup() {
 			if a.unfinished.Get() {
 				return ""
 			}
-			return locales.SpaceNote(gigabytes(game.SpaceNeeded(a.content.Get() != "", a.textures.Get() == 0, a.drive())))
+			return locales.SpaceNote(gigabytes(game.SpaceNeeded(a.content.Get() != "", a.parts(), a.drive())))
 		}).Style(small)
+	})
+}
+
+func (a *App) parts() game.Parts {
+	return game.Parts{Verdansk: a.verdansk.Get(), Textures: a.textures.Get(), Skins: a.skins.Get()}
+}
+
+// downloads lets the user choose what to download.
+func (a *App) downloads() {
+	line := func(on *ui.Signal[bool], name func() string, size game.Download) ui.Element {
+		row := ui.Row().Style(s.Gap(16), s.Width(s.Fill))
+		var box ui.Element
+		row.Children(func() {
+			box = ui.Checkbox(on, name())
+			ui.Box().Style(s.Grow(1))
+			ui.Text(func() string { return gigabytes(size.On(a.drive())) }).Style(small, s.NoWrap(true))
+		})
+		return box
+	}
+	ui.Row().Style(row, s.Align(s.Start)).Children(func() {
+		ui.Text(locales.DownloadsLabel).Style(rowTitle, s.Width(120), s.NoShrink(true))
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(10)).Children(func() {
+			line(ui.NewSignal(true), locales.PartRequired, game.Required).Disabled(true)
+			line(a.verdansk, locales.PartVerdansk, game.Verdansk)
+			line(a.textures, locales.PartTextures, game.Textures)
+			ui.Show(a.textures.Get, func() { line(a.skins, locales.PartSkins, game.Skins) })
+			ui.Text(locales.DownloadsHint).Style(small)
+		})
+	})
+}
+
+// missing offers the parts that the installed game was set up without.
+func (a *App) missing() {
+	have := a.game.Settings.Parts
+	offer := func(name func() string, size game.Download, add func(*game.Parts)) {
+		ui.Row().Style(row).Children(func() {
+			ui.Text(name).Style(rowTitle, s.Grow(1), s.MinWidth(0))
+			ui.Text(func() string { return gigabytes(size.On(a.drive())) }).Style(small, s.NoWrap(true))
+			ui.Button(locales.Download).OnClick(func() { a.download(add) })
+		})
+	}
+	if have.Verdansk && have.Textures && have.Skins {
+		return
+	}
+	ui.Column().Style(s.Gap(10), s.Margin(12, 0, 0)).Children(func() {
+		ui.Text(locales.MissingTitle).Style(heading)
+		ui.Column().Style(panel).Children(func() {
+			if !have.Verdansk {
+				offer(locales.PartVerdansk, game.Verdansk, func(p *game.Parts) { p.Verdansk = true })
+			}
+			if !have.Verdansk && !(have.Textures && have.Skins) {
+				ui.Divider()
+			}
+			if !have.Textures {
+				offer(locales.PartTextures, game.Textures, func(p *game.Parts) { p.Textures, p.Skins = true, false })
+			} else if !have.Skins {
+				offer(locales.PartSkins, game.Skins, func(p *game.Parts) { p.Skins = true })
+			}
+		})
 	})
 }
 

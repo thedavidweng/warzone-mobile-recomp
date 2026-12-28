@@ -65,6 +65,29 @@ class TestContentRepair(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 cdn_backup.backup_from_manifest(str(manifest), tmp)
 
+    def test_optional_parts_are_left_out_and_named(self):
+        def part(name, kind, files):
+            return {"scenario_name": name, "scenario_type": kind, "files": [{"file_name": n, "shards": i} for n, i in files]}
+
+        shards = [{"shard_xhash": f"{i:02x}", "shard_size": 1} for i in range(4)]
+        manifest = {
+            "shards": shards,
+            "scenarios": [
+                part("root", "mandatory", [("zone/root.ff", [0]), ("zone/shared.ff", [1])]),
+                part("maps_sierra", "optional", [("zone/shared.ff", [1]), ("zone/sierra.ff", [2])]),
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "manifest.json"
+            path.write_text(json.dumps(manifest))
+            with mock.patch.object(cdn_backup, "fetch", return_value=b"x"):
+                self.assertEqual(cdn_backup.backup_from_manifest(str(path), tmp, skip_scenarios=["maps_sierra"]), 0)
+                # Shard 3 belongs to no part, so it is not optional.
+                self.assertEqual(sorted(p.name for p in (Path(tmp) / "shard_cache" / "xxh64").iterdir()), ["00", "01", "03"])
+                self.assertEqual(json.loads((Path(tmp) / "backup_summary.json").read_text())["skipped_scenarios"], ["maps_sierra"])
+                with self.assertRaises(SystemExit):
+                    cdn_backup.backup_from_manifest(str(path), tmp, skip_scenarios=["root"])
+
 
 if __name__ == "__main__":
     unittest.main()

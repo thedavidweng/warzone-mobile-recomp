@@ -47,7 +47,7 @@ python3 tools/cdn_backup.py --apk /path/to/warzone_mobile.apkm \
   --out /path/to/cdn_backup --jobs 32 --langs all
 ```
 
-The list of files comes from the APK. You can stop and run the command again; it skips files that are already complete. Add `--verify` to check the maps on disk and download damaged ones again, or `--skip-streams` to leave out the textures.
+The list of files comes from the APK. You can stop and run the command again; it skips files that are already complete. Leave out Verdansk with `--skip-scenario maps_sierra`, skins with `--skip-skins`, or all streamed textures with `--skip-streams`. Add `--verify` to check the maps on disk and download damaged ones again, or `--skip-streams` to leave out the textures.
 
 `/path/to/cdn_backup` now contains `shard_cache/`, `cdn_cache/` and `manifest_decoded.json`. Pass it to the build with `--cdn-dir`. The game reads it there, so keep it where it is.
 

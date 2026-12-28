@@ -21,8 +21,19 @@ type Settings struct {
 	Dir string `json:"dir"`
 	// Content is a copy of the game content somewhere else. Empty is Dir/content.
 	Content string `json:"content,omitempty"`
-	// Textures downloads every texture before the first start instead of while playing.
+	Parts
+}
+
+// Parts are the optional downloads. The game fetches textures that are missing while it runs, but not maps.
+type Parts struct {
+	Verdansk bool `json:"verdansk"`
 	Textures bool `json:"textures"`
+	// Skins are the textures of operator and weapon skins. They need Textures.
+	Skins bool `json:"skins"`
+}
+
+func (p Parts) covers(want Parts) bool {
+	return (p.Verdansk || !want.Verdansk) && (p.Textures || !want.Textures) && (p.Skins || !want.Skins || !want.Textures)
 }
 
 type State int
@@ -44,7 +55,7 @@ type Game struct {
 }
 
 func Open(kit, configPath, defaultDir string) (*Game, error) {
-	g := &Game{Kit: kit, ConfigPath: configPath, Settings: Settings{Dir: defaultDir, Textures: true}}
+	g := &Game{Kit: kit, ConfigPath: configPath, Settings: Settings{Dir: defaultDir, Parts: Parts{true, true, true}}}
 	data, err := os.ReadFile(configPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return g, nil
