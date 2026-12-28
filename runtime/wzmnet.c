@@ -632,7 +632,10 @@ static void send_hello(const struct sockaddr_in6 *to, int type) { uint8_t p[24];
 /* [ownports] what another player sends is handed to 127.0.0.1:<the port in the packet>, and that was any port: a player could send to
  * every program on this computer that listens there. Only the game's own now: 3074 (and the next ones, if that is taken), the search for games, and
  * whatever port the game has sent from itself. Under mu. */
-static int own_port(uint16_t p) { if ((p >= 3074 && p <= 3090) || (p >= 26016 && p <= 26025)) return 1; for (int i = 0; i < W->nown; i++) if (W->own_ports[i] == p) return 1; return 0; }
+static uint16_t tgt_lo, tgt_game, tgt_hi;   /* the target's ports: tgt_lo..tgt_game play, up to tgt_hi search for games */
+void wzmnet_target_ports(uint16_t lo, uint16_t game, uint16_t hi) { tgt_lo = lo; tgt_game = game; tgt_hi = hi; }
+static int game_port(uint16_t p) { return p == 3074 || (p && p >= tgt_lo && p <= tgt_game); }
+static int own_port(uint16_t p) { if ((p && p >= tgt_lo && p <= tgt_hi) || (p >= 3074 && p <= 3090) || (p >= 26016 && p <= 26025)) return 1; for (int i = 0; i < W->nown; i++) if (W->own_ports[i] == p) return 1; return 0; }
 static void own_port_add(uint16_t p) { if (p && !own_port(p)) { W->own_ports[W->nown < 16 ? W->nown++ : p % 16] = p; } }
 static int port_class(uint16_t p) { return p == 3074 ? 0 : (p >= 26016 && p <= 26025) ? 1 : 2; }
 /* [ping] (2026-12-13, user: "add ping time to the online lobby selection and inside the match") echo payload: our clock in us */
@@ -671,8 +674,8 @@ static int probe_ip_known(const struct sockaddr_in6 *a) {   /* mu held: an addre
 static Proxy *proxy_for(int pi, uint16_t sp) {
     double t = now_s(); int old = 0;
     for (int i = 0; i < nproxy; i++) { if (proxies[i].peer == pi && proxies[i].src_port == sp) { proxies[i].used = t; return &proxies[i]; } if (proxies[i].used < proxies[old].used) old = i; }
-    /* [fullpeers] all in use: the one that was quiet for the longest changes its owner. The game answers to the player's 10.77 address, never to this port */
-    if (nproxy >= MAXPROXY) { if (t - proxies[old].used < 10) return NULL; proxies[old].peer = pi; proxies[old].src_port = sp; proxies[old].used = t; return &proxies[old]; }
+    /* [fullpeers] all in use: the one that was quiet for the longest makes room. A new socket, so a new port: a packet the game has not read yet keeps its sender */
+    if (nproxy >= MAXPROXY && t - proxies[old].used < 10) return NULL;
     nsock_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP); if (s == NS_BAD) return NULL;
     struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7f000001);
     socklen_t al = sizeof a;
@@ -680,7 +683,8 @@ static Proxy *proxy_for(int pi, uint16_t sp) {
 #ifdef _WIN32
     { BOOL f = FALSE; DWORD br = 0; WSAIoctl(s, SIO_UDP_CONNRESET, &f, sizeof f, NULL, 0, &br, NULL, NULL); }
 #endif
-    Proxy *x = &proxies[nproxy++]; x->peer = pi; x->src_port = sp; x->s = s; x->lport = ntohs(a.sin_port); x->used = t;
+    Proxy *x = &proxies[old]; if (nproxy < MAXPROXY) x = &proxies[nproxy++]; else ns_close(x->s);
+    x->peer = pi; x->src_port = sp; x->s = s; x->lport = ntohs(a.sin_port); x->used = t;
     return x;
 }
 static int peer_by_ep(const struct sockaddr_in6 *a) {
@@ -776,7 +780,7 @@ static void on_data(const struct sockaddr_in6 *from, uint16_t sp, uint16_t dp, u
     if (i < 0) { pthread_mutex_unlock(&mu); return; }
     if (!peer_may_play(&peers[i])) { pthread_mutex_unlock(&mu); char t2[24]; if (W->said[7]++ < 5) { fprintf(stderr, "[net] private game: packets from %s ignored (no password given)\n", vip_text(peers[i].vip, t2, sizeof t2)); fflush(stderr); } return; }
     if (!own_port(dp)) { pthread_mutex_unlock(&mu); char t2[24]; if (W->said[9]++ < 5) { fprintf(stderr, "[net] packets from %s to port %u ignored: not a port of the game\n", vip_text(peers[i].vip, t2, sizeof t2), dp); fflush(stderr); } return; }
-    Peer *q = &peers[i]; q->last_rx = now_s(); if (dp == 3074 || sp == 3074) q->game_t = q->last_rx; q->rx_n++; q->rx_b += n; if (n > q->rx_max) q->rx_max = (uint32_t)n; q->rx_port_n[port_class(dp)]++;
+    Peer *q = &peers[i]; q->last_rx = now_s(); if (game_port(dp) || game_port(sp)) q->game_t = q->last_rx; q->rx_n++; q->rx_b += n; if (n > q->rx_max) q->rx_max = (uint32_t)n; q->rx_port_n[port_class(dp)]++;
     Proxy *x = proxy_for(i, sp);
     nsock_t s = x ? x->s : NS_BAD;
     pthread_mutex_unlock(&mu);

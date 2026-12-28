@@ -1361,9 +1361,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MOVE: case WM_SIZE: if (m == WM_SIZE && w != SIZE_MINIMIZED && LOWORD(l) > 0 && HIWORD(l) > 0) { cl_w = LOWORD(l); cl_h = HIWORD(l); }
         if (ov_hwnd) ov_update(h); break;
     case WM_KEYDOWN: case WM_SYSKEYDOWN: ;
-        extern int rt_hc_have(void);
         if (w == VK_F12 && GetKeyState(VK_SHIFT) < 0) { if (!(l & (1 << 30))) { ov_on = !ov_on; ov_update(h); } return 0; }   /* Shift+F12: overlay */
-        if (w == rec_vk() && rt_hc_have()) { if (!(l & (1 << 30))) { extern void rt_hc_toggle(void); rt_hc_toggle(); } return 0; }   /* [helmetcam] F9: helmet camera video on / off */
         if (w == VK_F10) { if (!(l & (1 << 30))) { extern volatile int rt_gfx_toggle_request; rt_gfx_toggle_request = 1; } return 0; }   /* F10: ADVANCED GRAPHICS menu */
         if (!(l & (1 << 30)) && rt_target_hotkey((int)w)) return 0;
         if (w == VK_F11 && GetKeyState(VK_SHIFT) >= 0) { if (!(l & (1 << 30))) fs_toggle(h); return 0; }   /* F11: fullscreen on / off */

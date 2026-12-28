@@ -1,4 +1,4 @@
-/* The message encryption of runtime/wzmnet.c against published vectors; exits 0 when all match. */
+/* runtime/wzmnet.c: the message encryption against published vectors, the port filter and the proxies; exits 0 when all is well. */
 #include "../../runtime/wzmnet.c"
 
 const char *rt_setting(const char *sec, const char *key, const char *def) { (void)sec; (void)key; return def; }
@@ -11,7 +11,20 @@ static void is_hex(const uint8_t *got, size_t n, const char *want, const char *w
 }
 static void check(int ok, const char *what) { if (!ok) { fprintf(stderr, "FAILED: %s\n", what); exit(1); } }
 
+static void ports_and_proxies(void) {
+    check(own_port(3074) && !own_port(28960) && !own_port(28975), "ports before the target names its own");
+    wzmnet_target_ports(28960, 28969, 28999);
+    check(game_port(28961) && !game_port(28975) && own_port(28975) && !own_port(29000) && !own_port(0), "the target's ports");
+    uint16_t first = proxy_for(0, 1000)->lport;
+    for (int i = 1; i < MAXPROXY; i++) check(proxy_for(0, (uint16_t)(1000 + i)) != NULL, "a proxy for each sender");
+    check(proxy_for(1, 5000) == NULL, "busy proxies stay with their sender");
+    proxies[0].used -= 60;
+    Proxy *x = proxy_for(1, 5000);
+    check(x && x->peer == 1 && x->lport != first, "a new sender gets a new port");
+}
+
 int main(void) {
+    ports_and_proxies();
     uint8_t out[64], a[32], b[32], a_pub[32], b_pub[32], k1[32], k2[32];
     c_sha512(out, (const uint8_t *)"abc", 3);   /* FIPS 180-4 */
     is_hex(out, 64, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", "SHA-512");

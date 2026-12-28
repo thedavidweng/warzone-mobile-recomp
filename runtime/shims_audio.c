@@ -182,6 +182,8 @@ static DWORD WINAPI stream_thread(LPVOID arg) {
         WaitForMultipleObjects(2, hs, FALSE, !running ? INFINITE : have ? 200 : 10);
         if (!running || s->want != 1) continue;
         int32_t room; UINT32 pad = 0;
+        int32_t n = s->b.frames_per_cb > 0 ? s->b.frames_per_cb : s->burst, top = have ? (int32_t)o.frames : s->buf_frames;
+        if (n > top) n = top;
         if (have) {
             hr = IAudioClient_GetCurrentPadding(o.ac, &pad);
             if (FAILED(hr)) { LOST(0); continue; }   /* unplugged, or its format was changed */
@@ -189,13 +191,11 @@ static DWORD WINAPI stream_thread(LPVOID arg) {
             room = (int32_t)o.frames - (int32_t)pad;
         } else {   /* no device: as many frames as time went by */
             int64_t due = (mono_ns() - t0) / 1000 * s->rate / 1000000 - dropped;
-            if (due > s->rate / 5) { dropped += due - s->rate / 5; due = s->rate / 5; }
+            int64_t most = n > s->rate / 5 ? n : s->rate / 5; if (due > most) { dropped += due - most; due = most; }
             room = (int32_t)due;
         }
         /* timestamp: frames that reached the device ~ written - queued */
         InterlockedExchange64(&s->played_pos, s->written - pad); InterlockedExchange64(&s->played_ns, mono_ns());
-        int32_t n = s->b.frames_per_cb > 0 ? s->b.frames_per_cb : s->burst, top = have ? (int32_t)o.frames : s->buf_frames;
-        if (n > top) n = top;
         int stop_cb = 0;
         while (room >= n && !stop_cb) {
             int32_t r = 0;
@@ -382,7 +382,7 @@ static void *stream_thread(void *arg) {
             s->played_pos = s->written - queued;
         } else {   /* no device: as many frames as time went by */
             int64_t due = (mono_ns() - t0) / 1000 * s->rate / 1000000 - dropped;
-            if (due > s->rate / 5) { dropped += due - s->rate / 5; due = s->rate / 5; }
+            int64_t most = n > s->rate / 5 ? n : s->rate / 5; if (due > most) { dropped += due - most; due = most; }
             queued = s->buf_size + n / 2 - (int32_t)due; s->played_pos = s->written;
         }
         s->played_ns = mono_ns();
@@ -398,10 +398,10 @@ static void *stream_thread(void *arg) {
                 if (s->fmt == FMT_FLOAT) { float *f = (float *)tmp; for (int i = 0; i < n * s->ch; i++) f[i] *= vol; }
                 else { int16_t *q = (int16_t *)tmp; for (int i = 0; i < n * s->ch; i++) q[i] = (int16_t)(q[i] * vol); }
             }
+            if (r == 1) stop_cb = 1;          /* AAUDIO_CALLBACK_RESULT_STOP */
             if (!s->dev) dropped += n;
             else if (SDL_QueueAudio(s->dev, tmp, (Uint32)(n * s->frame_bytes)) != 0) { LOST(); break; }
             s->written += n; queued += n;
-            if (r == 1) stop_cb = 1;          /* AAUDIO_CALLBACK_RESULT_STOP */
         }
         if (stop_cb) { if (s->dev) SDL_PauseAudioDevice(s->dev, 1); running = 0; s->want = 0; s->state = ST_STOPPED; continue; }
         usleep(1000);

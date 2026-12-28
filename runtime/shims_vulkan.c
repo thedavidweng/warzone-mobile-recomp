@@ -1016,8 +1016,9 @@ static int img_give_back(uint64_t sc, uint64_t sem, uint64_t fence) {   /* the i
     if (r >= 0) { fprintf(stderr, "[vk] image %d was acquired (#%u of this swapchain) and never presented: the game gets it again\n", r, no); fflush(stderr); }
     return r;
 }
+static int astc_enabled(void);
 static void h_acquire(Ctx *c) {   /* (device, swapchain, timeout, semaphore, fence, pImageIndex) */
-    uint64_t sc = A(1), sem = A(3), out = A(5); int back = img_give_back(sc, sem, A(4));
+    uint64_t sc = A(1), sem = A(3), out = A(5); int back = astc_enabled() ? img_give_back(sc, sem, A(4)) : -1;   /* without h_queue_submit the submit would wait for ever */
     if (back >= 0) { st32(out, (uint32_t)back); RET(0); return; }
     h_generic(c);
     int32_t r = (int32_t)c->x[0]; if (r != 0 && r != 1000001003) return;   /* SUBOPTIMAL_KHR: an image too */
@@ -5610,7 +5611,8 @@ static void pcfg_present(uint64_t queue, uint8_t *pi, VkResult (*host_present)(u
         *(int32_t *)s2 = 4; *(uint32_t *)(s2 + 16) = 1; *(uint64_t *)(s2 + 24) = (uint64_t)(uintptr_t)&pcfg_sem_a[s]; *(uint64_t *)(s2 + 32) = (uint64_t)(uintptr_t)&st2;
         *(uint32_t *)(s2 + 40) = 1; *(uint64_t *)(s2 + 48) = (uint64_t)(uintptr_t)&c2; *(uint32_t *)(s2 + 56) = 1; *(uint64_t *)(s2 + 64) = (uint64_t)(uintptr_t)&pcfg_sem_p[s];
         VkResult r2 = ((VkResult (*)(uint64_t, uint32_t, void *, uint64_t))VKF("vkQueueSubmit"))(queue, 1, s2, pcfg_fence[s]);
-        pcfg_sent[s] = r2 == 0; pthread_mutex_unlock(&vk_mu);
+        pcfg_sent[s] = r2 == 0; if (r2 != 0) ((VkResult (*)(uint64_t))VKF("vkQueueWaitIdle"))(queue);   /* c1 went out without a fence */
+        pthread_mutex_unlock(&vk_mu);
         if (r2 == 0) {
             uint8_t pp[64]; memset(pp, 0, sizeof pp);
             *(int32_t *)pp = 1000001001; *(uint32_t *)(pp + 16) = 1; *(uint64_t *)(pp + 24) = (uint64_t)(uintptr_t)&pcfg_sem_p[s];

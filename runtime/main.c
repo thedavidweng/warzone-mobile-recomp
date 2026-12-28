@@ -394,7 +394,7 @@ static void stage4(Ctx *c) {
                     if (idx < 0) continue; px[idx] = e.x; py[idx] = e.y; act = 2; idx = 0;
                 } else {                                                 /* up / cancel */
                     if (idx < 0) continue; px[idx] = e.x; py[idx] = e.y;
-                    act = e.action == 3 ? 3 : nptr == 1 ? 1 : 6;         /* ACTION_CANCEL / ACTION_UP / ACTION_POINTER_UP */
+                    act = e.action == 3 && (nptr == 1 || e.id != 2) ? 3 : nptr == 1 ? 1 : 6;   /* ACTION_CANCEL (of every finger: not for the wheel's, 2) / ACTION_UP / ACTION_POINTER_UP */
                     if (act == 3) idx = 0;
                 }
                 rt_touch.action = act; rt_touch.idx = idx; rt_touch.nptr = nptr;

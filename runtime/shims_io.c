@@ -1174,22 +1174,22 @@ void imp_access(Ctx *c) {
     if (want_log()) { int e = errno; fprintf(stderr, "[io] access %s -> %d\n", (char *)P(0), r); errno = e; }
     RET(r);
 }
-/* struct statfs / statvfs: the free space of the drive with the game's files, in 4 KB blocks. The installer and the texture prefetch stop
+/* struct statfs / statvfs: the free space of the drive that holds the path (the game's own drive if it is not there yet), in 4 KB blocks. The installer and the texture prefetch stop
  * with a message when it is too small. At most 64 GB, so nothing the game computes from it can overflow. */
-static uint64_t free_blocks(void) {
-    uint64_t b;
-    root_init();
+static uint64_t free_blocks(const char *gpath) {
+    uint64_t b; char hp[2048];
+    root_init(); rt_host_path(gpath, hp, sizeof hp);
 #ifdef _WIN32
-    ULARGE_INTEGER av; if (!GetDiskFreeSpaceExA(fs_root, &av, NULL, NULL)) return 1ull << 24;
+    ULARGE_INTEGER av; if (!GetDiskFreeSpaceExA(hp, &av, NULL, NULL) && !GetDiskFreeSpaceExA(fs_root, &av, NULL, NULL)) return 1ull << 24;
     b = av.QuadPart / 4096;
 #else
-    struct statvfs v; if (statvfs(fs_root, &v) != 0) return 1ull << 24;
+    struct statvfs v; if (statvfs(hp, &v) != 0 && statvfs(fs_root, &v) != 0) return 1ull << 24;
     b = (uint64_t)v.f_bavail * v.f_frsize / 4096;
 #endif
     return b < 1ull << 24 ? b : 1ull << 24;
 }
-void imp_statfs(Ctx *c)  { uint64_t n = free_blocks(); memset(P(1), 0, 120); st64(A(1), 0xEF53); st64(A(1) + 8, 4096); st64(A(1) + 16, 1ull << 24); st64(A(1) + 24, n); st64(A(1) + 32, n); RET(0); }
-void imp_statvfs(Ctx *c) { uint64_t n = free_blocks(); memset(P(1), 0, 112); st64(A(1), 4096); st64(A(1) + 8, 4096); st64(A(1) + 16, 1ull << 24); st64(A(1) + 24, n); st64(A(1) + 32, n); RET(0); }
+void imp_statfs(Ctx *c)  { uint64_t n = free_blocks(P(0)); memset(P(1), 0, 120); st64(A(1), 0xEF53); st64(A(1) + 8, 4096); st64(A(1) + 16, 1ull << 24); st64(A(1) + 24, n); st64(A(1) + 32, n); RET(0); }
+void imp_statvfs(Ctx *c) { uint64_t n = free_blocks(P(0)); memset(P(1), 0, 112); st64(A(1), 4096); st64(A(1) + 8, 4096); st64(A(1) + 16, 1ull << 24); st64(A(1) + 24, n); st64(A(1) + 32, n); RET(0); }
 void imp_mkdir(Ctx *c) {
     neg_bump();
     char hp[2048]; rt_host_path(P(0), hp, sizeof hp); make_parents(hp);
@@ -1502,9 +1502,10 @@ void imp_mprotect(Ctx *c) {
  * Written under the fs root at start-up so reads see what a phone with no debugger shows. */
 extern uint64_t rt_img_base;
 uint64_t rt_img_size_get(void);
-static void put_file(const char *gpath, const char *text) {
+static int put_file(const char *gpath, const char *text) {   /* 1: written */
     char hp[2048]; rt_host_path(gpath, hp, sizeof hp); make_parents(hp);
-    FILE *f = fopen(hp, "wb"); if (f) { fputs(text, f); fclose(f); }
+    FILE *f = fopen(hp, "wb"); if (!f) return 0;
+    int ok = fputs(text, f) >= 0; return fclose(f) == 0 && ok;
 }
 /* Regenerate /proc/self/maps from the currently loaded native modules. The protector reads this file to
  * verify its own library is mapped and that the package path matches; it must list libgame.so AND libzgslppm.so
@@ -1550,8 +1551,8 @@ enum { PT_N = 1200 };
 static uint64_t pt_hash[PT_N][4]; static int pt_gen[PT_N], pt_now = 1, pt_threads;
 static void pt_put(int tid, int k, const char *fmt, const char *text) {
     uint64_t h = 1469598103934665603ull; for (const char *q = text; *q; q++) { h ^= (uint8_t)*q; h *= 1099511628211ull; }
-    int s = tid - 4242; if (s >= 0 && s < PT_N) { if (pt_hash[s][k] == h) return; pt_hash[s][k] = h; }
-    char p[96]; snprintf(p, sizeof p, fmt, tid); put_file(p, text);
+    int s = tid - 4242, kept = s >= 0 && s < PT_N; if (kept && pt_hash[s][k] == h) return;
+    char p[96]; snprintf(p, sizeof p, fmt, tid); int ok = put_file(p, text); if (kept) pt_hash[s][k] = ok ? h : 0;
 }
 static void pt_write(int tid, const char *comm) {
     char b[1400];

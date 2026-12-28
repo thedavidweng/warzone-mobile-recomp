@@ -694,6 +694,7 @@ extern int rt_net_is_offline(void);
 extern void wzm452_before_match_lua(Ctx *c);
 extern int wzmnet_route(uint32_t dst, uint16_t dport, uint16_t sport, const void *buf, size_t n);
 extern int wzmnet_map_src(uint32_t *ip, uint16_t *port);
+extern void wzmnet_target_ports(uint16_t lo, uint16_t game, uint16_t hi);
 extern uint32_t rt_lan_direct_ip;
 
 #define LAN452_PORT_MIN       28960
@@ -3553,6 +3554,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         rt_call(c, IMG(FN_bdNetStartParams_ctor));
         g_in_hook_fn = 0;
         uint16_t want_port = (uint16_t)lan452_bdnet_start_port();
+        wzmnet_target_ports(LAN452_BDNET_MIN, LAN452_BDNET_MAX, LAN452_PORT_MAX);
         if (params && !IsBadWritePtr((void *)(uintptr_t)params, 0x1b4)) {
             st16(params + 0x2, want_port);
             st32(params + 0x1a4, 1);  /* sequential +1 on EADDRINUSE */
