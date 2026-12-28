@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.4](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.3...v0.1.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **4.5.2:** freeze when a map loads during a streaming update ([6d4c990](https://github.com/thedavidweng/warzone-mobile-recomp/commit/6d4c990b75a9d08e1c542e0768664ef08b0a82eb))
+* **4.5.2:** HUD after a UI restart, idle kick, and matches after one ends ([5e64717](https://github.com/thedavidweng/warzone-mobile-recomp/commit/5e6471724efeb28ab663cf5896ad40aa88b00e6c))
+* **4.5.2:** keep key presses made while the match UI reloads ([e518446](https://github.com/thedavidweng/warzone-mobile-recomp/commit/e518446214382134480c612c20bd36257a8a6f00))
+* **4.5.2:** load the HUD scripts again in every match ([fce8846](https://github.com/thedavidweng/warzone-mobile-recomp/commit/fce8846292b1e167abbbaa1620762492736e6219))
+* **macos:** keep the game running while shaders compile ([c5e18bb](https://github.com/thedavidweng/warzone-mobile-recomp/commit/c5e18bb6a8f559f2376be38e16c57f05c2f4280e))
+* **recompiler:** acquire a lock in the store-exclusive, not only in the load ([1c266a2](https://github.com/thedavidweng/warzone-mobile-recomp/commit/1c266a22ce66a6db6dfe992826562921be240475))
+
+
+### Performance Improvements
+
+* hold 60 FPS on fanless Macs ([8cc07ad](https://github.com/thedavidweng/warzone-mobile-recomp/commit/8cc07ad6698f58293af3180ca8fbd02c2e7e5b7a))
+
 ## [0.1.3](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.2...v0.1.3) (2026-12-27)
 
 
