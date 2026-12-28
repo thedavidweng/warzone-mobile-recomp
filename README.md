@@ -138,7 +138,7 @@ Want to help? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 This project is derived from the work of others:
 
-- [Warzone Mobile Recompiled](https://github.com/Warzone-Mobile-Recompiled/wzm-releases) by [Takeru (DevCatLink)](https://github.com/DevCatLink). The translator and most of the runtime started there.
+- [Warzone Mobile Recompiled](https://warzone-mobile-recompiled.github.io/wzm-releases/) by [Takeru (DevCatLink)](https://github.com/DevCatLink). The translator and most of the runtime started there.
 - [WZM-4.5.2-offline-source](https://github.com/Pixelgamer4k/WZM-4.5.2-offline-source) by Pixelgamer4k. Parts of the 4.5.2 offline, match and bot logic were ported from it.
 
 It also uses Arm's [astcenc](https://github.com/ARM-software/astc-encoder), AMD [FidelityFX](https://gpuopen.com/fidelityfx-superresolution/), [SDL](https://www.libsdl.org/) and [MoltenVK](https://github.com/KhronosGroup/MoltenVK). The README and documentation layout take cues from [UnleashedRecomp](https://github.com/hedge-dev/UnleashedRecomp) and [ChupathingyCE](https://github.com/ChupathingyCE/chupathingyce).
