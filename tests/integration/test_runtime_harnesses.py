@@ -35,6 +35,9 @@ class TestRuntimeHarnesses(unittest.TestCase):
     def test_a_controller_drives_the_menu(self):
         self.build_and_run("menu_pad_harness")
 
+    def test_asset_lookups_match_the_games_own(self):
+        self.build_and_run("assets_harness")
+
 
 if __name__ == "__main__":
     unittest.main()

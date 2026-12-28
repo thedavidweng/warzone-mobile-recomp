@@ -33,6 +33,7 @@
 1730230  # NetConstStrings deserializer: retain global_stream_cfwd across LAN level loading
 19a9930  # DB_FindXAssetHeader (Lua asset cache type 0x4b)
 19ab1f8  # DB_LinkXAsset (take the streaming lock before the asset table's write lock)
+40b7adc  # DB_BindPackedAssets (binary search only, no scan of the whole table per miss)
 2b0cdf4  # omnvar lookup missing guard
 341db10  # Lua omnvar int fallback
 341dd78  # Lua omnvar bool fallback

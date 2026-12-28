@@ -4571,8 +4571,10 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
 }
 
 /* ---------------- Mid-function instruction hooks (--insn-hooks) ---------------- */
+extern void db_find_free_asset_entry(Ctx *c);
 int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
     if (mod != 0) return 0;
+    if (off == SITE_DB_FindFreeAssetEntry) { db_find_free_asset_entry(c); return 0; }
 
     if (off == 0x15db3dcull) {
         /* Party_RequestStart can time out after the remote match is already live. */
