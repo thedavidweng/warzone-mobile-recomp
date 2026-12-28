@@ -403,6 +403,13 @@ class TestRegisterLiveness(unittest.TestCase):
         call = self.emit_caller([(0x2000, "mov", "x19, #1"), (0x2004, "ret", "")])
         self.assertIn("R19 = c->x[19]", call)
 
+    def test_a_store_that_moves_a_saved_register_is_a_change(self):
+        for ops in ("x0, [x19], #8", "x0, [x19, #8]!"):
+            call = self.emit_caller([(0x2000, "str", ops), (0x2004, "ret", "")])
+            self.assertIn("R19 = c->x[19]", call)
+        call = self.emit_caller([(0x2000, "str", "x0, [x19, #8]"), (0x2004, "ret", "")])
+        self.assertNotIn("R19 = c->x[19]", call)
+
     def test_a_hooked_callee_gets_every_register(self):
         call = self.emit_caller([(0x2000, "add", "x0, x0, x2"), (0x2004, "ret", "")], hooks=[0x2000])
         self.assertIn("c->x[9] = R9", call)
@@ -432,6 +439,30 @@ class TestRegisterLiveness(unittest.TestCase):
         hook = next(line for line in buf.getvalue().splitlines() if "rt_insn_hook" in line)
         self.assertIn("STORE_ALL()", hook)
         self.assertIn("LOAD_ALL()", hook)
+
+
+class TestJumpTableEntries(unittest.TestCase):
+    def targets(self, load, extension, entry):
+        base = 0x2020
+        insns = [
+            (0x2000, "and", "x8, x0, #0x0"),
+            (0x2004, "adr", "x9, 0x100"),
+            (0x2008, "adr", f"x11, {base:#x}"),
+            (0x200C, load, "w10, [x9, x8]"),
+            (0x2010, "add", f"x11, x11, {'x10' if extension.startswith('lsl') else 'w10'}, {extension} #2"),
+            (0x2014, "br", "x11"),
+        ] + [(a, "nop", "") for a in range(0x2018, 0x2500, 4)]
+        tr = _make_translator([(0x2000, 0x2500)])
+        tr.elf = types.SimpleNamespace(
+            phdrs=[{"type": 1, "flags": 4, "va": 0, "filesz": 0x1000}],
+            read=lambda va, n: bytes([entry]) * n,
+        )
+        return arm64rec.JtFlow(tr, 0x2000, 0x2500, insns, [0x2014]).solve()
+
+    def test_an_extension_wider_than_the_entry_keeps_its_sign(self):
+        self.assertEqual(self.targets("ldrb", "sxtw", 0xFF), {0x2014: {0x2020 + 0xFF * 4}})
+        self.assertEqual(self.targets("ldrb", "sxtb", 0xFF), {0x2014: {0x2020 - 4}})
+        self.assertEqual(self.targets("ldrsb", "sxtw", 0xFF), {0x2014: {0x2020 - 4}})
 
 
 class TestNonVolatileStackAccess(unittest.TestCase):

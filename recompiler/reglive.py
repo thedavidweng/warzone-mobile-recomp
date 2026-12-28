@@ -187,10 +187,10 @@ def saves(insns):
         if m:
             seen |= m
             if mn in ('stp', 'str', 'stur') and '[sp' in ops: s |= m & mentioned(ops.split('[')[0])
+        if '[' in ops and ('!' in ops or not ops.rstrip().endswith(']')): w |= mentioned(ops[ops.index('['):])      # base written back
         if mn in _CB or mn[:2] == 'b.' or mn in ('b', 'bl', 'blr', 'br', 'ret') or mn[:2] == 'st' and mn not in _STX: continue
         if mn in _D1 or mn in _D2 or mn in _STX:
             o = _split(ops); k = 2 if mn in _D2 else 1; w |= mentioned(','.join(o[:k]))
-            if '[' in ops and ('!' in ops or not o[-1].endswith(']')): w |= mentioned(ops[ops.index('['):])
         elif mn not in ('cmp', 'cmn', 'tst', 'ccmp', 'ccmn', 'fcmp', 'fcmpe', 'fccmp', 'fccmpe'): w |= mentioned(ops)
     return w & CS, s
 

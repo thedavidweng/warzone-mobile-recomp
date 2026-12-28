@@ -688,7 +688,7 @@ class Translator:
                     lines = lines + ['R%d = rt_sl_translate(R%d);' % (sl_sites[a], sl_sites[a])]
                 self.sl_sites_done.add(a)
             lv = getattr(self, 'live', None)
-            if lv is not None and start not in self.listed_br_targets and any('STORE_ALL()' in l for l in lines):
+            if lv is not None and not getattr(self, 'verify_callsets', False) and start not in self.listed_br_targets and any('STORE_ALL()' in l for l in lines):
                 try: n = lv.site(self, start, mn, ops)          # registers this place has to write back (reglive.py)
                 except ValueError: n = None
                 if n is not None:
@@ -3149,7 +3149,8 @@ class JtFlow:
                 got = set()
                 for t, size, signed, n in en:
                     if len(o) == 4 and o[3][:4] in ('uxtb', 'sxtb') and size != 1 or len(o) == 4 and o[3][:4] in ('uxth', 'sxth') and size != 2: return None
-                    if len(o) == 4 and o[3][:3] == 'sxt': signed = True
+                    # a wider extension leaves the value as the load made it
+                    if len(o) == 4 and o[3][:3] in ('sxt', 'uxt') and {'b': 1, 'h': 2, 'w': 4}[o[3][3]] == size: signed = o[3][0] == 's'
                     vs = self.table(t, size, signed, n)
                     if vs is None: return None
                     got |= {base + (v << sh) for v in vs}
