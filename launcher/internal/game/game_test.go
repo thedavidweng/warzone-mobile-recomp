@@ -35,6 +35,7 @@ cdn_backup.py)
 build_wzm.py)
   echo "@progress compile 1 2"
   echo "compiler output"
+  if [ "$WZM_TEST_FAIL" ]; then exit 1; fi
   if [ "$WZM_TEST_HANG" ]; then sleep 30 & echo $! > "$WZM_TEST_HANG"; wait; fi
   mkdir -p "$4/run" "$4/build"
   printf '#!/bin/sh\necho started\nexit 3\n' > "$4/run/launch.sh"; chmod +x "$4/run/launch.sh" ;;
@@ -132,6 +133,20 @@ func TestInstallThenUpdateThenRepair(t *testing.T) {
 	}
 	if exists(g.path("run", "pipeline_cache.bin")) || !exists(g.path("run", "wzm_settings.ini")) || g.State() != Ready {
 		t.Errorf("after the repairs: state %v", g.State())
+	}
+}
+
+func TestFailedRebuildIsNotReady(t *testing.T) {
+	g, _ := newGame(t)
+	if err := g.Install(t.Context(), func(Progress) {}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WZM_TEST_FAIL", "1")
+	if err := g.Rebuild(t.Context(), func(Progress) {}); !errors.Is(err, ErrBuild) {
+		t.Fatalf("got %v", err)
+	}
+	if s := g.State(); s != Unfinished {
+		t.Errorf("state %v without a build", s)
 	}
 }
 

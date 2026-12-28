@@ -73,7 +73,7 @@ func (d *desktop) open() error {
 	mygo.App.OnLocaleChanged(func(string) { d.setMenu() })
 	mygo.App.OnSecondInstance(func([]string, string) { d.win.Show() })
 	d.win.OnClose(func(e *mygo.CloseEvent) {
-		if d.app.Busy() {
+		if d.app.Busy() && !e.Quitting {
 			e.PreventDefault()
 			d.win.Hide()
 		}

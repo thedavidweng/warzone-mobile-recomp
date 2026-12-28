@@ -118,8 +118,10 @@ func (a *App) showState() {
 
 func (a *App) fail(text string) { a.problem.Set(&problem{text: text}) }
 
-func (a *App) save() bool {
+// save keeps the settings, or goes back to old when they cannot be written.
+func (a *App) save(old game.Settings) bool {
 	if err := a.game.Save(); err != nil {
+		a.game.Settings = old
 		a.fail(err.Error())
 		return false
 	}
@@ -135,8 +137,9 @@ func (a *App) setAPK(path string) {
 		return
 	}
 	a.problem.Set(nil)
+	old := a.game.Settings
 	a.game.Settings.APK = path
-	if a.save() {
+	if a.save(old) {
 		a.apk.Set(path)
 	}
 }
@@ -145,8 +148,9 @@ func (a *App) setDir(picked string) {
 	if picked == "" {
 		return
 	}
+	old := a.game.Settings
 	a.game.Settings.Dir = game.InstallDir(picked)
-	if a.save() {
+	if a.save(old) {
 		a.problem.Set(nil)
 		a.dir.Set(a.game.Settings.Dir)
 		a.showState()
@@ -158,8 +162,9 @@ func (a *App) setContent(dir string) {
 		a.fail(locales.ContentInvalid())
 		return
 	}
+	old := a.game.Settings
 	a.game.Settings.Content = dir
-	if a.save() {
+	if a.save(old) {
 		a.problem.Set(nil)
 		a.content.Set(dir)
 	}
@@ -169,15 +174,20 @@ func (a *App) pick(ask func() string, use func(string)) func() {
 	return func() {
 		go func() {
 			if path := ask(); path != "" {
-				a.host.Update(func() { use(path) })
+				a.host.Update(func() {
+					if !a.Busy() {
+						use(path)
+					}
+				})
 			}
 		}()
 	}
 }
 
 func (a *App) install(kind job) {
+	old := a.game.Settings
 	a.game.Settings.Textures = a.textures.Peek() == 0
-	if a.save() {
+	if a.save(old) {
 		a.start(kind, a.game.Install, "")
 	}
 }

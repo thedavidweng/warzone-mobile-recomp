@@ -58,6 +58,13 @@ class TestContentRepair(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertTrue((cache / "aa01").exists())
 
+    def test_shard_names_cannot_leave_the_content_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text(json.dumps({"shards": [{"shard_xhash": "../../evil", "shard_size": 1}]}))
+            with self.assertRaises(SystemExit):
+                cdn_backup.backup_from_manifest(str(manifest), tmp)
+
 
 if __name__ == "__main__":
     unittest.main()

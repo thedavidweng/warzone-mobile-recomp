@@ -69,7 +69,7 @@ func installComponents(ctx context.Context, dir string, list []component, progre
 	var total int64
 	for _, c := range list {
 		stamp, _ := os.ReadFile(filepath.Join(dir, c.name+".sha256"))
-		if string(stamp) != c.sha256 {
+		if string(stamp) != c.sha256 || !exists(filepath.Join(dir, c.name)) {
 			missing = append(missing, c)
 			total += c.size
 		}

@@ -219,7 +219,7 @@ def translate_module(elf_path, dis_path, out_dir, module_id, target_dir, target_
         emutls = target_cfg.get("emutls_fn", "0x0")
         if emutls and int(emutls, 0) != 0:
             cmd += ["--emutls-fn", emutls]
-    inputs = [elf_path, *glob.glob(os.path.join(REPO, "recompiler", "*.py")), *glob.glob(os.path.join(target_dir, "*.txt"))]
+    inputs = [elf_path, *glob.glob(os.path.join(REPO, "recompiler", "*.py")), *glob.glob(os.path.join(target_dir, "*.txt")), os.path.join(target_dir, "target.json")]
     key = files_digest(inputs) + f" {ins_per_file} {module_id}"
     key_path = os.path.join(out_dir, "translate.key")
     if os.path.exists(key_path) and open(key_path, encoding="utf-8").read() == key:
@@ -759,9 +759,8 @@ def main():
         rt_c_files += ["pso_async.c"]
 
     rt_headers = (
-        glob.glob(os.path.join(REPO, "runtime", "*.h"))
-        + glob.glob(os.path.join(REPO, "runtime", "*.inc"))
-        + glob.glob(os.path.join(REPO, "runtime", "fsr", "*.h"))
+        glob.glob(os.path.join(REPO, "runtime", "**", "*.h"), recursive=True)
+        + glob.glob(os.path.join(REPO, "runtime", "**", "*.inc"), recursive=True)
         + glob.glob(os.path.join(target_dir, "*.h"))
         + lua_hdrs
     )

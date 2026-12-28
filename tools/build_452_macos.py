@@ -132,9 +132,8 @@ def main():
         os.path.join("fsr", "fsr_cpu.c"),
     ]
     rt_headers = (
-        glob.glob(os.path.join(REPO, "runtime", "*.h"))
-        + glob.glob(os.path.join(REPO, "runtime", "*.inc"))
-        + glob.glob(os.path.join(REPO, "runtime", "fsr", "*.h"))
+        glob.glob(os.path.join(REPO, "runtime", "**", "*.h"), recursive=True)
+        + glob.glob(os.path.join(REPO, "runtime", "**", "*.inc"), recursive=True)
         + glob.glob(os.path.join(target_dir, "*.h"))
         + lua_hdrs
     )

@@ -106,8 +106,8 @@ func (g *Game) Rebuild(ctx context.Context, report func(Progress)) error {
 		if err := r.prepare(); err != nil {
 			return err
 		}
-		for _, dir := range []string{"build", "translated"} {
-			if err := os.RemoveAll(g.path(dir)); err != nil {
+		for _, path := range []string{g.stampPath(), g.path("build"), g.path("translated")} {
+			if err := os.RemoveAll(path); err != nil {
 				return err
 			}
 		}

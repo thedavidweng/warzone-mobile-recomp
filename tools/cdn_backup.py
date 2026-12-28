@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import struct
 import sys
 import threading
@@ -176,6 +177,9 @@ def xpak_entries(data):
 def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23",), jobs=32, all_langs=True, langs=None, skip_streams=False, verify=False):
     d = json.load(open(manifest_path, encoding="utf-8"))
     shards = d["shards"]
+    for s in shards:
+        if not re.fullmatch(r"[0-9a-f]+", s["shard_xhash"]):  # it becomes a file name
+            raise SystemExit(f"Bad shard name in the content list: {s['shard_xhash']!r}")
     suffix = d.get("suffix") or ""
     if not suffix and "." in os.path.basename(manifest_path):
         suffix = os.path.basename(manifest_path).rsplit(".", 1)[-1]
