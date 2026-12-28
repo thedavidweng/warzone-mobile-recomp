@@ -547,7 +547,6 @@ int  rt_target_fps_apply(Ctx *c, int fps_limit);
 const char *rt_target_texture_quality_path(void);
 void rt_target_on_gfx_setting_changed(const char *key, const char *val);
 int  rt_target_overlay_action(const char *cmd);
-int  rt_target_map_missing(const char *map);   /* 1 = the player left this map out of the download */
 void rt_target_overlay_status(char *buf, size_t cap);
 int rt_fd_path_open(const char *suffix);   /* shims_io.c: a guest descriptor is open on a path ending in suffix */
 const char *rt_pcache_game_state(void);    /* shims_vulkan.c: progress of the game's own vkCreatePipelineCache */

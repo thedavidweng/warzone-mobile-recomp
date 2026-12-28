@@ -6,7 +6,7 @@ This has been tested on Nuketown Team Deathmatch with two copies of the game on 
 
 ## Host and join
 
-Both players need version 4.5.2 and must be in the lobby.
+Both players need version 4.5.2 and must be in the lobby. For a match on Verdansk, both need the map [downloaded](launcher.md#choose-the-downloads).
 
 1. On the host, press `F10`, open **LAN** and select **Host**.
 2. On the other computer, open **LAN** and select **Scan**. When the status shows `FOUND` and an IP address, enter that address and select **Join**. Scanning does not join by itself. If nothing is found, enter the host's address by hand.

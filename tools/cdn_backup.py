@@ -188,7 +188,10 @@ def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23"
     if not optional.issuperset(skip_scenarios):
         raise SystemExit(f"Only these scenarios can be skipped: {', '.join(sorted(optional))}")
     scenarios = [sc for sc in d.get("scenarios", []) if sc["scenario_name"] not in skip_scenarios]
-    kept = {i for sc in scenarios for f in sc["files"] for i in f["shards"]}
+    # The game wants the text and the default shaders of every part, installed or not. When they are missing, its own
+    # installer runs and deletes content that this device does not need, such as other languages.
+    always = [f for sc in d.get("scenarios", []) for f in sc["files"] if f.get("file_lang") or f.get("file_dsss_idx") == 0]
+    kept = {i for f in [*always, *(f for sc in scenarios for f in sc["files"])] for i in f["shards"]}
     skipped = {i for sc in d.get("scenarios", []) for f in sc["files"] for i in f["shards"]} - kept
 
     shard_dir = os.path.join(out_dir, "shard_cache", "xxh64")

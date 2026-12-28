@@ -286,6 +286,8 @@ static void ov_toast(const char *msg) {
     g_toast_until = ov_mono() + 3.5;
 }
 
+/* 1 = the player left this map out of the download. Not in rt.h: every generated file includes that and would be compiled again. */
+extern int rt_target_map_missing(const char *map);
 /* The command that starts the chosen match, or 0 when its map is not on this computer. */
 static int ov_play(char *cmd, size_t n) {
     if (rt_target_map_missing(MAPS_ID[g_play_map])) {
