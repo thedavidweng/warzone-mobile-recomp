@@ -78,6 +78,8 @@ static const Mode452 g_br_modes_452[] = {
     { "rumble",         0x71c2aa214447f821ull },
     { "rumble_mgl",     0x71c2aa214447f821ull },
     { "buyback",        0x37cca344bd7e75feull },
+    { "arcade",         0x0ee0b2e057fc2f8cull },
+    { "arms_race",      0x1441279747f337b7ull },
 };
 
 static volatile int g_flow_active;
@@ -2452,6 +2454,29 @@ static void br452_reset(const char *eng_map, int total_bots, int allies) {
     fflush(stderr);
 }
 
+/* Rumble is two teams with respawns: the game drops everybody over its own area. */
+static int br452_is_rumble(void) { return g_is_br && !strncmp(g_req_mode_id, "rumble", 6); }
+
+/* Dvars the online playlists set. Offline nobody registers them, and the scripts fall back to paths that need the server. */
+static void br452_script_dvars(Ctx *c) {
+    static const struct { uint64_t hash; int32_t val; const char *what; } D[] = {
+        { 0xdd208e4b059eae0full, 1, "placement and match summary when the squad is out, instead of a black screen" },
+        { 0x98ad200418c78f99ull, 0, "no Plunder extraction helicopter, its model is not in the maps" },
+    };
+    for (size_t i = 0; i < sizeof D / sizeof *D; i++) {
+        c->x[0] = D[i].hash; c->x[1] = (uint32_t)D[i].val; c->x[2] = 0x80000000u; c->x[3] = 0x7fffffffu;
+        c->x[4] = 0; c->x[5] = 0; c->x[30] = 0;
+        rt_call(c, IMG(FN_Dvar_RegisterInt));
+        uint64_t dv = c->x[0];
+        if (!dv || IsBadWritePtr((void *)(uintptr_t)dv, 0x58)) continue;
+        /* a dvar the scripts registered before keeps its own value */
+        st32(dv + 0x28, (uint32_t)D[i].val);
+        st32(dv + 0x38, (uint32_t)D[i].val);
+        fprintf(stderr, "[452-br] dvar %016llx = %d: %s\n", (unsigned long long)D[i].hash, D[i].val, D[i].what);
+    }
+    fflush(stderr);
+}
+
 static int32_t br452_now(void) {
     uint64_t lv = ld64(IMG(GOT_level));
     if (!lv || IsBadReadPtr((void *)(uintptr_t)(lv + 0x7c), 4)) return 0;
@@ -2709,6 +2734,7 @@ static void br452_place(Ctx *c, uint64_t ent) {
         return;
     }
     if (row[0] != 1) return;
+    if (br452_is_rumble()) { row[0] = 3; return; }
 
     unsigned team = (unsigned)(ld32(ps + 0x7f18) & 0xffu);
     if (team < 1 || team > 60) team = (unsigned)((id / (g_br_squad_size > 0 ? g_br_squad_size : 2)) + 1);
@@ -3424,6 +3450,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             if (mdv && !IsBadWritePtr((void *)(uintptr_t)(mdv + 0x28), 8))
                 st64(mdv + 0x28, (uint64_t)(uintptr_t)mcopy);
         }
+        if (g_is_br) { br452_script_dvars(c); *c = sv; }
         uint64_t svw = ld64(IMG(G_dvar_sv_wait));
         if (svw && !IsBadWritePtr((void *)(uintptr_t)(svw + 0x28), 4)) st32(svw + 0x28, 60000);
 
@@ -4136,7 +4163,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                     if (marker == 2) {
                         if (g_enemy_assigned < g_req_enemies) {
                             int sq = (g_br_squad_size > 0) ? g_br_squad_size : 2;
-                            want = (uint64_t)(2 + (g_enemy_assigned / sq));
+                            want = br452_is_rumble() ? 2 : (uint64_t)(2 + (g_enemy_assigned / sq));
                             g_enemy_assigned++;
                         } else {
                             want = 1; /* human squad ally */
