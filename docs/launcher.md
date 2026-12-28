@@ -1,0 +1,61 @@
+# Launcher
+
+The launcher installs, updates, repairs and starts the game. Download it from the [latest release](https://github.com/thedavidweng/warzone-mobile-recomp/releases/latest). It is available for Macs with Apple Silicon and macOS 14.4 or later. On other systems, [build by hand](building.md).
+
+- [Install](#install)
+- [Updates](#updates)
+- [Repairs](#repairs)
+- [Files](#files)
+- [Work on the launcher](#work-on-the-launcher)
+
+## Install
+
+| Setting | Meaning |
+| --- | --- |
+| Game file | Your copy of the official 4.5.2 APK. Keep it: updates of the game are built from it |
+| Install in | The folder for the build, the content and your saves. An external drive works too |
+| Game content | Downloaded from Activision's servers, or a copy you made earlier with [`cdn_backup.py`](building.md#game-content). The launcher uses a copy where it is, so keep it there |
+| Textures | About 16 GB. **Download while playing** saves space, but textures you have not seen yet need the servers |
+
+Building keeps most of the processor busy. You can close the window meanwhile. If you quit the launcher, the work stops, and **Continue installing** goes on from there.
+
+The launcher downloads Python, SDL and MoltenVK into the game's folder and checks them against fixed SHA-256 sums. The compiler comes from Apple's command line tools.
+
+## Updates
+
+The launcher looks for a new version of itself once a day and asks before it installs one. Updates are signed.
+
+A new launcher can contain newer game code. It then shows **Update the game**, which builds only the parts that changed. You can keep playing the old build until then.
+
+## Repairs
+
+| Problem | Repair |
+| --- | --- |
+| A map does not load | **Check game content** compares every map with its checksum and downloads damaged or missing files again |
+| Wrong colors or flickering | **Clear prepared graphics** removes the shaders saved by the game. The next matches start slowly again |
+| The game does not start | **Build again** builds the game from nothing. Settings and saves stay |
+
+## Files
+
+**Open folder** shows the game's folder:
+
+| Path | Content |
+| --- | --- |
+| `run/` | The game, its settings and saves. `run/launch.sh` starts it without the launcher |
+| `content/` | Downloaded game content |
+| `tools/` | Python, SDL and MoltenVK |
+| `translated/`, `build/` | Generated code. The next update is slow without them |
+| `launcher.log`, `run/game.log` | Logs of the last installation and the last start |
+
+To remove the game, delete this folder. The launcher keeps its own settings in `~/Library/Application Support/Warzone Mobile Recompiled`.
+
+## Work on the launcher
+
+The launcher is a Go program in `launcher/` with a [MyGo](https://github.com/egoist/mygo) interface. It runs the same Python scripts as a build by hand.
+
+```sh
+cd launcher
+go tool mygo build -skip-dmg     # builds the app into dist/
+go tool mygo generate            # after a change in locales/
+WZM_SHOTS=/tmp go test ./internal/view   # saves a picture of every page
+```

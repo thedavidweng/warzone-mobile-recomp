@@ -1,5 +1,7 @@
 # Building
 
+The [launcher](launcher.md) does all of this for you on a Mac with Apple Silicon. This guide is for other systems and for working on the code.
+
 One script, `tools/build_wzm.py`, does the whole job: it reads your APK, translates the game's libraries to C, compiles them together with the runtime, and prepares a folder you can run.
 
 Only the macOS build on Apple Silicon has been run end to end with 4.5.2. The Windows and Linux steps below are what the script expects, not tested recipes.
@@ -40,32 +42,12 @@ The script compares the game library with the [supported builds](targets.md). `m
 
 The APK holds only part of the game. Maps, textures and models come from Activision's content servers. They were still answering on 27 December 2026, but they can go away at any time, so make a local copy. For 4.5.2 it takes about 27 GB.
 
-1. Extract `assets/shard/meta_archive` from the APK. In a split bundle it is inside `split_asset_pack.apk`. APK bundles are ZIP files, so `unzip` can open them:
+```sh
+python3 tools/cdn_backup.py --apk /path/to/warzone_mobile.apkm \
+  --out /path/to/cdn_backup --jobs 32 --langs all
+```
 
-   ```sh
-   unzip /path/to/warzone_mobile.apkm split_asset_pack.apk -d /path/to/work
-   unzip -j /path/to/work/split_asset_pack.apk assets/shard/meta_archive -d /path/to/work
-   ```
-
-2. Decode it. This writes `manifest.json`, the list of everything to download.
-
-   ```sh
-   python3 tools/decode_cdn.py /path/to/work/meta_archive \
-     --out /path/to/work/meta.decoded --extract-dir /path/to/work/meta_out
-   ```
-
-3. Download the files. You can stop and run the command again; it skips files that are already complete.
-
-   ```sh
-   python3 tools/cdn_backup.py --manifest /path/to/work/meta_out/manifest.json \
-     --out /path/to/cdn_backup --jobs 32 --langs all
-   ```
-
-4. Put the manifest next to them under the name the build looks for:
-
-   ```sh
-   cp /path/to/work/meta_out/manifest.json /path/to/cdn_backup/manifest_decoded.json
-   ```
+The list of files comes from the APK. You can stop and run the command again; it skips files that are already complete. Add `--verify` to check the maps on disk and download damaged ones again, or `--skip-streams` to leave out the textures.
 
 `/path/to/cdn_backup` now contains `shard_cache/`, `cdn_cache/` and `manifest_decoded.json`. Pass it to the build with `--cdn-dir`. The build links to this folder instead of copying it, so keep it where it is.
 
@@ -89,6 +71,7 @@ Keep `--out` outside this repository: it will contain game files. Start the game
 | `--out` | Output folder |
 | `--cdn-dir` | Local copy of the game content |
 | `--toolchain` | LLVM or llvm-mingw folder, if it is not found automatically |
+| `--libs` | macOS: folder with `SDL2.framework` and `libMoltenVK.dylib` to use instead of the Homebrew packages |
 | `--jobs` | Number of parallel compile jobs. Use fewer if you run out of memory |
 | `--skip-translate` | Reuse the C code from an earlier run. Saves time when you change only the runtime |
 | `--opt` | Optimization for ordinary translated code. The default is `O2` on Apple Silicon and `O1` elsewhere |
@@ -108,7 +91,7 @@ Compiling all of the generated C at full optimization takes too long, and some f
 | Files that define a function listed in `hot_functions.txt` | `-O3`, plus `-mcpu=native` on Apple Silicon |
 | Everything else | `-O1` (`-O2` on Apple Silicon), or the value of `--opt` |
 
-Both lists live in `targets/<version>/`. If a function is in both, `slow_files.txt` wins. Each object file remembers its flags, so changing a list recompiles only the affected files.
+Both lists live in `targets/<version>/`. If a function is in both, `slow_files.txt` wins. Each object file remembers the content it was built from, its flags and the compiler, so another build recompiles only the affected files.
 
 Because of `-mcpu=native`, a binary built on a newer Apple chip may not run on an older one.
 

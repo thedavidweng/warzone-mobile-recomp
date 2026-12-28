@@ -172,7 +172,12 @@ func unpack(ctx context.Context, archive, dst, keep string) error {
 }
 
 func unpackDMG(ctx context.Context, archive, dst, keep string) error {
-	mount := archive + ".mount"
+	// Not beside the archive: macOS mounts nothing inside an external drive that ignores ownership.
+	mount, err := os.MkdirTemp("", "wzm-launcher-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(mount) }()
 	if out, err := exec.CommandContext(ctx, "/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mount, archive).CombinedOutput(); err != nil {
 		return fmt.Errorf("open disk image: %w: %s", err, out)
 	}
