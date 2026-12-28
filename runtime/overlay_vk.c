@@ -980,6 +980,7 @@ int rt_overlay_vk_key(int vk, int down, int ch) {
     char action_cmd[160] = {0};
     int maxr = (g_tab == 0) ? N_GFX_ROWS : (g_tab == 1 ? 8 : 4);
     if (vk == 0x09) { g_tab = (g_tab + 1) % 3; g_sel_row = 0; }               /* Tab */
+    else if (vk == 0x21 || vk == 0x22) { g_tab = (g_tab + (vk == 0x21 ? 2 : 1)) % 3; g_sel_row = 0; }   /* Page Up / Down: LB / RB */
     else if (vk == '1') { g_tab = 0; g_sel_row = 0; }
     else if (vk == '2') { g_tab = 1; g_sel_row = 0; }
     else if (vk == '3') { g_tab = 2; g_sel_row = 0; }

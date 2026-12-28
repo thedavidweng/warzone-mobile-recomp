@@ -32,6 +32,9 @@ class TestRuntimeHarnesses(unittest.TestCase):
     def test_engine_events_lose_no_wake_up(self):
         self.build_and_run("event_harness")
 
+    def test_a_controller_drives_the_menu(self):
+        self.build_and_run("menu_pad_harness")
+
 
 if __name__ == "__main__":
     unittest.main()
