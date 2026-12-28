@@ -310,7 +310,7 @@ func (r *runner) build() error {
 	return r.markInstalled()
 }
 
-// buildJobs leaves a core for the user. A large file needs about 1.5 GB of memory, which more jobs would not leave.
+// buildJobs leaves a core for the user. Each job needs up to 1.5 GB of memory, a few files 4.5 GB, which more jobs would not leave.
 func buildJobs() int { return min(max(runtime.NumCPU()-1, 1), 8) }
 
 func (r *runner) python(script string, args ...string) *exec.Cmd {

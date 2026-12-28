@@ -471,6 +471,18 @@ def plan_translated_jobs(
     return jobs, objs, counts
 
 
+def spread_heavy_jobs(jobs):
+    """Put the slow and large files evenly between the others. Each can need 4.5 GB of memory, and in the translator's order
+    most of them come first, so that all workers would compile one at the same time."""
+    heavy = [j for j in jobs if j[-1].endswith(("(slow)", "(large)"))]
+    light = [j for j in jobs if not j[-1].endswith(("(slow)", "(large)"))]
+    step = len(light) // len(heavy) if heavy else 0
+    out = []
+    for i, job in enumerate(heavy):
+        out += [job, *light[i * step:(i + 1) * step]]
+    return out + light[len(heavy) * step:]
+
+
 def files_digest(paths):
     """Digest of file contents, for the headers a group of objects depends on."""
     h = hashlib.sha256()
@@ -856,7 +868,7 @@ def main():
         flush=True,
     )
     with cf.ThreadPoolExecutor(max_workers=a.jobs) as ex:
-        futs = [ex.submit(compile_one, j) for j in gjobs]
+        futs = [ex.submit(compile_one, j) for j in spread_heavy_jobs(gjobs)]
         for fut in cf.as_completed(futs):
             src, rc, out, note = fut.result()
             done += 1
