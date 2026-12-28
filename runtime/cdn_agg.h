@@ -78,7 +78,8 @@ static int agg_ready(void) {
     pthread_mutex_lock(&agg_mu);
     if (on < 0) { const char *e = getenv("WZM_CDN_AGG"); on = !(e && !strcmp(e, "0")); }
     if (on && !agg_npk) {
-        if (!agg_parse("manifest_decoded.json")) agg_parse("abb52c86.decoded");
+        char list[1100];
+        if (!agg_parse(rt_content_path("manifest_decoded.json", list, sizeof list))) agg_parse("abb52c86.decoded");
     }
     int r = on && agg_npk; pthread_mutex_unlock(&agg_mu);
     return r;
@@ -96,7 +97,7 @@ static const AggPack *agg_find(const char *path) {   /* /wzm/shard_cdn/android/_
 static int agg_load(const AggShard *s, uint8_t *buf, char *where) {
     static char dir[3][1024];   /* xxhdel: files the installer has cleared out and not deleted yet */
     pthread_mutex_lock(&agg_mu);
-    if (!dir[0][0]) { extern const char *rt_host_path(const char *, char *, size_t); snprintf(dir[1], sizeof dir[1], "cdn_cache/parts");
+    if (!dir[0][0]) { extern const char *rt_host_path(const char *, char *, size_t); rt_content_path("cdn_cache/parts", dir[1], sizeof dir[1]);
 #ifdef WZM_TARGET_452
         rt_host_path("/storage/emulated/0/Android/data/com.activision.callofduty.warzone/files/shard_cache/xxh64", dir[0], sizeof dir[0]);
         rt_host_path("/storage/emulated/0/Android/data/com.activision.callofduty.warzone/files/shard_cache/xxhdel", dir[2], sizeof dir[2]); }
@@ -125,7 +126,7 @@ static int agg_shard_file(const char *path, char *out) {
 }
 static void agg_keep(const AggShard *s, const uint8_t *buf) {
     if (agg_xxh64(buf, s->size) != s->xh) return;
-    char fn[128], tmp[160]; snprintf(fn, sizeof fn, "cdn_cache/parts/%016llx", (unsigned long long)s->xh); snprintf(tmp, sizeof tmp, "%s.%lx", fn, (unsigned long)(uintptr_t)pthread_self());
+    char rel[64], fn[1100], tmp[1140]; snprintf(rel, sizeof rel, "cdn_cache/parts/%016llx", (unsigned long long)s->xh); rt_content_path(rel, fn, sizeof fn); snprintf(tmp, sizeof tmp, "%s.%lx", fn, (unsigned long)(uintptr_t)pthread_self());
     make_parents(fn);
     FILE *f = fopen(tmp, "wb"); if (!f) return;
     int ok = fwrite(buf, 1, s->size, f) == s->size; if (fclose(f) != 0) ok = 0;
