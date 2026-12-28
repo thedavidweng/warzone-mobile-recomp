@@ -24,6 +24,7 @@ If you are one of these authors and want something changed or removed, please op
 | Arm ASTC Encoder | `runtime/astc/` | Apache-2.0, [text](runtime/astc/LICENSE-astcenc.txt) |
 | AMD FidelityFX Super Resolution 1 | `runtime/fsr/` | MIT, [text](runtime/fsr/LICENSE-FidelityFX-FSR.txt) |
 | AMD FSR SDK headers | `runtime/ffx_sdk/` | MIT notice in each header; AMD's [SDK license](runtime/ffx_sdk/LICENSE-AMD-FSR-SDK.md) covers its libraries, which are not included |
+| [Saira](https://github.com/Omnibus-Type/Saira) fonts | `launcher/internal/view/fonts/` | OFL-1.1, [text](launcher/internal/view/fonts/OFL.txt) |
 | Mozilla CA certificates | `recompiler/cacerts.txt` | [MPL-2.0](https://www.mozilla.org/MPL/2.0/) |
 
 SDL2, MoltenVK and the Vulkan loader are installed separately and have their own licenses.

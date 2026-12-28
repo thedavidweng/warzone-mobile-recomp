@@ -22,6 +22,8 @@ type Host interface {
 	Working(working bool, done float64)
 	Playing(bool)
 	CheckForUpdates()
+	// UpdateLauncher installs a newer launcher and starts it, or returns false when there is none.
+	UpdateLauncher(context.Context, func(done, total int64)) (bool, error)
 }
 
 type page int
@@ -32,6 +34,8 @@ const (
 	pagePlaying
 	pageReady
 	pageOutdated
+	pageRepair
+	pageFiles
 )
 
 type job int
@@ -39,9 +43,23 @@ type job int
 const (
 	jobInstall job = iota
 	jobUpdate
-	jobRepair
+	jobCheck
+	jobRebuild
 	jobDownload
+	jobLauncher
 )
+
+// repair is a repair that succeeded.
+type repair int
+
+const (
+	repairNone repair = iota
+	repairContent
+	repairShaders
+)
+
+// stepLauncher is the one step of jobLauncher.
+const stepLauncher game.Step = "launcher"
 
 type problem struct {
 	text   string
@@ -53,6 +71,9 @@ type App struct {
 	game    *game.Game
 	host    Host
 	version string
+	// console is whether the launcher runs without a desktop, as in the Steam Deck's Game Mode: no other window, no mouse.
+	console bool
+	nav     nav
 
 	page       *ui.Signal[page]
 	unfinished *ui.Signal[bool]
@@ -66,16 +87,21 @@ type App struct {
 	progress   *ui.Signal[game.Progress]
 	stopping   *ui.Signal[bool]
 	problem    *ui.Signal[*problem]
-	notice     *ui.Signal[string]
+	repaired   *ui.Signal[repair]
+	asking     *ui.Signal[bool]
+	latestNote *ui.Signal[bool]
+	pad        *ui.Signal[bool]
+	getting    func() string
+	browser    *browser
 	cancel     context.CancelFunc
 	stopped    chan struct{}
 	// latest is progress that the window has not shown yet.
 	latest atomic.Pointer[game.Progress]
 }
 
-func New(g *game.Game, host Host, version string) *App {
+func New(g *game.Game, host Host, version string, console bool) *App {
 	a := &App{
-		game: g, host: host, version: version,
+		game: g, host: host, version: version, console: console,
 		page:       ui.NewSignal(pageSetup),
 		unfinished: ui.NewSignal(false),
 		apk:        ui.NewSignal(g.Settings.APK),
@@ -88,7 +114,10 @@ func New(g *game.Game, host Host, version string) *App {
 		progress:   ui.NewSignal(game.Progress{}),
 		stopping:   ui.NewSignal(false),
 		problem:    ui.NewSignal[*problem](nil),
-		notice:     ui.NewSignal(""),
+		repaired:   ui.NewSignal(repairNone),
+		asking:     ui.NewSignal(false),
+		latestNote: ui.NewSignal(false),
+		pad:        ui.NewSignal(false),
 	}
 	a.showState()
 	return a
@@ -180,8 +209,17 @@ func (a *App) setContent(dir string) {
 	}
 }
 
-func (a *App) pick(ask func() string, use func(string)) func() {
+// pick asks for a file or folder: in a dialog of the system, or in the launcher itself where a controller must do.
+func (a *App) pick(folder bool, use func(string)) func() {
 	return func() {
+		if a.console || a.pad.Peek() {
+			a.browse(folder, use)
+			return
+		}
+		ask := a.host.PickFile
+		if folder {
+			ask = a.host.PickFolder
+		}
 		go func() {
 			if path := ask(); path != "" {
 				a.host.Update(func() {
@@ -198,27 +236,42 @@ func (a *App) install(kind job) {
 	old := a.game.Settings
 	a.game.Settings.Parts = game.Parts{Verdansk: a.verdansk.Peek(), Textures: a.textures.Peek(), Skins: a.skins.Peek()}
 	if a.save(old) {
-		a.start(kind, a.game.Install, "")
+		a.start(kind, a.game.Install, nil)
 	}
 }
 
 // download adds a part to the installed game. The checkboxes follow when it is there.
-func (a *App) download(add func(*game.Parts)) {
-	parts := a.game.Settings.Parts
-	add(&parts)
+func (a *App) download(name func() string, parts game.Parts) {
+	a.getting = name
 	a.start(jobDownload, func(ctx context.Context, report func(game.Progress)) error {
 		return a.game.Download(ctx, parts, report)
-	}, locales.DownloadDone())
+	}, nil)
 }
 
-func (a *App) start(kind job, work func(context.Context, func(game.Progress)) error, done string) {
+func (a *App) checkContent() {
+	a.start(jobCheck, a.game.RepairContent, func() { a.repaired.Set(repairContent) })
+}
+
+func (a *App) checkForUpdates() {
+	if !a.console {
+		a.host.CheckForUpdates()
+		return
+	}
+	newer := false
+	a.start(jobLauncher, func(ctx context.Context, report func(game.Progress)) error {
+		var err error
+		newer, err = a.host.UpdateLauncher(ctx, func(done, total int64) { report(game.Progress{Step: stepLauncher, Done: done, Total: total}) })
+		return err
+	}, func() { a.latestNote.Set(!newer) })
+}
+
+func (a *App) start(kind job, work func(context.Context, func(game.Progress)) error, done func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	stopped := make(chan struct{})
 	a.stopped = stopped
 	a.job.Set(kind)
-	a.problem.Set(nil)
-	a.notice.Set("")
+	a.clear()
 	a.stopping.Set(false)
 	a.progress.Set(game.Progress{Step: game.StepTools})
 	a.page.Set(pageWorking)
@@ -233,9 +286,12 @@ func (a *App) start(kind job, work func(context.Context, func(game.Progress)) er
 			a.textures.Set(a.game.Settings.Textures)
 			a.skins.Set(a.game.Settings.Skins)
 			a.showState()
-			if err == nil {
-				a.notice.Set(done)
-			} else if !errors.Is(err, context.Canceled) {
+			if kind == jobCheck && a.installed() {
+				a.page.Set(pageRepair)
+			}
+			if err == nil && done != nil {
+				done()
+			} else if err != nil && !errors.Is(err, context.Canceled) {
 				a.problem.Set(a.explain(err))
 			}
 		})
@@ -261,14 +317,56 @@ func fraction(p game.Progress) float64 {
 	return float64(p.Done) / float64(p.Total)
 }
 
+// clear forgets what the last action left on the page.
+func (a *App) clear() {
+	a.problem.Set(nil)
+	a.repaired.Set(repairNone)
+	a.asking.Set(false)
+	a.latestNote.Set(false)
+}
+
+func (a *App) installed() bool {
+	switch a.page.Get() {
+	case pageReady, pageOutdated, pageRepair:
+		return true
+	}
+	return false
+}
+
+// home shows the page with the Play button.
+func (a *App) home() {
+	if a.page.Peek() == pageRepair {
+		a.clear()
+		a.showState()
+	}
+}
+
+func (a *App) repair() {
+	if a.page.Peek() != pageRepair {
+		a.clear()
+		a.page.Set(pageRepair)
+	}
+}
+
+// back is what the B button and Escape do.
+func (a *App) back() {
+	switch {
+	case a.page.Peek() == pageFiles:
+		a.browser.leave()
+	case a.asking.Peek():
+		a.asking.Set(false)
+	default:
+		a.home()
+	}
+}
+
 func (a *App) stop() {
 	a.stopping.Set(true)
 	a.cancel()
 }
 
 func (a *App) play() {
-	a.problem.Set(nil)
-	a.notice.Set("")
+	a.clear()
 	before := a.page.Peek()
 	a.page.Set(pagePlaying)
 	a.host.Playing(true)
@@ -278,25 +376,31 @@ func (a *App) play() {
 			a.page.Set(before)
 			a.host.Playing(false)
 			if err != nil {
-				a.problem.Set(&problem{locales.ErrorCrash(), locales.OpenLog(), func() { a.host.OpenPath(a.game.GameLogPath()) }})
+				a.problem.Set(a.withLog(locales.ErrorCrash(), a.game.GameLogPath()))
 			}
 		})
 	}()
 }
 
+// withLog offers a log file, where the system can show one.
+func (a *App) withLog(text, path string) *problem {
+	if a.console {
+		return &problem{text: text}
+	}
+	return &problem{text, locales.OpenLog(), func() { a.host.OpenPath(path) }}
+}
+
 func (a *App) clearShaders() {
+	a.clear()
 	if err := a.game.ClearShaders(); err != nil {
 		a.fail(err.Error())
 		return
 	}
-	a.problem.Set(nil)
-	a.notice.Set(locales.RepairShadersDone())
+	a.repaired.Set(repairShaders)
 }
 
 func (a *App) explain(err error) *problem {
-	log := func(text string) *problem {
-		return &problem{text, locales.OpenLog(), func() { a.host.OpenPath(a.game.LogPath()) }}
-	}
+	log := func(text string) *problem { return a.withLog(text, a.game.LogPath()) }
 	var space *game.SpaceError
 	switch {
 	case errors.As(err, &space):
@@ -309,6 +413,8 @@ func (a *App) explain(err error) *problem {
 		}}
 	case errors.Is(err, game.ErrNoCompiler):
 		return &problem{text: locales.ErrorCompilerLinux()}
+	case errors.Is(err, game.ErrNoSDL):
+		return &problem{text: locales.ErrorSdl()}
 	case errors.Is(err, game.ErrUnsupportedAPK):
 		return &problem{text: locales.ErrorApk()}
 	case errors.Is(err, game.ErrContent):

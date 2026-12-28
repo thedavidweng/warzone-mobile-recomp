@@ -46,28 +46,16 @@ func (msgs Messages) AppName() string {
 	return Catalog.Format(msgs.locale, "appName", nil)
 }
 
-// SetupTitle says "Set up the game"
+// SetupTitle says "Install the game"
 // in the language the app shows.
 func SetupTitle() string {
 	return Catalog.Say("setupTitle", nil)
 }
 
-// SetupTitle says "Set up the game"
+// SetupTitle says "Install the game"
 // in the language of msgs.
 func (msgs Messages) SetupTitle() string {
 	return Catalog.Format(msgs.locale, "setupTitle", nil)
-}
-
-// SetupIntro says "The launcher turns your own copy of Warzone Mobile 4.5.2 into a program for this computer."
-// in the language the app shows.
-func SetupIntro() string {
-	return Catalog.Say("setupIntro", nil)
-}
-
-// SetupIntro says "The launcher turns your own copy of Warzone Mobile 4.5.2 into a program for this computer."
-// in the language of msgs.
-func (msgs Messages) SetupIntro() string {
-	return Catalog.Format(msgs.locale, "setupIntro", nil)
 }
 
 // FileLabel says "Game file"
@@ -82,49 +70,61 @@ func (msgs Messages) FileLabel() string {
 	return Catalog.Format(msgs.locale, "fileLabel", nil)
 }
 
-// FileHint says "Drop your .apkm, .apks, .xapk or .apk here"
+// FileHint says "Drop your Warzone Mobile 4.5.2 package here"
 // in the language the app shows.
 func FileHint() string {
 	return Catalog.Say("fileHint", nil)
 }
 
-// FileHint says "Drop your .apkm, .apks, .xapk or .apk here"
+// FileHint says "Drop your Warzone Mobile 4.5.2 package here"
 // in the language of msgs.
 func (msgs Messages) FileHint() string {
 	return Catalog.Format(msgs.locale, "fileHint", nil)
 }
 
-// FileInvalid says "That is not an Android game file. Choose an .apkm, .apks, .xapk or .apk."
+// FilePackage says "Your Warzone Mobile 4.5.2 package"
+// in the language the app shows.
+func FilePackage() string {
+	return Catalog.Say("filePackage", nil)
+}
+
+// FilePackage says "Your Warzone Mobile 4.5.2 package"
+// in the language of msgs.
+func (msgs Messages) FilePackage() string {
+	return Catalog.Format(msgs.locale, "filePackage", nil)
+}
+
+// FileInvalid says "This is not an Android package. Choose an .apkm, .apks, .xapk or .apk file."
 // in the language the app shows.
 func FileInvalid() string {
 	return Catalog.Say("fileInvalid", nil)
 }
 
-// FileInvalid says "That is not an Android game file. Choose an .apkm, .apks, .xapk or .apk."
+// FileInvalid says "This is not an Android package. Choose an .apkm, .apks, .xapk or .apk file."
 // in the language of msgs.
 func (msgs Messages) FileInvalid() string {
 	return Catalog.Format(msgs.locale, "fileInvalid", nil)
 }
 
-// FolderLabel says "Install in"
+// FolderLabel says "Location"
 // in the language the app shows.
 func FolderLabel() string {
 	return Catalog.Say("folderLabel", nil)
 }
 
-// FolderLabel says "Install in"
+// FolderLabel says "Location"
 // in the language of msgs.
 func (msgs Messages) FolderLabel() string {
 	return Catalog.Format(msgs.locale, "folderLabel", nil)
 }
 
-// FolderReadOnly says "The launcher cannot write to that folder. Choose another one."
+// FolderReadOnly says "The launcher cannot write to this folder. Choose another one."
 // in the language the app shows.
 func FolderReadOnly() string {
 	return Catalog.Say("folderReadOnly", nil)
 }
 
-// FolderReadOnly says "The launcher cannot write to that folder. Choose another one."
+// FolderReadOnly says "The launcher cannot write to this folder. Choose another one."
 // in the language of msgs.
 func (msgs Messages) FolderReadOnly() string {
 	return Catalog.Format(msgs.locale, "folderReadOnly", nil)
@@ -142,25 +142,25 @@ func (msgs Messages) FolderNtfs() string {
 	return Catalog.Format(msgs.locale, "folderNtfs", nil)
 }
 
-// DriveWarning says "This drive uses {format}, which is not recommended. The game can take much more space there, or not work. {best} is t…"
+// DriveWarning says "{format} drives are not recommended: the game can take much more space or not run. {best} is best."
 // in the language the app shows.
 func DriveWarning(format string, best string) string {
 	return Catalog.Say("driveWarning", map[string]any{"format": format, "best": best})
 }
 
-// DriveWarning says "This drive uses {format}, which is not recommended. The game can take much more space there, or not work. {best} is t…"
+// DriveWarning says "{format} drives are not recommended: the game can take much more space or not run. {best} is best."
 // in the language of msgs.
 func (msgs Messages) DriveWarning(format string, best string) string {
 	return Catalog.Format(msgs.locale, "driveWarning", map[string]any{"format": format, "best": best})
 }
 
-// ContentLabel says "Game content"
+// ContentLabel says "Content"
 // in the language the app shows.
 func ContentLabel() string {
 	return Catalog.Say("contentLabel", nil)
 }
 
-// ContentLabel says "Game content"
+// ContentLabel says "Content"
 // in the language of msgs.
 func (msgs Messages) ContentLabel() string {
 	return Catalog.Format(msgs.locale, "contentLabel", nil)
@@ -178,16 +178,40 @@ func (msgs Messages) ContentDownload() string {
 	return Catalog.Format(msgs.locale, "contentDownload", nil)
 }
 
-// DownloadsLabel says "Downloads"
+// ContentUse says "Use a copy…"
 // in the language the app shows.
-func DownloadsLabel() string {
-	return Catalog.Say("downloadsLabel", nil)
+func ContentUse() string {
+	return Catalog.Say("contentUse", nil)
 }
 
-// DownloadsLabel says "Downloads"
+// ContentUse says "Use a copy…"
 // in the language of msgs.
-func (msgs Messages) DownloadsLabel() string {
-	return Catalog.Format(msgs.locale, "downloadsLabel", nil)
+func (msgs Messages) ContentUse() string {
+	return Catalog.Format(msgs.locale, "contentUse", nil)
+}
+
+// ContentInvalid says "This folder has no game content. Choose the one that contains shard_cache."
+// in the language the app shows.
+func ContentInvalid() string {
+	return Catalog.Say("contentInvalid", nil)
+}
+
+// ContentInvalid says "This folder has no game content. Choose the one that contains shard_cache."
+// in the language of msgs.
+func (msgs Messages) ContentInvalid() string {
+	return Catalog.Format(msgs.locale, "contentInvalid", nil)
+}
+
+// ContentReset says "Download instead"
+// in the language the app shows.
+func ContentReset() string {
+	return Catalog.Say("contentReset", nil)
+}
+
+// ContentReset says "Download instead"
+// in the language of msgs.
+func (msgs Messages) ContentReset() string {
+	return Catalog.Format(msgs.locale, "contentReset", nil)
 }
 
 // PartRequired says "Lobby, multiplayer and Rebirth Island"
@@ -238,100 +262,16 @@ func (msgs Messages) PartSkins() string {
 	return Catalog.Format(msgs.locale, "partSkins", nil)
 }
 
-// DownloadsHint says "Textures and skins you leave out are downloaded when the game first shows them."
+// PartLater says "While playing"
 // in the language the app shows.
-func DownloadsHint() string {
-	return Catalog.Say("downloadsHint", nil)
+func PartLater() string {
+	return Catalog.Say("partLater", nil)
 }
 
-// DownloadsHint says "Textures and skins you leave out are downloaded when the game first shows them."
+// PartLater says "While playing"
 // in the language of msgs.
-func (msgs Messages) DownloadsHint() string {
-	return Catalog.Format(msgs.locale, "downloadsHint", nil)
-}
-
-// MissingTitle says "Not downloaded"
-// in the language the app shows.
-func MissingTitle() string {
-	return Catalog.Say("missingTitle", nil)
-}
-
-// MissingTitle says "Not downloaded"
-// in the language of msgs.
-func (msgs Messages) MissingTitle() string {
-	return Catalog.Format(msgs.locale, "missingTitle", nil)
-}
-
-// Download says "Download"
-// in the language the app shows.
-func Download() string {
-	return Catalog.Say("download", nil)
-}
-
-// Download says "Download"
-// in the language of msgs.
-func (msgs Messages) Download() string {
-	return Catalog.Format(msgs.locale, "download", nil)
-}
-
-// DownloadingTitle says "Downloading"
-// in the language the app shows.
-func DownloadingTitle() string {
-	return Catalog.Say("downloadingTitle", nil)
-}
-
-// DownloadingTitle says "Downloading"
-// in the language of msgs.
-func (msgs Messages) DownloadingTitle() string {
-	return Catalog.Format(msgs.locale, "downloadingTitle", nil)
-}
-
-// DownloadDone says "Download complete."
-// in the language the app shows.
-func DownloadDone() string {
-	return Catalog.Say("downloadDone", nil)
-}
-
-// DownloadDone says "Download complete."
-// in the language of msgs.
-func (msgs Messages) DownloadDone() string {
-	return Catalog.Format(msgs.locale, "downloadDone", nil)
-}
-
-// ContentUse says "Use a copy…"
-// in the language the app shows.
-func ContentUse() string {
-	return Catalog.Say("contentUse", nil)
-}
-
-// ContentUse says "Use a copy…"
-// in the language of msgs.
-func (msgs Messages) ContentUse() string {
-	return Catalog.Format(msgs.locale, "contentUse", nil)
-}
-
-// ContentInvalid says "That folder has no game content. Choose the one that contains shard_cache."
-// in the language the app shows.
-func ContentInvalid() string {
-	return Catalog.Say("contentInvalid", nil)
-}
-
-// ContentInvalid says "That folder has no game content. Choose the one that contains shard_cache."
-// in the language of msgs.
-func (msgs Messages) ContentInvalid() string {
-	return Catalog.Format(msgs.locale, "contentInvalid", nil)
-}
-
-// ContentReset says "Download instead"
-// in the language the app shows.
-func ContentReset() string {
-	return Catalog.Say("contentReset", nil)
-}
-
-// ContentReset says "Download instead"
-// in the language of msgs.
-func (msgs Messages) ContentReset() string {
-	return Catalog.Format(msgs.locale, "contentReset", nil)
+func (msgs Messages) PartLater() string {
+	return Catalog.Format(msgs.locale, "partLater", nil)
 }
 
 // Choose says "Choose…"
@@ -370,37 +310,253 @@ func (msgs Messages) Install() string {
 	return Catalog.Format(msgs.locale, "install", nil)
 }
 
-// Resume says "Continue installing"
+// Resume says "Continue"
 // in the language the app shows.
 func Resume() string {
 	return Catalog.Say("resume", nil)
 }
 
-// Resume says "Continue installing"
+// Resume says "Continue"
 // in the language of msgs.
 func (msgs Messages) Resume() string {
 	return Catalog.Format(msgs.locale, "resume", nil)
 }
 
-// SpaceNote says "Needs {size} of free space."
+// SpaceNote says "Needs {size} of free space"
 // in the language the app shows.
 func SpaceNote(size string) string {
 	return Catalog.Say("spaceNote", map[string]any{"size": size})
 }
 
-// SpaceNote says "Needs {size} of free space."
+// SpaceNote says "Needs {size} of free space"
 // in the language of msgs.
 func (msgs Messages) SpaceNote(size string) string {
 	return Catalog.Format(msgs.locale, "spaceNote", map[string]any{"size": size})
 }
 
-// WorkingTitle says "Installing"
+// FileTitle says "Choose the game file"
+// in the language the app shows.
+func FileTitle() string {
+	return Catalog.Say("fileTitle", nil)
+}
+
+// FileTitle says "Choose the game file"
+// in the language of msgs.
+func (msgs Messages) FileTitle() string {
+	return Catalog.Format(msgs.locale, "fileTitle", nil)
+}
+
+// FolderTitle says "Choose a folder"
+// in the language the app shows.
+func FolderTitle() string {
+	return Catalog.Say("folderTitle", nil)
+}
+
+// FolderTitle says "Choose a folder"
+// in the language of msgs.
+func (msgs Messages) FolderTitle() string {
+	return Catalog.Format(msgs.locale, "folderTitle", nil)
+}
+
+// HomeFolder says "Home"
+// in the language the app shows.
+func HomeFolder() string {
+	return Catalog.Say("homeFolder", nil)
+}
+
+// HomeFolder says "Home"
+// in the language of msgs.
+func (msgs Messages) HomeFolder() string {
+	return Catalog.Format(msgs.locale, "homeFolder", nil)
+}
+
+// Downloads says "Downloads"
+// in the language the app shows.
+func Downloads() string {
+	return Catalog.Say("downloads", nil)
+}
+
+// Downloads says "Downloads"
+// in the language of msgs.
+func (msgs Messages) Downloads() string {
+	return Catalog.Format(msgs.locale, "downloads", nil)
+}
+
+// ParentFolder says "Parent folder"
+// in the language the app shows.
+func ParentFolder() string {
+	return Catalog.Say("parentFolder", nil)
+}
+
+// ParentFolder says "Parent folder"
+// in the language of msgs.
+func (msgs Messages) ParentFolder() string {
+	return Catalog.Format(msgs.locale, "parentFolder", nil)
+}
+
+// UseFolder says "Use this folder"
+// in the language the app shows.
+func UseFolder() string {
+	return Catalog.Say("useFolder", nil)
+}
+
+// UseFolder says "Use this folder"
+// in the language of msgs.
+func (msgs Messages) UseFolder() string {
+	return Catalog.Format(msgs.locale, "useFolder", nil)
+}
+
+// Cancel says "Cancel"
+// in the language the app shows.
+func Cancel() string {
+	return Catalog.Say("cancel", nil)
+}
+
+// Cancel says "Cancel"
+// in the language of msgs.
+func (msgs Messages) Cancel() string {
+	return Catalog.Format(msgs.locale, "cancel", nil)
+}
+
+// Home says "Home"
+// in the language the app shows.
+func Home() string {
+	return Catalog.Say("home", nil)
+}
+
+// Home says "Home"
+// in the language of msgs.
+func (msgs Messages) Home() string {
+	return Catalog.Format(msgs.locale, "home", nil)
+}
+
+// Repair says "Repair"
+// in the language the app shows.
+func Repair() string {
+	return Catalog.Say("repair", nil)
+}
+
+// Repair says "Repair"
+// in the language of msgs.
+func (msgs Messages) Repair() string {
+	return Catalog.Format(msgs.locale, "repair", nil)
+}
+
+// Play says "Play"
+// in the language the app shows.
+func Play() string {
+	return Catalog.Say("play", nil)
+}
+
+// Play says "Play"
+// in the language of msgs.
+func (msgs Messages) Play() string {
+	return Catalog.Format(msgs.locale, "play", nil)
+}
+
+// MenuHint says "Press F10 in the lobby to choose a map and mode"
+// in the language the app shows.
+func MenuHint() string {
+	return Catalog.Say("menuHint", nil)
+}
+
+// MenuHint says "Press F10 in the lobby to choose a map and mode"
+// in the language of msgs.
+func (msgs Messages) MenuHint() string {
+	return Catalog.Format(msgs.locale, "menuHint", nil)
+}
+
+// MenuHintPad says "Press View and Menu together in the lobby to choose a map and mode"
+// in the language the app shows.
+func MenuHintPad() string {
+	return Catalog.Say("menuHintPad", nil)
+}
+
+// MenuHintPad says "Press View and Menu together in the lobby to choose a map and mode"
+// in the language of msgs.
+func (msgs Messages) MenuHintPad() string {
+	return Catalog.Format(msgs.locale, "menuHintPad", nil)
+}
+
+// ShaderNote says "The first match on each map stutters"
+// in the language the app shows.
+func ShaderNote() string {
+	return Catalog.Say("shaderNote", nil)
+}
+
+// ShaderNote says "The first match on each map stutters"
+// in the language of msgs.
+func (msgs Messages) ShaderNote() string {
+	return Catalog.Format(msgs.locale, "shaderNote", nil)
+}
+
+// UpdateGame says "Update the game"
+// in the language the app shows.
+func UpdateGame() string {
+	return Catalog.Say("updateGame", nil)
+}
+
+// UpdateGame says "Update the game"
+// in the language of msgs.
+func (msgs Messages) UpdateGame() string {
+	return Catalog.Format(msgs.locale, "updateGame", nil)
+}
+
+// UpdateNote says "Your settings and saves stay"
+// in the language the app shows.
+func UpdateNote() string {
+	return Catalog.Say("updateNote", nil)
+}
+
+// UpdateNote says "Your settings and saves stay"
+// in the language of msgs.
+func (msgs Messages) UpdateNote() string {
+	return Catalog.Format(msgs.locale, "updateNote", nil)
+}
+
+// Installed says "Installed"
+// in the language the app shows.
+func Installed() string {
+	return Catalog.Say("installed", nil)
+}
+
+// Installed says "Installed"
+// in the language of msgs.
+func (msgs Messages) Installed() string {
+	return Catalog.Format(msgs.locale, "installed", nil)
+}
+
+// Download says "Download"
+// in the language the app shows.
+func Download() string {
+	return Catalog.Say("download", nil)
+}
+
+// Download says "Download"
+// in the language of msgs.
+func (msgs Messages) Download() string {
+	return Catalog.Format(msgs.locale, "download", nil)
+}
+
+// PlayingTitle says "The game is running"
+// in the language the app shows.
+func PlayingTitle() string {
+	return Catalog.Say("playingTitle", nil)
+}
+
+// PlayingTitle says "The game is running"
+// in the language of msgs.
+func (msgs Messages) PlayingTitle() string {
+	return Catalog.Format(msgs.locale, "playingTitle", nil)
+}
+
+// WorkingTitle says "Installing the game"
 // in the language the app shows.
 func WorkingTitle() string {
 	return Catalog.Say("workingTitle", nil)
 }
 
-// WorkingTitle says "Installing"
+// WorkingTitle says "Installing the game"
 // in the language of msgs.
 func (msgs Messages) WorkingTitle() string {
 	return Catalog.Format(msgs.locale, "workingTitle", nil)
@@ -418,61 +574,97 @@ func (msgs Messages) UpdatingTitle() string {
 	return Catalog.Format(msgs.locale, "updatingTitle", nil)
 }
 
-// RepairingTitle says "Repairing"
+// CheckingTitle says "Checking the game content"
 // in the language the app shows.
-func RepairingTitle() string {
-	return Catalog.Say("repairingTitle", nil)
+func CheckingTitle() string {
+	return Catalog.Say("checkingTitle", nil)
 }
 
-// RepairingTitle says "Repairing"
+// CheckingTitle says "Checking the game content"
 // in the language of msgs.
-func (msgs Messages) RepairingTitle() string {
-	return Catalog.Format(msgs.locale, "repairingTitle", nil)
+func (msgs Messages) CheckingTitle() string {
+	return Catalog.Format(msgs.locale, "checkingTitle", nil)
 }
 
-// WorkingIntro says "You can stop at any time and continue later. Building uses most of the processor."
+// RebuildingTitle says "Rebuilding the game"
 // in the language the app shows.
-func WorkingIntro() string {
-	return Catalog.Say("workingIntro", nil)
+func RebuildingTitle() string {
+	return Catalog.Say("rebuildingTitle", nil)
 }
 
-// WorkingIntro says "You can stop at any time and continue later. Building uses most of the processor."
+// RebuildingTitle says "Rebuilding the game"
 // in the language of msgs.
-func (msgs Messages) WorkingIntro() string {
-	return Catalog.Format(msgs.locale, "workingIntro", nil)
+func (msgs Messages) RebuildingTitle() string {
+	return Catalog.Format(msgs.locale, "rebuildingTitle", nil)
 }
 
-// StageTools says "Build tools"
+// DownloadingTitle says "Downloading: {part}"
+// in the language the app shows.
+func DownloadingTitle(part string) string {
+	return Catalog.Say("downloadingTitle", map[string]any{"part": part})
+}
+
+// DownloadingTitle says "Downloading: {part}"
+// in the language of msgs.
+func (msgs Messages) DownloadingTitle(part string) string {
+	return Catalog.Format(msgs.locale, "downloadingTitle", map[string]any{"part": part})
+}
+
+// LauncherTitle says "Updating the launcher"
+// in the language the app shows.
+func LauncherTitle() string {
+	return Catalog.Say("launcherTitle", nil)
+}
+
+// LauncherTitle says "Updating the launcher"
+// in the language of msgs.
+func (msgs Messages) LauncherTitle() string {
+	return Catalog.Format(msgs.locale, "launcherTitle", nil)
+}
+
+// StageTools says "Prepare tools"
 // in the language the app shows.
 func StageTools() string {
 	return Catalog.Say("stageTools", nil)
 }
 
-// StageTools says "Build tools"
+// StageTools says "Prepare tools"
 // in the language of msgs.
 func (msgs Messages) StageTools() string {
 	return Catalog.Format(msgs.locale, "stageTools", nil)
 }
 
-// StageContent says "Game content"
+// StageContent says "Download content"
 // in the language the app shows.
 func StageContent() string {
 	return Catalog.Say("stageContent", nil)
 }
 
-// StageContent says "Game content"
+// StageContent says "Download content"
 // in the language of msgs.
 func (msgs Messages) StageContent() string {
 	return Catalog.Format(msgs.locale, "stageContent", nil)
 }
 
-// StageTranslate says "Translate the game"
+// StageCheck says "Check content"
+// in the language the app shows.
+func StageCheck() string {
+	return Catalog.Say("stageCheck", nil)
+}
+
+// StageCheck says "Check content"
+// in the language of msgs.
+func (msgs Messages) StageCheck() string {
+	return Catalog.Format(msgs.locale, "stageCheck", nil)
+}
+
+// StageTranslate says "Translate code"
 // in the language the app shows.
 func StageTranslate() string {
 	return Catalog.Say("stageTranslate", nil)
 }
 
-// StageTranslate says "Translate the game"
+// StageTranslate says "Translate code"
 // in the language of msgs.
 func (msgs Messages) StageTranslate() string {
 	return Catalog.Format(msgs.locale, "stageTranslate", nil)
@@ -488,6 +680,18 @@ func StageCompile() string {
 // in the language of msgs.
 func (msgs Messages) StageCompile() string {
 	return Catalog.Format(msgs.locale, "stageCompile", nil)
+}
+
+// StageLauncher says "Download the update"
+// in the language the app shows.
+func StageLauncher() string {
+	return Catalog.Say("stageLauncher", nil)
+}
+
+// StageLauncher says "Download the update"
+// in the language of msgs.
+func (msgs Messages) StageLauncher() string {
+	return Catalog.Format(msgs.locale, "stageLauncher", nil)
 }
 
 // ProgressBytes says "{done} of {total}"
@@ -526,6 +730,30 @@ func (msgs Messages) StepVerify() string {
 	return Catalog.Format(msgs.locale, "stepVerify", nil)
 }
 
+// BuildNote says "Compiling uses most of the processor"
+// in the language the app shows.
+func BuildNote() string {
+	return Catalog.Say("buildNote", nil)
+}
+
+// BuildNote says "Compiling uses most of the processor"
+// in the language of msgs.
+func (msgs Messages) BuildNote() string {
+	return Catalog.Format(msgs.locale, "buildNote", nil)
+}
+
+// Pause says "Pause"
+// in the language the app shows.
+func Pause() string {
+	return Catalog.Say("pause", nil)
+}
+
+// Pause says "Pause"
+// in the language of msgs.
+func (msgs Messages) Pause() string {
+	return Catalog.Format(msgs.locale, "pause", nil)
+}
+
 // Stop says "Stop"
 // in the language the app shows.
 func Stop() string {
@@ -550,256 +778,160 @@ func (msgs Messages) Stopping() string {
 	return Catalog.Format(msgs.locale, "stopping", nil)
 }
 
-// ReadyTitle says "Ready to play"
-// in the language the app shows.
-func ReadyTitle() string {
-	return Catalog.Say("readyTitle", nil)
-}
-
-// ReadyTitle says "Ready to play"
-// in the language of msgs.
-func (msgs Messages) ReadyTitle() string {
-	return Catalog.Format(msgs.locale, "readyTitle", nil)
-}
-
-// ReadyIntro says "Press F10 in the lobby to choose a map and mode."
-// in the language the app shows.
-func ReadyIntro() string {
-	return Catalog.Say("readyIntro", nil)
-}
-
-// ReadyIntro says "Press F10 in the lobby to choose a map and mode."
-// in the language of msgs.
-func (msgs Messages) ReadyIntro() string {
-	return Catalog.Format(msgs.locale, "readyIntro", nil)
-}
-
-// ShaderNote says "The first match on each map is slow while its graphics are prepared."
-// in the language the app shows.
-func ShaderNote() string {
-	return Catalog.Say("shaderNote", nil)
-}
-
-// ShaderNote says "The first match on each map is slow while its graphics are prepared."
-// in the language of msgs.
-func (msgs Messages) ShaderNote() string {
-	return Catalog.Format(msgs.locale, "shaderNote", nil)
-}
-
-// OutdatedTitle says "Game update available"
-// in the language the app shows.
-func OutdatedTitle() string {
-	return Catalog.Say("outdatedTitle", nil)
-}
-
-// OutdatedTitle says "Game update available"
-// in the language of msgs.
-func (msgs Messages) OutdatedTitle() string {
-	return Catalog.Format(msgs.locale, "outdatedTitle", nil)
-}
-
-// OutdatedIntro says "This launcher contains a newer version of the game code. Your settings and saves stay."
-// in the language the app shows.
-func OutdatedIntro() string {
-	return Catalog.Say("outdatedIntro", nil)
-}
-
-// OutdatedIntro says "This launcher contains a newer version of the game code. Your settings and saves stay."
-// in the language of msgs.
-func (msgs Messages) OutdatedIntro() string {
-	return Catalog.Format(msgs.locale, "outdatedIntro", nil)
-}
-
-// UpdateGame says "Update the game"
-// in the language the app shows.
-func UpdateGame() string {
-	return Catalog.Say("updateGame", nil)
-}
-
-// UpdateGame says "Update the game"
-// in the language of msgs.
-func (msgs Messages) UpdateGame() string {
-	return Catalog.Format(msgs.locale, "updateGame", nil)
-}
-
-// PlayingTitle says "The game is running"
-// in the language the app shows.
-func PlayingTitle() string {
-	return Catalog.Say("playingTitle", nil)
-}
-
-// PlayingTitle says "The game is running"
-// in the language of msgs.
-func (msgs Messages) PlayingTitle() string {
-	return Catalog.Format(msgs.locale, "playingTitle", nil)
-}
-
-// PlayingIntro says "The launcher comes back when you close the game."
-// in the language the app shows.
-func PlayingIntro() string {
-	return Catalog.Say("playingIntro", nil)
-}
-
-// PlayingIntro says "The launcher comes back when you close the game."
-// in the language of msgs.
-func (msgs Messages) PlayingIntro() string {
-	return Catalog.Format(msgs.locale, "playingIntro", nil)
-}
-
-// Play says "Play"
-// in the language the app shows.
-func Play() string {
-	return Catalog.Say("play", nil)
-}
-
-// Play says "Play"
-// in the language of msgs.
-func (msgs Messages) Play() string {
-	return Catalog.Format(msgs.locale, "play", nil)
-}
-
-// RepairTitle says "Something not working?"
+// RepairTitle says "Repair the game"
 // in the language the app shows.
 func RepairTitle() string {
 	return Catalog.Say("repairTitle", nil)
 }
 
-// RepairTitle says "Something not working?"
+// RepairTitle says "Repair the game"
 // in the language of msgs.
 func (msgs Messages) RepairTitle() string {
 	return Catalog.Format(msgs.locale, "repairTitle", nil)
 }
 
-// RepairContent says "Check game content"
+// RepairContentFor says "Maps do not load"
 // in the language the app shows.
-func RepairContent() string {
-	return Catalog.Say("repairContent", nil)
+func RepairContentFor() string {
+	return Catalog.Say("repairContentFor", nil)
 }
 
-// RepairContent says "Check game content"
+// RepairContentFor says "Maps do not load"
 // in the language of msgs.
-func (msgs Messages) RepairContent() string {
-	return Catalog.Format(msgs.locale, "repairContent", nil)
+func (msgs Messages) RepairContentFor() string {
+	return Catalog.Format(msgs.locale, "repairContentFor", nil)
 }
 
-// RepairContentHint says "For maps that do not load. Downloads damaged files again."
+// RepairContentHint says "Finds damaged files and downloads them again"
 // in the language the app shows.
 func RepairContentHint() string {
 	return Catalog.Say("repairContentHint", nil)
 }
 
-// RepairContentHint says "For maps that do not load. Downloads damaged files again."
+// RepairContentHint says "Finds damaged files and downloads them again"
 // in the language of msgs.
 func (msgs Messages) RepairContentHint() string {
 	return Catalog.Format(msgs.locale, "repairContentHint", nil)
 }
 
-// RepairShaders says "Clear prepared graphics"
+// RepairContent says "Check content"
 // in the language the app shows.
-func RepairShaders() string {
-	return Catalog.Say("repairShaders", nil)
+func RepairContent() string {
+	return Catalog.Say("repairContent", nil)
 }
 
-// RepairShaders says "Clear prepared graphics"
+// RepairContent says "Check content"
 // in the language of msgs.
-func (msgs Messages) RepairShaders() string {
-	return Catalog.Format(msgs.locale, "repairShaders", nil)
+func (msgs Messages) RepairContent() string {
+	return Catalog.Format(msgs.locale, "repairContent", nil)
 }
 
-// RepairShadersHint says "For wrong colors or flickering. The next matches start slowly again."
-// in the language the app shows.
-func RepairShadersHint() string {
-	return Catalog.Say("repairShadersHint", nil)
-}
-
-// RepairShadersHint says "For wrong colors or flickering. The next matches start slowly again."
-// in the language of msgs.
-func (msgs Messages) RepairShadersHint() string {
-	return Catalog.Format(msgs.locale, "repairShadersHint", nil)
-}
-
-// RepairRebuild says "Build again"
-// in the language the app shows.
-func RepairRebuild() string {
-	return Catalog.Say("repairRebuild", nil)
-}
-
-// RepairRebuild says "Build again"
-// in the language of msgs.
-func (msgs Messages) RepairRebuild() string {
-	return Catalog.Format(msgs.locale, "repairRebuild", nil)
-}
-
-// RepairRebuildHint says "For a game that does not start. Takes as long as the first build."
-// in the language the app shows.
-func RepairRebuildHint() string {
-	return Catalog.Say("repairRebuildHint", nil)
-}
-
-// RepairRebuildHint says "For a game that does not start. Takes as long as the first build."
-// in the language of msgs.
-func (msgs Messages) RepairRebuildHint() string {
-	return Catalog.Format(msgs.locale, "repairRebuildHint", nil)
-}
-
-// RepairShadersDone says "Prepared graphics cleared."
-// in the language the app shows.
-func RepairShadersDone() string {
-	return Catalog.Say("repairShadersDone", nil)
-}
-
-// RepairShadersDone says "Prepared graphics cleared."
-// in the language of msgs.
-func (msgs Messages) RepairShadersDone() string {
-	return Catalog.Format(msgs.locale, "repairShadersDone", nil)
-}
-
-// RepairContentDone says "Game content is complete."
+// RepairContentDone says "The game content is complete"
 // in the language the app shows.
 func RepairContentDone() string {
 	return Catalog.Say("repairContentDone", nil)
 }
 
-// RepairContentDone says "Game content is complete."
+// RepairContentDone says "The game content is complete"
 // in the language of msgs.
 func (msgs Messages) RepairContentDone() string {
 	return Catalog.Format(msgs.locale, "repairContentDone", nil)
 }
 
-// RebuildAsk says "Build the game again?"
+// RepairShadersFor says "Wrong colors or flickering"
+// in the language the app shows.
+func RepairShadersFor() string {
+	return Catalog.Say("repairShadersFor", nil)
+}
+
+// RepairShadersFor says "Wrong colors or flickering"
+// in the language of msgs.
+func (msgs Messages) RepairShadersFor() string {
+	return Catalog.Format(msgs.locale, "repairShadersFor", nil)
+}
+
+// RepairShadersHint says "The first match on each map stutters again"
+// in the language the app shows.
+func RepairShadersHint() string {
+	return Catalog.Say("repairShadersHint", nil)
+}
+
+// RepairShadersHint says "The first match on each map stutters again"
+// in the language of msgs.
+func (msgs Messages) RepairShadersHint() string {
+	return Catalog.Format(msgs.locale, "repairShadersHint", nil)
+}
+
+// RepairShaders says "Clear graphics"
+// in the language the app shows.
+func RepairShaders() string {
+	return Catalog.Say("repairShaders", nil)
+}
+
+// RepairShaders says "Clear graphics"
+// in the language of msgs.
+func (msgs Messages) RepairShaders() string {
+	return Catalog.Format(msgs.locale, "repairShaders", nil)
+}
+
+// RepairShadersDone says "Graphics cache cleared"
+// in the language the app shows.
+func RepairShadersDone() string {
+	return Catalog.Say("repairShadersDone", nil)
+}
+
+// RepairShadersDone says "Graphics cache cleared"
+// in the language of msgs.
+func (msgs Messages) RepairShadersDone() string {
+	return Catalog.Format(msgs.locale, "repairShadersDone", nil)
+}
+
+// RepairRebuildFor says "The game does not start"
+// in the language the app shows.
+func RepairRebuildFor() string {
+	return Catalog.Say("repairRebuildFor", nil)
+}
+
+// RepairRebuildFor says "The game does not start"
+// in the language of msgs.
+func (msgs Messages) RepairRebuildFor() string {
+	return Catalog.Format(msgs.locale, "repairRebuildFor", nil)
+}
+
+// RepairRebuildHint says "Takes as long as the first build"
+// in the language the app shows.
+func RepairRebuildHint() string {
+	return Catalog.Say("repairRebuildHint", nil)
+}
+
+// RepairRebuildHint says "Takes as long as the first build"
+// in the language of msgs.
+func (msgs Messages) RepairRebuildHint() string {
+	return Catalog.Format(msgs.locale, "repairRebuildHint", nil)
+}
+
+// RepairRebuild says "Rebuild"
+// in the language the app shows.
+func RepairRebuild() string {
+	return Catalog.Say("repairRebuild", nil)
+}
+
+// RepairRebuild says "Rebuild"
+// in the language of msgs.
+func (msgs Messages) RepairRebuild() string {
+	return Catalog.Format(msgs.locale, "repairRebuild", nil)
+}
+
+// RebuildAsk says "You cannot play meanwhile. Settings and saves are kept."
 // in the language the app shows.
 func RebuildAsk() string {
 	return Catalog.Say("rebuildAsk", nil)
 }
 
-// RebuildAsk says "Build the game again?"
+// RebuildAsk says "You cannot play meanwhile. Settings and saves are kept."
 // in the language of msgs.
 func (msgs Messages) RebuildAsk() string {
 	return Catalog.Format(msgs.locale, "rebuildAsk", nil)
-}
-
-// RebuildAskDetail says "You cannot play until it is finished. Your settings and saves stay."
-// in the language the app shows.
-func RebuildAskDetail() string {
-	return Catalog.Say("rebuildAskDetail", nil)
-}
-
-// RebuildAskDetail says "You cannot play until it is finished. Your settings and saves stay."
-// in the language of msgs.
-func (msgs Messages) RebuildAskDetail() string {
-	return Catalog.Format(msgs.locale, "rebuildAskDetail", nil)
-}
-
-// Cancel says "Cancel"
-// in the language the app shows.
-func Cancel() string {
-	return Catalog.Say("cancel", nil)
-}
-
-// Cancel says "Cancel"
-// in the language of msgs.
-func (msgs Messages) Cancel() string {
-	return Catalog.Format(msgs.locale, "cancel", nil)
 }
 
 // OpenFolder says "Open folder"
@@ -826,25 +958,37 @@ func (msgs Messages) OpenLog() string {
 	return Catalog.Format(msgs.locale, "openLog", nil)
 }
 
-// CheckUpdates says "Check for Updates…"
+// CheckUpdates says "Check for updates…"
 // in the language the app shows.
 func CheckUpdates() string {
 	return Catalog.Say("checkUpdates", nil)
 }
 
-// CheckUpdates says "Check for Updates…"
+// CheckUpdates says "Check for updates…"
 // in the language of msgs.
 func (msgs Messages) CheckUpdates() string {
 	return Catalog.Format(msgs.locale, "checkUpdates", nil)
 }
 
-// ErrorCompiler says "Apple's command line tools are needed to build the game. Install them, then continue."
+// UpToDate says "Up to date"
+// in the language the app shows.
+func UpToDate() string {
+	return Catalog.Say("upToDate", nil)
+}
+
+// UpToDate says "Up to date"
+// in the language of msgs.
+func (msgs Messages) UpToDate() string {
+	return Catalog.Format(msgs.locale, "upToDate", nil)
+}
+
+// ErrorCompiler says "Compiling needs Apple's command line tools. Install them, then continue."
 // in the language the app shows.
 func ErrorCompiler() string {
 	return Catalog.Say("errorCompiler", nil)
 }
 
-// ErrorCompiler says "Apple's command line tools are needed to build the game. Install them, then continue."
+// ErrorCompiler says "Compiling needs Apple's command line tools. Install them, then continue."
 // in the language of msgs.
 func (msgs Messages) ErrorCompiler() string {
 	return Catalog.Format(msgs.locale, "errorCompiler", nil)
@@ -860,6 +1004,18 @@ func ErrorCompilerLinux() string {
 // in the language of msgs.
 func (msgs Messages) ErrorCompilerLinux() string {
 	return Catalog.Format(msgs.locale, "errorCompilerLinux", nil)
+}
+
+// ErrorSdl says "Install SDL2 with your package manager, then continue."
+// in the language the app shows.
+func ErrorSdl() string {
+	return Catalog.Say("errorSdl", nil)
+}
+
+// ErrorSdl says "Install SDL2 with your package manager, then continue."
+// in the language of msgs.
+func (msgs Messages) ErrorSdl() string {
+	return Catalog.Format(msgs.locale, "errorSdl", nil)
 }
 
 // InstallCompiler says "Install tools"
@@ -898,37 +1054,37 @@ func (msgs Messages) ErrorContent() string {
 	return Catalog.Format(msgs.locale, "errorContent", nil)
 }
 
-// ErrorSpace says "{need} of free space is needed, but only {free} is left. Choose another place or free some space."
+// ErrorSpace says "{need} of free space is needed, but only {free} is left. Change the location or free some space."
 // in the language the app shows.
 func ErrorSpace(need string, free string) string {
 	return Catalog.Say("errorSpace", map[string]any{"need": need, "free": free})
 }
 
-// ErrorSpace says "{need} of free space is needed, but only {free} is left. Choose another place or free some space."
+// ErrorSpace says "{need} of free space is needed, but only {free} is left. Change the location or free some space."
 // in the language of msgs.
 func (msgs Messages) ErrorSpace(need string, free string) string {
 	return Catalog.Format(msgs.locale, "errorSpace", map[string]any{"need": need, "free": free})
 }
 
-// ErrorBuild says "The game could not be built. The log says why."
+// ErrorBuild says "The game could not be compiled. The log says why."
 // in the language the app shows.
 func ErrorBuild() string {
 	return Catalog.Say("errorBuild", nil)
 }
 
-// ErrorBuild says "The game could not be built. The log says why."
+// ErrorBuild says "The game could not be compiled. The log says why."
 // in the language of msgs.
 func (msgs Messages) ErrorBuild() string {
 	return Catalog.Format(msgs.locale, "errorBuild", nil)
 }
 
-// ErrorCrash says "The game closed unexpectedly. The log says why."
+// ErrorCrash says "The game closed unexpectedly"
 // in the language the app shows.
 func ErrorCrash() string {
 	return Catalog.Say("errorCrash", nil)
 }
 
-// ErrorCrash says "The game closed unexpectedly. The log says why."
+// ErrorCrash says "The game closed unexpectedly"
 // in the language of msgs.
 func (msgs Messages) ErrorCrash() string {
 	return Catalog.Format(msgs.locale, "errorCrash", nil)
