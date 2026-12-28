@@ -1,6 +1,7 @@
 /* shims_sys.c - Linux/AArch64 system call emulation (used by libc syscall() and raw `svc #0`).
  * Numbers are the AArch64 Linux syscall numbers. Core returns -errno on failure. */
 #include "rt.h"
+#include "rt_random.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -136,7 +137,7 @@ static int64_t sys_core(Ctx *c, uint64_t nr, uint64_t a0, uint64_t a1, uint64_t 
     case 93: case 94: fflush(NULL); _Exit((int)a0);       /* exit / exit_group */
     case 98: { int w = ((int)a1 & 0x7f) == 0 || ((int)a1 & 0x7f) == 9; if (w) rt_wait_begin(c, "futex wait");
                int64_t r = do_futex(a0, (int)a1, (uint32_t)a2, a3); if (w) rt_wait_end(); return r; }
-    case 278: { uint8_t *p = HP(a0); for (uint64_t i = 0; i < a1; i++) p[i] = (uint8_t)(rand() ^ (rand() >> 8)); return (int64_t)a1; } /* getrandom */
+    case 278: rt_random_bytes(HP(a0), (size_t)a1); return (int64_t)a1;   /* getrandom */
     case 124: /* sched_yield */
 #ifdef _WIN32
         SwitchToThread();

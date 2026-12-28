@@ -165,6 +165,21 @@ double rt_cpu_percent(int k, int *ncores) {
     return pct;
 #endif
 }
+/* Several controllers (a handheld's built-in one and a second one beside it): the game gets the one that is used. pad_other
+ * says which one takes over from slot cur: another one was used for 0.15 s and cur was not. The wait is there because one
+ * controller can show up twice, by a remapper or Steam: those two always act together. Empty slots are asked once a second
+ * only, that call is slow. */
+static int pad_used(uint16_t b, const float *ax) { return b || fabsf(ax[0]) > 0.5f || fabsf(ax[1]) > 0.5f || fabsf(ax[2]) > 0.5f || fabsf(ax[3]) > 0.5f || ax[4] > 0.5f || ax[5] > 0.5f; }
+static int pad_other(int cur, int cur_used, double t) {
+    static int there[4], cand = -1; static double look, since; int scan = t >= look; if (scan) look = t + 1.0; there[cur] = 1;
+    int now = -1; uint16_t b; float ax[6];
+    for (int s = 0; s < 4; s++) { if (s == cur || (!there[s] && !scan)) continue;
+        there[s] = rt_pad_read(s, &b, ax); if (there[s] && now < 0 && pad_used(b, ax)) now = s; }
+    if (cur_used || now < 0) { cand = -1; return -1; }
+    if (now != cand) { cand = now; since = t; return -1; }
+    if (t - since < 0.15) return -1;
+    cand = -1; return now;
+}
 void rt_mem_numbers(double *priv_mb, double *ws_mb) {
     *priv_mb = *ws_mb = 0;
 #ifdef _WIN32
@@ -379,7 +394,7 @@ static void stage4(Ctx *c) {
                     if (idx < 0) continue; px[idx] = e.x; py[idx] = e.y; act = 2; idx = 0;
                 } else {                                                 /* up / cancel */
                     if (idx < 0) continue; px[idx] = e.x; py[idx] = e.y;
-                    act = e.action == 3 ? 3 : nptr == 1 ? 1 : 6;         /* ACTION_CANCEL / ACTION_UP / ACTION_POINTER_UP */
+                    act = e.action == 3 && (nptr == 1 || e.id != 2) ? 3 : nptr == 1 ? 1 : 6;   /* ACTION_CANCEL (of every finger: not for the wheel's, 2) / ACTION_UP / ACTION_POINTER_UP */
                     if (act == 3) idx = 0;
                 }
                 rt_touch.action = act; rt_touch.idx = idx; rt_touch.nptr = nptr;
@@ -414,15 +429,19 @@ static void stage4(Ctx *c) {
                     static const int real[] = { 0, 1, 2, 3, 5 };
                     for (int k2 = 0; k2 < 5; k2++) if (rt_pad_read(real[k2], &b2, a2)) { slot = real[k2]; fprintf(stderr, "[pad] %s takes over from keyboard + mouse\n", slot == 5 ? "Switch Pro Controller" : "XInput controller"); break; }
                 }
+                uint16_t kb_b = 0;    /* the keyboard's own buttons */
                 uint16_t breal = 0;   /* the real controller's own buttons (View hold), without keyboard + mouse */
                 if (slot >= 0) {
-                    ok = rt_pad_read(slot, &b, ax); breal = b;
+                    ok = rt_pad_read(slot, &b, ax);
+                    if (ok && slot < 4) { int o = pad_other(slot, pad_used(b, ax), now_s());
+                        if (o >= 0) { fprintf(stderr, "[pad] controller %d is used now (was %d)\n", o, slot); fflush(stderr); slot = o; ok = rt_pad_read(slot, &b, ax); } }
+                    breal = b;
                     if (ok && slot != 4) { extern void rt_pad_real_activity(void);   /* the real pad was used: prompts show its buttons again */
                         if (breal || fabsf(ax[0]) > 0.3f || fabsf(ax[1]) > 0.3f || fabsf(ax[2]) > 0.3f || fabsf(ax[3]) > 0.3f || ax[4] > 0.3f || ax[5] > 0.3f) rt_pad_real_activity(); }
                     /* keyboard + mouse and a real controller (the Ally's built-in one, a Switch Pro, ...) act as ONE controller:
                      * the game only ever sees the controller, so its HUD stays the controller HUD and neither input is lost */
                     if (ok && slot != 4) { uint16_t kb = 0; float ka[6] = { 0 };
-                        if (rt_pad_read(4, &kb, ka)) { b |= kb; for (int a2 = 0; a2 < 6; a2++) if (fabsf(ka[a2]) > fabsf(ax[a2])) ax[a2] = ka[a2]; } }
+                        if (rt_pad_read(4, &kb, ka)) { b |= kb; kb_b = kb; for (int a2 = 0; a2 < 6; a2++) if (fabsf(ka[a2]) > fabsf(ax[a2])) ax[a2] = ka[a2]; } }
                     if (!ok) { fprintf(stderr, "[pad] controller %d disconnected\n", slot);
                         if (f_disc) { c->x[0] = rt_jni_env; c->x[1] = g_activity; c->x[2] = (uint64_t)dev; c->x[30] = 0; rt_call(c, f_disc); }
                         slot = -1; sent = 0; memset(sent_ax, 0, sizeof sent_ax); next_scan = now_s() + 1.0; }
@@ -461,6 +480,7 @@ static void stage4(Ctx *c) {
                     extern int rt_pad_nav_match(void);
                     int cursor = menu || forced || rt_pad_nav_match();   /* (squad out: SPECTATE / MAIN MENU) */
                     if (cursor != last_mode) { extern void rt_pad_cursor_hide(void); if (!cursor) rt_pad_cursor_hide(); last_mode = cursor; fprintf(stderr, "[pad] %s\n", cursor ? "menu mode: controller moves the pointer (A tap, B back, right stick scroll)" : "match mode: controller goes to the game"); fflush(stderr); }
+                    if (slot != 4) { extern uint16_t rt_pad_held(uint16_t, int); b &= (uint16_t)~(rt_pad_held(breal, cursor) & ~kb_b); }   /* still down from the page before */
                     { extern volatile long rt_dpad_down_seq; static uint16_t dpad_prev; if (!cursor && (b & 0x2) && !(dpad_prev & 0x2)) __atomic_add_fetch(&rt_dpad_down_seq, 1, __ATOMIC_SEQ_CST); dpad_prev = b; }   /* [survival] shop key */
                     if (cursor) { if (slot != 4) rt_pad_cursor(b, ax, dt); b = 0; memset(ax, 0, sizeof ax); }   /* release whatever the game still holds */
                     /* buttons: a press stays down for >= 2 presented frames / 60 ms, so a quick tap is still seen */

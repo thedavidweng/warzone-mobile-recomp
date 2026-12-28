@@ -5254,7 +5254,7 @@ if not G or G.v~=2 then
    for r=1,6 do
     local g=games[st.netPage*6+r] if not g then break end
     local y=-175+(r-1)*62
-    local busy=g.st~='lobby'
+    local busy=g.st~='lobby' or g.im==1
     R(o,-420,y,840,56,PNL,0.95)
     T(o,string.upper(tostring(g.name)),-400,y+12,300,32,28,true,busy and GRY or WHT)
     -- [browser] names: a host on an older build sends the map ref and its MP mode setting for a Warzone map too

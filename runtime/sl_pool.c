@@ -105,7 +105,7 @@ static void *allocate(U bytes, U compact) {
 static U index_of(UP p) { UP delta = p - (UP)base; if (p < (UP)base || delta >= POOL_BYTES || delta % 26) return N; return (U)(delta / 26); }
 static void release(U i) {
     U n = lengths[i]; free_text(i);
-    for (U j = 0; j < n; j++) { lengths[i + j] = 0; origins[i + j] = 0; meta[i + j] &= 128; }
+    for (U j = 0; j < n; j++) { lengths[i + j] = 0; if (j) origins[i + j] = 0; meta[i + j] &= 128; }   /* [dobjcount] the head keeps its last owner for a bad free's report */
     bits_free(i, n);
     used -= n; if (i < next_) next_ = i; counter();
 }
@@ -125,6 +125,28 @@ static void failure(U size, U used_now, U kind) {
             external_count, external_bytes);
     for (int k = 0; k < 8 && who[k]; k++) fprintf(stderr, " 0x%llx:%u", (unsigned long long)(who[k] - rt_img_base), held[k]);
     fprintf(stderr, "\n"); fflush(stderr);
+}
+
+/* [dobjcount] a bad free or resize says which it was, who asked (guest return address), on which thread, and what the block
+ * is now: free (with the caller of its last allocation), inside another allocation (its head and owner), or not in the pool at all.
+ * Before, one number for both ("free/resize of a non-allocation failed: 84728") and no caller. Called under the lock. */
+static char bad_text[240];
+static void bad_line(const char *t) {   /* the first 20, then the 32nd, 64th, ...: a run of bad frees must not fill the log */
+    static volatile int n; int k = __atomic_add_fetch(&n, 1, __ATOMIC_RELAXED);
+    if (k <= 20 || !(k & (k - 1))) { fprintf(stderr, "[slpool] bad %s\n", t); fflush(stderr); }
+}
+static void bad_op_text(int resize, UP p, U bytes, UP caller) {
+    extern const char *rt_cur_thread_name(void);
+    U i = index_of(p); size_t o;
+    if (resize) o = (size_t)snprintf(bad_text, sizeof bad_text, "resize to %u bytes of block %u", bytes, i);
+    else o = (size_t)snprintf(bad_text, sizeof bad_text, "free of block %u", i);
+    o += (size_t)snprintf(bad_text + o, sizeof bad_text - o, " from 0x%llx, thread %s: ", (unsigned long long)(caller - rt_img_base), rt_cur_thread_name());
+    if (o >= sizeof bad_text) return;
+    if (i == N) snprintf(bad_text + o, sizeof bad_text - o, "not in the pool (0x%llx)", (unsigned long long)p);
+    else if (!lengths[i]) snprintf(bad_text + o, sizeof bad_text - o, "already free, last allocated from 0x%llx", origins[i] ? (unsigned long long)(origins[i] - rt_img_base) : 0ull);
+    else { U h = i; while (h && lengths[h] == INTERIOR) h--;
+        snprintf(bad_text + o, sizeof bad_text - o, "inside the allocation at block %u (%u blocks, from 0x%llx)", h, lengths[h] == INTERIOR ? 0u : lengths[h],
+                 origins[h] ? (unsigned long long)(origins[h] - rt_img_base) : 0ull); }
 }
 
 static int sl_enabled(void) {
@@ -488,18 +510,19 @@ static UP pool_alloc(U bytes, UP caller) {
     if (!p) failure(bytes, used_now, 1);
     return (UP)p;
 }
-static void pool_free(UP p) {
+static void pool_free(UP p, UP caller) {
     U i, used_now, bad = 0; if (!p) return;
     LOCK(); i = index_of(p);
-    if (i == N || !lengths[i] || lengths[i] == INTERIOR) { bad_frees++; bad = 1; } else release(i);
-    used_now = used; UNLOCK(); if (bad) failure(i, used_now, 2);
+    if (i == N || !lengths[i] || lengths[i] == INTERIOR) { bad_frees++; bad = 1; bad_op_text(0, p, 0, caller); } else release(i);
+    char said[sizeof bad_text]; if (bad) memcpy(said, bad_text, sizeof said);   /* (bad_text is shared: copied under the lock) */
+    used_now = used; UNLOCK(); if (bad) { bad_line(said); failure(i, used_now, 2); }
 }
-static UP pool_resize(UP p, U bytes) {
+static UP pool_resize(UP p, U bytes, UP caller) {
     U i, old, n, j, used_now, bad = 0; void *out = (void *)(uintptr_t)p;
     if (!p) return 0;
     if (bytes > POOL_BYTES) { failure(bytes, used, 1); return 0; }
     LOCK(); i = index_of(p); n = rounded(units(bytes));
-    if (i == N || !lengths[i] || lengths[i] == INTERIOR) { bad_frees++; bad = 2; out = 0; }
+    if (i == N || !lengths[i] || lengths[i] == INTERIOR) { bad_frees++; bad = 2; out = 0; bad_op_text(1, p, bytes, caller); }
     else {
         old = lengths[i];
         if (n <= old) {
@@ -519,7 +542,8 @@ static UP pool_resize(UP p, U bytes) {
             }
         }
     }
-    used_now = used; UNLOCK(); if (bad) failure(bytes, used_now, bad); return (UP)out;
+    char said[sizeof bad_text]; if (bad == 2) memcpy(said, bad_text, sizeof said);   /* (bad_text is shared: copied under the lock) */
+    used_now = used; UNLOCK(); if (bad == 2) bad_line(said); if (bad) failure(bytes, used_now, bad); return (UP)out;
 }
 
 /* rt_fn_hook entry points (rt.c / target hooks): 1 = handled (result in x0) */
@@ -555,8 +579,8 @@ int rt_sl_pool_hook(Ctx *c, uint64_t off) {
     if (!sl_enabled()) return 0;
     switch (off) {
     case 0x259afc4: c->x[0] = pool_alloc((U)c->x[0], c->x[30]); return 1;   /* (size, tag) -> node */
-    case 0x259b634: pool_free(c->x[0]); return 1;                            /* (node) */
-    case 0x259ba18: c->x[0] = pool_resize(c->x[0], (U)c->x[1]); return 1;   /* (node, size) -> node */
+    case 0x259b634: pool_free(c->x[0], c->x[30]); return 1;                            /* (node) */
+    case 0x259ba18: c->x[0] = pool_resize(c->x[0], (U)c->x[1], c->x[30]); return 1;   /* (node, size) -> node */
     }
     return 0;
 }

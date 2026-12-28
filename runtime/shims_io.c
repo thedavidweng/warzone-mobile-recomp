@@ -46,7 +46,10 @@ typedef struct _stat64 hstat_t;
 #include <spawn.h>
 #include <sys/wait.h>
 #include <dirent.h>
+#include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/statvfs.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <netinet/in.h>
@@ -92,6 +95,11 @@ static void root_init(void) {
 /* create every missing directory above `path` (host form) */
 static void make_parents(const char *path) {
     char tmp[2048]; snprintf(tmp, sizeof tmp, "%s", path);
+    {   /* nearly always there already: one look instead of one mkdir per level */
+        size_t n = strlen(tmp); while (n > 1 && tmp[n - 1] != '/' && tmp[n - 1] != '\\') n--;
+        if (n > 1) { char s = tmp[n - 1]; tmp[n - 1] = 0; hstat_t st; int e = errno;
+            int there = h_stat(tmp, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR; errno = e; tmp[n - 1] = s; if (there) return; }
+    }
     for (char *p = tmp + 1; *p; p++) if (*p == '/' || *p == '\\') { char s = *p; *p = 0; h_mkdir(tmp, 0755); *p = s; }
 }
 /* guest path -> host path in `out` */
@@ -148,11 +156,11 @@ uint64_t rt_split_lib_offset(const char *soname) {
     for (int i = 0; i < ncache; i++) if (!strcmp(cache[i].name, soname)) return cache[i].off;
     return 0;
 }
-static volatile int proctask_dirty; static void proctask_sync(void);
+static volatile int proctask_dirty; static void proctask_sync(const char *g);
 const char *rt_host_path(const char *g, char *out, size_t n) {
     root_init();
     if (!g) { snprintf(out, n, "%s", ""); return out; }
-    if (proctask_dirty && !strncmp(g, "/proc/", 6) && strstr(g, "/task")) proctask_sync();   /* thread listing on demand */
+    if (!strncmp(g, "/proc/", 6) && strstr(g, "/task")) proctask_sync(g);   /* thread listing on demand */
     {   /* Protector self-image check: libzgslppm finds the APK that backs its own code (via /proc/self/maps or
          * dladdr) and opens it to verify it. On a device the Lab mod serves it the ORIGINAL Activision-signed
          * native split (lib/arm64-v8a/liblab.original.so, extracted by builder.py as lab_original_split.apk);
@@ -218,19 +226,7 @@ int rt_io_wait(int ms) {
 
 /* ---------------- descriptor table ---------------- */
 /* random bytes for /dev/urandom (host CSPRNG) */
-#ifdef _WIN32
-#include <bcrypt.h>
-static void rt_random_bytes(uint8_t *b, size_t n) {
-    while (n) { ULONG k = n > 0x40000000u ? 0x40000000u : (ULONG)n;
-        if (BCryptGenRandom(NULL, b, k, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) { for (ULONG i = 0; i < k; i++) b[i] = (uint8_t)rand(); }
-        b += k; n -= k; }
-}
-#else
-static void rt_random_bytes(uint8_t *b, size_t n) {
-    FILE *f = fopen("/dev/urandom", "rb"); size_t got = f ? fread(b, 1, n, f) : 0; if (f) fclose(f);
-    for (size_t i = got; i < n; i++) b[i] = (uint8_t)rand();
-}
-#endif
+#include "rt_random.h"
 enum { FD_FREE = 0, FD_HOST, FD_PIPE_R, FD_PIPE_W, FD_NULL, FD_DIR, FD_NET, FD_RAND };   /* FD_RAND: /dev/urandom */
 /* FD_NET: a host socket; `ref` counts guest descriptors sharing it (dup), the socket closes with the last one */
 typedef struct { int kind, host, flags, cloexec; Pipe *pipe; char path[160]; uint64_t sock; int *ref; } Fd;
@@ -243,6 +239,13 @@ static void fd_init(void) {
     /* the C runtime allows only 512 open files by default; the game's content system keeps many shard files open */
     int mx = _setmaxstdio(8192); if (mx < 0) mx = _setmaxstdio(2048);
     fprintf(stderr, "[io] host file limit %d\n", _getmaxstdio());
+#else
+    /* usually 256 on macOS and 1024 on Linux, for files, sockets and the graphics driver together */
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < 8192) {
+        rl.rlim_cur = rl.rlim_max < 8192 ? rl.rlim_max : 8192;
+        if (setrlimit(RLIMIT_NOFILE, &rl) != 0) fprintf(stderr, "[io] the file limit could not be raised: %s\n", strerror(errno));
+    }
 #endif
 }
 /* who holds the descriptors: printed once when the table or the host runs out (EMFILE) */
@@ -580,16 +583,17 @@ static int do_open_real(const char *gpath, int gflags, int mode) {
     if (gflags & G_O_DIRECTORY) { errno = ENOTDIR; return -1; }
     int hf = HOST_BINARY;
     switch (gflags & G_O_ACCMODE) { case 0: hf |= O_RDONLY; break; case 1: hf |= O_WRONLY; break; default: hf |= O_RDWR; }
-    if (gflags & G_O_CREAT) { hf |= O_CREAT; make_parents(hp); }
+    if (gflags & G_O_CREAT) hf |= O_CREAT;
     if (gflags & G_O_EXCL) hf |= O_EXCL;
     if (gflags & G_O_TRUNC) hf |= O_TRUNC;
     if (gflags & G_O_APPEND) hf |= O_APPEND;
 #ifdef _WIN32
-    int h = h_open(hp, hf, _S_IREAD | _S_IWRITE);
+    mode = _S_IREAD | _S_IWRITE;
 #else
-    int h = h_open(hp, hf, mode ? mode : 0644);
+    if (!mode) mode = 0644;
 #endif
-    (void)mode;
+    int h = h_open(hp, hf, mode);
+    if (h < 0 && errno == ENOENT && (gflags & G_O_CREAT)) { make_parents(hp); h = h_open(hp, hf, mode); }
 #ifdef _WIN32
     if (h < 0 && rt_cdn_try(gpath, hp, gflags)) h = h_open(hp, hf, _S_IREAD | _S_IWRITE);   /* fetch missing content from the CDN */
 #endif
@@ -1170,9 +1174,22 @@ void imp_access(Ctx *c) {
     if (want_log()) { int e = errno; fprintf(stderr, "[io] access %s -> %d\n", (char *)P(0), r); errno = e; }
     RET(r);
 }
-/* struct statfs / statvfs: report 64 GB free in 4 KB blocks */
-void imp_statfs(Ctx *c)  { memset(P(1), 0, 120); st64(A(1), 0xEF53); st64(A(1) + 8, 4096); st64(A(1) + 16, 1ull << 24); st64(A(1) + 24, 1ull << 24); st64(A(1) + 32, 1ull << 24); RET(0); }
-void imp_statvfs(Ctx *c) { memset(P(1), 0, 112); st64(A(1), 4096); st64(A(1) + 8, 4096); st64(A(1) + 16, 1ull << 24); st64(A(1) + 24, 1ull << 24); st64(A(1) + 32, 1ull << 24); RET(0); }
+/* struct statfs / statvfs: the free space of the drive that holds the path (the game's own drive if it is not there yet), in 4 KB blocks. The installer and the texture prefetch stop
+ * with a message when it is too small. At most 64 GB, so nothing the game computes from it can overflow. */
+static uint64_t free_blocks(const char *gpath) {
+    uint64_t b; char hp[2048];
+    root_init(); rt_host_path(gpath, hp, sizeof hp);
+#ifdef _WIN32
+    ULARGE_INTEGER av; if (!GetDiskFreeSpaceExA(hp, &av, NULL, NULL) && !GetDiskFreeSpaceExA(fs_root, &av, NULL, NULL)) return 1ull << 24;
+    b = av.QuadPart / 4096;
+#else
+    struct statvfs v; if (statvfs(hp, &v) != 0 && statvfs(fs_root, &v) != 0) return 1ull << 24;
+    b = (uint64_t)v.f_bavail * v.f_frsize / 4096;
+#endif
+    return b < 1ull << 24 ? b : 1ull << 24;
+}
+void imp_statfs(Ctx *c)  { uint64_t n = free_blocks(P(0)); memset(P(1), 0, 120); st64(A(1), 0xEF53); st64(A(1) + 8, 4096); st64(A(1) + 16, 1ull << 24); st64(A(1) + 24, n); st64(A(1) + 32, n); RET(0); }
+void imp_statvfs(Ctx *c) { uint64_t n = free_blocks(P(0)); memset(P(1), 0, 112); st64(A(1), 4096); st64(A(1) + 8, 4096); st64(A(1) + 16, 1ull << 24); st64(A(1) + 24, n); st64(A(1) + 32, n); RET(0); }
 void imp_mkdir(Ctx *c) {
     neg_bump();
     char hp[2048]; rt_host_path(P(0), hp, sizeof hp); make_parents(hp);
@@ -1485,9 +1502,10 @@ void imp_mprotect(Ctx *c) {
  * Written under the fs root at start-up so reads see what a phone with no debugger shows. */
 extern uint64_t rt_img_base;
 uint64_t rt_img_size_get(void);
-static void put_file(const char *gpath, const char *text) {
+static int put_file(const char *gpath, const char *text) {   /* 1: written */
     char hp[2048]; rt_host_path(gpath, hp, sizeof hp); make_parents(hp);
-    FILE *f = fopen(hp, "wb"); if (f) { fputs(text, f); fclose(f); }
+    FILE *f = fopen(hp, "wb"); if (!f) return 0;
+    int ok = fputs(text, f) >= 0; return fclose(f) == 0 && ok;
 }
 /* Regenerate /proc/self/maps from the currently loaded native modules. The protector reads this file to
  * verify its own library is mapped and that the package path matches; it must list libgame.so AND libzgslppm.so
@@ -1526,43 +1544,65 @@ void rt_write_procmaps(void) {
 static int proctask_written[1200]; static int nproctask_written;
 static void proctask_unlink(int tid);
 void rt_write_proctask(void) { proctask_dirty = 1; }
-static void proctask_sync(void) {
+/* The protector lists the threads every now and then on the main thread. Rewriting four files for each of ~50 threads there takes
+ * 50-100 ms, one visible hang. So a listing only adds the new and removes the
+ * ended threads; a thread's own files are brought up to date when one of them is looked at, and only written when the text is new. */
+enum { PT_N = 1200 };
+static uint64_t pt_hash[PT_N][4]; static int pt_gen[PT_N], pt_now = 1, pt_threads;
+static void pt_put(int tid, int k, const char *fmt, const char *text) {
+    uint64_t h = 1469598103934665603ull; for (const char *q = text; *q; q++) { h ^= (uint8_t)*q; h *= 1099511628211ull; }
+    int s = tid - 4242, kept = s >= 0 && s < PT_N; if (kept && pt_hash[s][k] == h) return;
+    char p[96]; snprintf(p, sizeof p, fmt, tid); int ok = put_file(p, text); if (kept) pt_hash[s][k] = ok ? h : 0;
+}
+static void pt_write(int tid, const char *comm) {
+    char b[1400];
+    snprintf(b, sizeof b, "Name:\t%s\nUmask:\t0077\nState:\tS (sleeping)\nTgid:\t4242\nNgid:\t0\nPid:\t%d\nPPid:\t1\nTracerPid:\t0\n"
+             "Uid:\t10123\t10123\t10123\t10123\nGid:\t10123\t10123\t10123\t10123\nFDSize:\t512\nThreads:\t%d\n"
+             "SigQ:\t0/31000\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\n"
+             "SigIgn:\t0000000000001000\nSigCgt:\t00000006400084f8\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\n"
+             "CapEff:\t0000000000000000\nSeccomp:\t2\nCpus_allowed:\tff\nvoluntary_ctxt_switches:\t100\nnonvoluntary_ctxt_switches:\t10\n",
+             comm, tid, pt_threads);
+    pt_put(tid, 0, "/proc/self/task/%d/status", b); pt_put(tid, 1, "/proc/4242/task/%d/status", b);
+    snprintf(b, sizeof b, "%s\n", comm); pt_put(tid, 2, "/proc/self/task/%d/comm", b);
+    snprintf(b, sizeof b, "%d (%s) S 1 4242 0 0 -1 1077952832 1000 0 0 0 50 20 0 0 20 0 %d 0 100 0 0 18446744073709551615 0 0 0 0 0 0 0 4612 1073775864 0 0 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0\n", tid, comm, pt_threads);
+    pt_put(tid, 3, "/proc/self/task/%d/stat", b);
+    if (tid >= 4242 && tid < 4242 + PT_N) pt_gen[tid - 4242] = pt_now;
+}
+static void proctask_sync(const char *g) {
     /* The files are written through rt_host_path, which calls back in here for /proc/.../task paths: a thread that
      * exits meanwhile sets proctask_dirty again, and the nested call then waited forever for the lock its own thread
      * held (seen as the "Database" thread spinning at 100% while the loading screen stopped). Nested calls return. */
     static __thread int inside;
-    if (!proctask_dirty || inside) return;
+    const char *tp = strstr(g, "/task/"); int want = tp ? atoi(tp + 6) : 0;   /* a thread's own files are looked at */
+    if (want < 4242 || want >= 4242 + PT_N) want = 0;
+    if (inside || (!proctask_dirty && (!want || pt_gen[want - 4242] == pt_now))) return;
     static volatile long lk = 0; while (__atomic_exchange_n(&lk, 1, __ATOMIC_ACQUIRE)) Sleep(0);
-    if (!proctask_dirty) { __atomic_store_n(&lk, 0, __ATOMIC_RELEASE); return; }
     inside = 1;
-    proctask_dirty = 0;
     extern int rt_thread_info(int i, int *tid, const char **name);
-    for (int k = 0; k < nproctask_written; k++) {            /* threads that exited since the last listing */
-        int t = proctask_written[k], alive = 0;
-        for (int i = 0; i < 1100 && !alive; i++) { int tid; if (rt_thread_info(i, &tid, NULL) && tid == t) alive = 1; }
-        if (!alive) { proctask_unlink(t); proctask_written[k--] = proctask_written[--nproctask_written]; }
+    if (proctask_dirty) {
+        proctask_dirty = 0; pt_now++;
+        static uint8_t live[PT_N], known[PT_N]; memset(live, 0, sizeof live); memset(known, 0, sizeof known);
+        int n = 0; for (int i = 0; i < 4096; i++) { int t; if (rt_thread_info(i, &t, NULL)) { n++; if (t >= 4242 && t < 4242 + PT_N) live[t - 4242] = 1; } }
+        pt_threads = n;
+        for (int k = 0; k < nproctask_written; k++) {            /* threads that exited since the last listing */
+            int t = proctask_written[k] - 4242;
+            if (live[t]) { known[t] = 1; continue; }
+            proctask_unlink(t + 4242); memset(pt_hash[t], 0, sizeof pt_hash[t]); pt_gen[t] = 0;
+            proctask_written[k--] = proctask_written[--nproctask_written];
+        }
+        for (int i = 0; i < 4096; i++) {
+            int tid; const char *nm; if (!rt_thread_info(i, &tid, &nm) || tid < 4242 || tid >= 4242 + PT_N || known[tid - 4242]) continue;
+            char comm[16]; snprintf(comm, sizeof comm, "%s", (i == 0) ? IO_COMM : nm);
+            pt_write(tid, comm); known[tid - 4242] = 1;
+            if (nproctask_written < 1200) proctask_written[nproctask_written++] = tid;
+        }
     }
-    extern int rt_thread_info(int i, int *tid, const char **name);
-    int nthreads = 0; for (int i = 0; i < 4096; i++) { int t; if (rt_thread_info(i, &t, NULL)) nthreads++; }
-    for (int i = 0; i < 4096; i++) {
-        int tid; const char *nm; if (!rt_thread_info(i, &tid, &nm)) continue;
-        char comm[16]; snprintf(comm, sizeof comm, "%s", (i == 0) ? IO_COMM : nm);
-        char p[96], b[1400];
-        snprintf(b, sizeof b, "Name:\t%s\nUmask:\t0077\nState:\tS (sleeping)\nTgid:\t4242\nNgid:\t0\nPid:\t%d\nPPid:\t1\nTracerPid:\t0\n"
-                 "Uid:\t10123\t10123\t10123\t10123\nGid:\t10123\t10123\t10123\t10123\nFDSize:\t512\nThreads:\t%d\n"
-                 "SigQ:\t0/31000\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\n"
-                 "SigIgn:\t0000000000001000\nSigCgt:\t00000006400084f8\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\n"
-                 "CapEff:\t0000000000000000\nSeccomp:\t2\nCpus_allowed:\tff\nvoluntary_ctxt_switches:\t100\nnonvoluntary_ctxt_switches:\t10\n",
-                 comm, tid, nthreads);
-        snprintf(p, sizeof p, "/proc/self/task/%d/status", tid); put_file(p, b);
-        snprintf(p, sizeof p, "/proc/4242/task/%d/status", tid); put_file(p, b);
-        snprintf(b, sizeof b, "%s\n", comm);
-        snprintf(p, sizeof p, "/proc/self/task/%d/comm", tid); put_file(p, b);
-        snprintf(b, sizeof b, "%d (%s) S 1 4242 0 0 -1 1077952832 1000 0 0 0 50 20 0 0 20 0 %d 0 100 0 0 18446744073709551615 0 0 0 0 0 0 0 4612 1073775864 0 0 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0\n", tid, comm, nthreads);
-        snprintf(p, sizeof p, "/proc/self/task/%d/stat", tid); put_file(p, b);
-        int known = 0; for (int k = 0; k < nproctask_written; k++) if (proctask_written[k] == tid) known = 1;
-        if (!known && nproctask_written < 1200) proctask_written[nproctask_written++] = tid;
-    }
+    if (want && pt_gen[want - 4242] != pt_now)
+        for (int i = 0; i < 4096; i++) {
+            int tid; const char *nm; if (!rt_thread_info(i, &tid, &nm) || tid != want) continue;
+            char comm[16]; snprintf(comm, sizeof comm, "%s", (i == 0) ? IO_COMM : nm);
+            pt_write(tid, comm); break;
+        }
     inside = 0;
     __atomic_store_n(&lk, 0, __ATOMIC_RELEASE);
 }
@@ -1577,7 +1617,7 @@ static void proctask_unlink(int tid) {
 void rt_remove_proctask(int tid) { (void)tid; proctask_dirty = 1; }
 void rt_prepare_procfs(void) {
     for (int tid = 4243; tid < 4242 + 1100; tid++) proctask_unlink(tid);   /* entries left by earlier runs */
-    proctask_dirty = 1; proctask_sync();
+    proctask_dirty = 1; proctask_sync("/proc/self/task");
     char b[4096];
     snprintf(b, sizeof b, "Name:\t" IO_COMM "\nUmask:\t0077\nState:\tS (sleeping)\nTgid:\t4242\nNgid:\t0\nPid:\t4242\nPPid:\t1\nTracerPid:\t0\n"
              "Uid:\t10123\t10123\t10123\t10123\nGid:\t10123\t10123\t10123\t10123\nFDSize:\t512\nThreads:\t32\n"
@@ -1950,7 +1990,7 @@ static void cdn_srv_note_miss(const char *host, const char *path) {
  * new map or skin fills the cache as it is first seen. Only the two content hosts are fetched. [network] cdn_fill=0 or
  * WZM_CDN_FILL=0 turns it off (then misses are only listed in _missing.txt for WZM-Fetch-Streams.bat). A path the
  * CDN answers with an error is not asked again in this session; after 3 network failures in a row (no internet)
- * fetching pauses for 2 minutes. */
+ * fetching pauses for 2 minutes (not on Windows: 10 s, 30 s, then 2 minutes, and not while data still arrives). */
 static int cdn_fill_on(void) {
     static int on = -1;
     if (on < 0) { extern const char *rt_setting(const char *, const char *, const char *); const char *e = getenv("WZM_CDN_FILL");
@@ -2057,49 +2097,110 @@ static int cdn_fill_tool(char *out, size_t n) {   /* 1 curl, 2 wget, 0 neither; 
     pthread_mutex_unlock(&cdn_fill_mu);
     return t;
 }
-static int cdn_fill_fetch(const char *host, const char *path, const char *dest) {
-    char exe[512]; int t = cdn_fill_tool(exe, sizeof exe);
-    if (!t) return -1;
-    char url[1400], tmp[1500], st[1520];
-    snprintf(url, sizeof url, "https://%s%s", host, path);
-    snprintf(tmp, sizeof tmp, "%s.fill%lx", dest, (unsigned long)pthread_self());
-    snprintf(st, sizeof st, "%s.st", tmp);
-    make_parents(dest);
-    char *argv[32]; int n = 0;
+/* The download goes to <dest>.fill and is resumed (curl -C -, wget -c) instead of started again, also by a later request
+ * or the next start. Each failed try is logged with the tool's exit code, HTTP code, bytes and message.
+ * WZM_CDN_FILL_RATE=<curl --limit-rate value> slows curl down for tests. */
+#define CDN_FILL_KEEP (1 << 20)   /* smaller parts are not worth keeping (and small files like environment.config can change) */
+static time_t cdn_fill_alive;     /* last time a failed try had still received data (cdn_fill_mu) */
+static int cdn_fill_pauses;       /* pauses since the last saved file (cdn_fill_mu) */
+static long long cdn_fill_size(const char *fn) { struct stat st; return stat(fn, &st) ? -1 : (long long)st.st_size; }
+/* 1 = the network works: a try received data just now, or a part file of another running fetch is growing. Holds cdn_fill_mu. */
+static int cdn_fill_moving(void) {
+    time_t now = time(NULL); char p[1200]; struct stat st;
+    if (now - cdn_fill_alive < 15) return 1;
+    for (int i = 0; i < cdn_fill_nbusy; i++) {
+        snprintf(p, sizeof p, "%s.fill", cdn_fill_busy[i]);
+        if (!stat(p, &st) && st.st_size > 0 && now - st.st_mtime < 15) return 1;
+    }
+    return 0;
+}
+/* One run of curl / wget into part, continuing what is there. 1 = complete, 0 = CDN error, -1 = network, -2 = part unusable. */
+static int cdn_fill_run(int t, const char *exe, const char *url, const char *part, const char *tmp, int lock, int try) {
+    char st[1560], er[1560], msg[240] = "";
+    snprintf(st, sizeof st, "%s.st", tmp); snprintf(er, sizeof er, "%s.err", tmp);
+    long long before = cdn_fill_size(part); if (before < 0) before = 0;
+    char *argv[40]; int n = 0;
     if (t == 1) {
         static char *const A[] = { "curl", "-sS", "-L", "--fail", "--connect-timeout", "10", "--speed-limit", "1024", "--speed-time", "30",
-                                   "-A", "Dalvik/2.1.0", "-w", "%{http_code} %{size_download}\\n", "-o" };
+                                   "-A", "Dalvik/2.1.0", "-w", "%{http_code} %{size_download}\\n" };
         for (unsigned i = 0; i < sizeof A / sizeof A[0]; i++) argv[n++] = A[i];
+        char *rate = getenv("WZM_CDN_FILL_RATE");
+        if (rate && *rate) { argv[n++] = "--limit-rate"; argv[n++] = rate; }
+        if (before > 0) { argv[n++] = "-C"; argv[n++] = "-"; }
+        argv[n++] = "-o";
     } else {
-        static char *const A[] = { "wget", "-q", "-T", "30", "-t", "1", "-U", "Dalvik/2.1.0", "-O" };
+        static char *const A[] = { "wget", "-nv", "-T", "30", "-t", "1", "-U", "Dalvik/2.1.0" };
         for (unsigned i = 0; i < sizeof A / sizeof A[0]; i++) argv[n++] = A[i];
+        if (before > 0) argv[n++] = "-c";
+        argv[n++] = "-O";
     }
-    argv[n++] = tmp; argv[n++] = url; argv[n] = NULL;
+    argv[n++] = (char *)part; argv[n++] = (char *)url; argv[n] = NULL;
     posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_addopen(&fa, 1, st, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, er, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    /* the tool holds the part's lock too: if the game is closed, the next start does not write into the same part */
+    if (lock >= 3) posix_spawn_file_actions_adddup2(&fa, lock, 3);
     pid_t pid; int rc = posix_spawn(&pid, exe, &fa, NULL, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
-    if (rc != 0) { remove(st); return -1; }
-    int status = 0, ex = -1;
-    while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) { status = -1; break; }
-    if (status != -1 && WIFEXITED(status)) ex = WEXITSTATUS(status);
-    int code = 0; long long got = -1;
-    { FILE *f = fopen(st, "rb"); if (f) { if (fscanf(f, "%d %lld", &code, &got) < 1) code = 0; fclose(f); } remove(st); }
-    struct stat ts;
-    if (ex == 0 && !stat(tmp, &ts) && (got < 0 || ts.st_size == got)) {
-        long long total = ts.st_size; struct stat dst;
-        if (rename(tmp, dest) == 0) {
-            pthread_mutex_lock(&cdn_fill_mu); cdn_fill_files++; cdn_fill_bytes += total; pthread_mutex_unlock(&cdn_fill_mu);
-            return 1;
-        }
-        if (!stat(dest, &dst) && (long long)dst.st_size == total) { remove(tmp); return 1; }
-        remove(tmp); return -1;
+    int status = 0, ex = -1, code = 0; long long got = -1;
+    if (rc == 0) {
+        while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) { status = -1; break; }
+        if (status != -1 && WIFEXITED(status)) ex = WEXITSTATUS(status);
+    } else snprintf(msg, sizeof msg, "cannot start %s: %s", exe, strerror(rc));
+    FILE *f = fopen(st, "rb");
+    if (f) { if (fscanf(f, "%d %lld", &code, &got) < 1) code = 0; fclose(f); }
+    if (rc == 0 && (f = fopen(er, "rb")) != NULL) { size_t m = fread(msg, 1, sizeof msg - 1, f); msg[m] = 0; fclose(f); }
+    remove(st); remove(er);
+    for (char *c = msg; *c; c++) if ((unsigned char)*c < 32) *c = ' ';
+    long long now = cdn_fill_size(part); int r;
+    if (ex == 0 && code != 416 && now >= 0 && (got < 0 || now == before + got)) return 1;
+    if (t == 1 && (code == 416 || ex == 33 || ex == 0)) r = -2;   /* cannot be continued, or the size is wrong: start again */
+    else if (t == 1 && (code == 408 || code == 429 || code >= 500)) r = -1;   /* busy server, not a missing file */
+    else if ((t == 1 && (ex == 22 || code >= 400)) || (t == 2 && ex == 8)) r = 0;   /* the CDN answered with an error (404 ...) */
+    else r = -1;   /* no connection, timeout, cut off */
+    pthread_mutex_lock(&cdn_fill_mu);
+    static int nl = 0; int log = nl < 60; if (log) nl++;
+    if (now > before) cdn_fill_alive = time(NULL);
+    pthread_mutex_unlock(&cdn_fill_mu);
+    if (log) fprintf(stderr, "[cdnsrv] stream fill: try %d failed: %s exit %d, HTTP %d, %lld bytes received, %lld saved so far | %s | %s\n",
+                     try, t == 1 ? "curl" : "wget", ex, code, now > before ? now - before : 0, now > 0 ? now : 0, msg, url);
+    return r;
+}
+static int cdn_fill_fetch(const char *host, const char *path, const char *dest) {
+    char exe[512]; int t = cdn_fill_tool(exe, sizeof exe);
+    if (!t) return -1;
+    char url[1400], tmp[1500], part[1500];
+    snprintf(url, sizeof url, "https://%s%s", host, path);
+    snprintf(tmp, sizeof tmp, "%s.fill%lx", dest, (unsigned long)pthread_self());
+    snprintf(part, sizeof part, "%s.fill", dest);
+    make_parents(dest);
+    int lock = open(part, O_RDWR | O_CREAT | O_CLOEXEC, 0644), own = lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0;
+    if (!own) snprintf(part, sizeof part, "%s", tmp);   /* somebody else writes the part (a second game, an old curl): use a file of our own */
+    long long have = cdn_fill_size(part);
+    if (have > 0 && have < CDN_FILL_KEEP) { if (truncate(part, 0)) remove(part); have = 0; }   /* emptied, not removed: the lock is on this file */
+    pthread_mutex_lock(&cdn_fill_mu); int offline = cdn_fill_pauses > 0; pthread_mutex_unlock(&cdn_fill_mu);
+    int r, idle = 0, try = 1;
+    for (;; try++) {   /* go on as long as tries bring data; 3 tries in a row without any end it (1 if the CDN was just unreachable) */
+        long long before = cdn_fill_size(part); if (before < 0) before = 0;
+        r = cdn_fill_run(t, exe, url, part, tmp, own ? lock : -1, try);
+        if (r == 1 || r == 0) break;
+        if (r == -2) { if (truncate(part, 0)) remove(part); r = -1; idle++; have = 0; }
+        else if (cdn_fill_size(part) - before >= 65536) { idle = 0; offline = 0; }
+        else idle++;
+        if (idle >= (offline ? 1 : 3)) break;
+        sleep(idle > 1 ? 2 : 1);
     }
-    remove(tmp);
-    if ((t == 1 && (ex == 22 || code >= 400)) || (t == 2 && ex == 8)) return 0;   /* the CDN answered with an error (404 ...) */
-    return -1;   /* no connection, timeout, cut off */
+    if (r == 1) {
+        long long total = cdn_fill_size(part);
+        if (rename(part, dest) == 0) {
+            pthread_mutex_lock(&cdn_fill_mu); cdn_fill_files++; cdn_fill_bytes += total; cdn_fill_pauses = 0; pthread_mutex_unlock(&cdn_fill_mu);
+            if (have > 0 || try > 1) { static int nr = 0; if (nr < 40) { nr++;
+                fprintf(stderr, "[cdnsrv] stream fill: finished after %d tries (%lld bytes were there from before): %s\n", try, have > 0 ? have : 0, url); } }
+        } else { remove(part); r = cdn_fill_size(dest) == total ? 1 : -1; }
+    } else if (!own || r == 0 || cdn_fill_size(part) < CDN_FILL_KEEP) remove(part);
+    if (lock >= 0) close(lock);
+    return r;
 }
 #endif
 static int cdn_fill(const char *host, const char *path, const char *dest) {   /* 1 if dest now exists */
@@ -2135,6 +2236,14 @@ static int cdn_fill(const char *host, const char *path, const char *dest) {   /*
         pthread_cond_broadcast(&cdn_fill_cv);
     }
     if (r == 1) { cdn_fill_netfail = 0; cdn_why[0] = 0; }
+#ifndef _WIN32
+    else if (r < 0 && cdn_fill_moving()) cdn_fill_netfail = 0;   /* one fetch failed, but the network works: no pause */
+    else if (r < 0 && ++cdn_fill_netfail >= 3) {   /* 10 s, then 30 s, then 2 minutes until a file is saved again */
+        int sec = cdn_fill_pauses == 0 ? 10 : cdn_fill_pauses == 1 ? 30 : 120;
+        cdn_fill_pauses++; cdn_fill_netfail = 0; cdn_fill_pause_until = time(NULL) + sec;
+        fprintf(stderr, "[cdnsrv] stream fill: the CDN is not reachable (offline?): paused for %d seconds\n", sec); }
+    else if (r < 0) { }
+#endif
     else if (r == 0) { snprintf(cdn_fill_bad[cdn_fill_nbad % 256], sizeof cdn_fill_bad[0], "%s", key); cdn_fill_nbad++; if (cdn_fill_nbad > 256) cdn_fill_nbad = 256; }
     else if (++cdn_fill_netfail >= 3) { cdn_fill_netfail = 0; cdn_fill_pause_until = time(NULL) + 120;
         fprintf(stderr, "[cdnsrv] stream fill: the CDN is not reachable (offline?): paused for 2 minutes\n"); }

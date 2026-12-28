@@ -243,6 +243,10 @@
 #define FN_Sys_IsThreadStopped                         0x3ed2170ull
 #define FN_Sys_StopEngineThread35                      0x3bf06f8ull
 #define FN_Sys_SetEvent                                0x3ed2c04ull
+#define FN_Sys_ResetEvent                              0x3ed2c58ull
+#define FN_Sys_CreateEvent                             0x3ed2c88ull
+#define FN_Sys_DestroyEvent                            0x3ed2cdcull
+#define FN_Sys_WaitEventTimeout                        0x3ed2d04ull
 #define FN_Sys_WaitEvent                               0x3ed2ea4ull
 #define FN_Sys_FutexWait                               0x3ed2350ull
 #define FN_Sys_FutexWake                               0x3ed2f18ull

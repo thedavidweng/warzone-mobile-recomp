@@ -1,5 +1,6 @@
 /* shims_proc.c - process/user/system information (answers like a generic Android arm64 device) */
 #include "rt.h"
+#include "rt_random.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,7 +59,7 @@ void imp_gethostname(Ctx *c) { strncpy(P(0), "localhost", (size_t)A(1)); RET(0);
 void imp_getauxval(Ctx *c) {
     switch (A(0)) { case 16: RET(0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100); break; case 6: RET(4096); break; default: RET(0); }
 }
-void imp_getentropy(Ctx *c) { uint8_t *p = P(0); for (uint64_t i = 0; i < A(1); i++) p[i] = (uint8_t)rand(); RET(0); }
+void imp_getentropy(Ctx *c) { rt_random_bytes(P(0), (size_t)A(1)); RET(0); }
 void imp_sigemptyset(Ctx *c) { memset(P(0), 0, 8); RET(0); }
 void imp_sigfillset(Ctx *c) { memset(P(0), 0xff, 8); RET(0); }
 void imp_sigaddset(Ctx *c) { uint64_t m = ld64(A(0)); m |= 1ull << ((A(1) - 1) & 63); st64(A(0), m); RET(0); }

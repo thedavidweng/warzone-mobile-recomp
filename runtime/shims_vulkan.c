@@ -249,7 +249,7 @@ static void h_set_viewport(Ctx *c); static void h_set_scissor(Ctx *c);
 static void fx_rp_note(uint64_t rp, uint64_t ci, int v2); static void fx_begin(uint64_t cmd, uint64_t rp, uint64_t fb, const uint32_t *area); static void fx_end(uint64_t cmd);   /* [fsr4] */
 static void pcfg_swapchain(uint32_t *u, const uint32_t *caps, uint32_t game_w, uint32_t game_h); static void pcfg_swapchain_made(uint32_t gw, uint32_t gh, uint32_t fmt, uint32_t pmode);   /* [pcfg] */
 static void fx_barrier_note(uint64_t img, uint32_t from, uint32_t to); static void fx_img_note(uint64_t img, uint32_t fmt, uint32_t usage, uint32_t w, uint32_t h); static void fx_pipe_note(uint64_t pipe, const char *name); static void h_fx_dispatch(Ctx *c); static void fx_bind_note(uint64_t cmd, uint64_t pipe);
-static void fx_forget_image(uint64_t img); static void fx_forget_view(uint64_t view);   /* [fsr4live] the game destroyed it: drop what we keep for it */
+static void fx_forget_image(uint64_t img); static void fx_forget_view(uint64_t view); static void mbg_forget_image(uint64_t img); static void mbg_forget_view(uint64_t view);   /* [fsr4live] the game destroyed it: drop what we keep for it */
 static void h_fsr(Ctx *c);
 static void h_depthbounds(Ctx *c);
 static void h_gipa(Ctx *c);
@@ -438,7 +438,8 @@ static void h_create_render_pass(Ctx *c) {   /* (device, pCreateInfo, pAllocator
     c->x[1] = ci0; c->x[3] = out0;
     for (uint32_t i = 0; at && i < na; i++) { uint32_t f = v2 ? ld32(at + 56ull * i + 20) : ld32(at + 36ull * i + 4); if (f >= 124 && f <= 130) zf = f; }
     pthread_mutex_lock(&rp_mu);
-    if (rp_n < 16384) { rp_tab[rp_n].rp = ld64(A(3)); rp_tab[rp_n].zfmt = zf; rp_n++; }
+    { uint64_t rp = ld64(A(3)); int k = 0; while (k < rp_n && rp_tab[k].rp != rp) k++;   /* the driver gives handles of destroyed ones again: the same place */
+      if (k < 16384) { rp_tab[k].rp = rp; rp_tab[k].zfmt = zf; if (k == rp_n) rp_n++; } }
     pthread_mutex_unlock(&rp_mu);
     mbg_rp_note(ld64(A(3)), ci0, v2); mbg_ldr_note(ld64(A(3)), ci0, v2); fx_rp_note(ld64(A(3)), ci0, v2);
 }
@@ -989,6 +990,53 @@ static void h_create_device(Ctx *c) {
     RET(r);
 }
 
+/* The engine can skip a present after it already acquired the image (a changed graphics setting while a level loads) and then never uses
+ * that image again: one image less for good, and a later acquire waits for ever. An image acquired before one that has been presented since
+ * is such a lost one. The next acquire gets it again; it never went back to the driver, so nobody signals the semaphore of that acquire and
+ * the submit that waits for it must not get it. */
+static pthread_mutex_t img_mu = PTHREAD_MUTEX_INITIALIZER; static uint64_t img_sc; static uint32_t sc_most;   /* most images a swapchain of this session had */
+static struct { int out; unsigned no; } img_st[8]; static unsigned img_no, img_last; static uint64_t img_sem[16]; static int img_nsem;
+static void img_new_swapchain(uint64_t sc) { pthread_mutex_lock(&img_mu); img_sc = sc; memset(img_st, 0, sizeof img_st); img_no = img_last = 0; pthread_mutex_unlock(&img_mu); }
+static int img_sem_take(uint64_t sem) {   /* img_mu held; 1: nobody signals this one */
+    for (int i = 0; i < img_nsem; i++) if (img_sem[i] == sem) { img_sem[i] = img_sem[--img_nsem]; return 1; }
+    return 0;
+}
+static void img_presented(const uint8_t *pi) {   /* the game's VkPresentInfoKHR */
+    pthread_mutex_lock(&img_mu);
+    for (uint32_t s = 0; s < *(const uint32_t *)(pi + 32); s++) { uint32_t i = (*(const uint32_t *const *)(pi + 48))[s];
+        if ((*(const uint64_t *const *)(pi + 40))[s] == img_sc && i < 8 && img_st[i].out) { img_st[i].out = 0; if (img_st[i].no > img_last) img_last = img_st[i].no; } }
+    pthread_mutex_unlock(&img_mu);
+}
+static int img_give_back(uint64_t sc, uint64_t sem, uint64_t fence) {   /* the index of a lost image, else -1 */
+    int r = -1; unsigned no = 0;
+    pthread_mutex_lock(&img_mu);
+    if (sc == img_sc && sem && !fence && img_nsem < 16)
+        for (int i = 0; i < 8; i++) if (img_st[i].out && img_st[i].no < img_last) { no = img_st[i].no; img_st[i].no = ++img_no; img_sem[img_nsem++] = sem; r = i; break; }
+    pthread_mutex_unlock(&img_mu);
+    if (r >= 0) { fprintf(stderr, "[vk] image %d was acquired (#%u of this swapchain) and never presented: the game gets it again\n", r, no); fflush(stderr); }
+    return r;
+}
+static int astc_enabled(void);
+static void h_acquire(Ctx *c) {   /* (device, swapchain, timeout, semaphore, fence, pImageIndex) */
+    uint64_t sc = A(1), sem = A(3), out = A(5); int back = astc_enabled() ? img_give_back(sc, sem, A(4)) : -1;   /* without h_queue_submit the submit would wait for ever */
+    if (back >= 0) { st32(out, (uint32_t)back); RET(0); return; }
+    h_generic(c);
+    int32_t r = (int32_t)c->x[0]; if (r != 0 && r != 1000001003) return;   /* SUBOPTIMAL_KHR: an image too */
+    pthread_mutex_lock(&img_mu); img_sem_take(sem); uint32_t i = ld32(out);
+    if (sc == img_sc && i < 8) { img_st[i].out = 1; img_st[i].no = ++img_no; }
+    pthread_mutex_unlock(&img_mu);
+}
+static void h_destroy_semaphore(Ctx *c) { pthread_mutex_lock(&img_mu); img_sem_take(A(1)); pthread_mutex_unlock(&img_mu); h_generic(c); }   /* (device, semaphore, pAllocator) */
+/* the engine's submit (one VkSubmitInfo without pNext) without the waits nobody signals; cp, ws, st: room for the changed copy */
+static const void *img_submit(uint32_t ns, uint64_t si, uint8_t *cp, uint64_t *ws, uint32_t *st) {
+    if (!__atomic_load_n(&img_nsem, __ATOMIC_ACQUIRE) || ns != 1 || ld64(si + 8) || ld32(si + 16) > 16) return (const void *)(uintptr_t)si;
+    uint32_t nw = ld32(si + 16), k = 0;
+    pthread_mutex_lock(&img_mu);
+    for (uint32_t i = 0; i < nw; i++) { uint64_t s = ld64(ld64(si + 24) + 8ull * i); if (img_sem_take(s)) continue; ws[k] = s; st[k++] = ld32(ld64(si + 32) + 4ull * i); }
+    pthread_mutex_unlock(&img_mu);
+    memcpy(cp, (const void *)(uintptr_t)si, 72); *(uint32_t *)(cp + 16) = k; *(uint64_t *)(cp + 24) = (uint64_t)(uintptr_t)ws; *(uint64_t *)(cp + 32) = (uint64_t)(uintptr_t)st;
+    return cp;
+}
 /* ---------------- surface ---------------- */
 static void h_android_surface(Ctx *c) {   /* (instance, pCreateInfo, pAllocator, pSurface) */
 #ifdef _WIN32
@@ -1068,6 +1116,10 @@ static void h_create_swapchain(Ctx *c) {   /* (device, pCreateInfo, pAllocator, 
         if (u[8] < minc) { fprintf(stderr, "[vk] swapchain: image count %u -> %u\n", u[8], minc); u[8] = minc; }
         if (maxc && u[8] > maxc) { fprintf(stderr, "[vk] swapchain: image count %u -> %u\n", u[8], maxc); u[8] = maxc; }
         pcfg_swapchain(u, caps, game_w, game_h);   /* [pcfg] frame generation: one image more, read / write usage */
+        /* Never fewer images than the swapchain before: the game keeps its place in the per-image semaphore list
+         * (0x2e14f60) when it makes a new swapchain. Frame generation on = 4 images; switched off in game, the next one (F11) had 3:
+         * place 3 was a destroyed semaphore, crash in the driver. */
+        if (sc_most > u[8] && (!maxc || sc_most <= maxc)) { fprintf(stderr, "[vk] swapchain: image count %u -> %u (as many as before)\n", u[8], sc_most); u[8] = sc_most; }
         if (caps[2] != 0xFFFFFFFFu && caps[2] && caps[3]) { extern void rt_vk_note_swapchain(uint32_t, uint32_t, uint32_t, uint32_t); rt_vk_note_swapchain(game_w, game_h, caps[2], caps[3]); }
         if (caps[2] != 0xFFFFFFFFu && (u[11] != caps[2] || u[12] != caps[3])) {
             fprintf(stderr, "[vk] swapchain: size %ux%u -> %ux%u (window)\n", u[11], u[12], caps[2], caps[3]); u[11] = caps[2]; u[12] = caps[3];
@@ -1131,6 +1183,9 @@ static void h_create_swapchain(Ctx *c) {   /* (device, pCreateInfo, pAllocator, 
     }
     VkResult r = ((VkResult (*)(void *, void *, void *, void *))ENT()->host)(P(0), ci, NULL, P(3));
     fprintf(stderr, "[vk] vkCreateSwapchainKHR %ux%u format %u, %u images -> %d\n", ((uint32_t *)ci)[11], ((uint32_t *)ci)[12], ((uint32_t *)ci)[9], ((uint32_t *)ci)[8], r);
+    if (r == 0) { uint32_t cnt = 0; PFN_List list = (PFN_List)get_export("vkGetSwapchainImagesKHR");
+        if (list && list(P(0), ld64(A(3)), &cnt, NULL) == 0 && cnt > sc_most) sc_most = cnt;
+        img_new_swapchain(ld64(A(3))); }
     uint32_t *u2 = (uint32_t *)ci;
     int need_vswap = scale_on() && (u2[11] != game_w || u2[12] != game_h || u2[9] != game_fmt) && (u2[14] & 2);
     if (r == 0) { extern void rt_vk_set_render_size(uint32_t, uint32_t); rt_vk_set_render_size(game_w, game_h);
@@ -1285,6 +1340,7 @@ typedef struct CmdState {
     uint64_t pool; Job *jobs; int njobs, capjobs; Block **blocks; int nblocks, capblocks;
     uint64_t *secondaries; int nsec, capsec;
     struct VtChk { const uint8_t *p, *out; uint32_t n, fmt, bx, by, w, h; int bw, bh, srgb; } *vt; int nvt, capvt;   /* [debug] vt_check: GPU-encoded blocks to validate */
+    struct ViaBuf { uint64_t buf, off; Block *blk; uint64_t blk_off, layer; uint32_t rl, ih, w, h, layers; int bc7, bw, bh; } *via; int nvia, capvia;   /* emulated image -> game buffer copies, see h_copy_img_to_buf */
 } CmdState;
 static Block **free_blocks; static int nfree_blocks, capfree_blocks;
 static long long astc_stat_images, astc_stat_regions, astc_stat_bytes, astc_stat_us, astc_stat_fail, astc_stat_gpu, astc_stat_bc7;
@@ -1362,8 +1418,27 @@ static int bc7_for(uint32_t fmt, const uint8_t *ci) {   /* this new emulated ima
     if (*(const uint32_t *)(ci + 56) & ~0x7u) return 0;                   /* usage: TRANSFER_SRC / TRANSFER_DST / SAMPLED only */
     return bc7_on();
 }
-static uint64_t img1d_h[64]; static uint32_t img1d_w[64], img1d_f[64]; static int img1d_n; static uint8_t img1d_tr[64];   /* tr: has left UNDEFINED */
-static int img1d_is(uint64_t h) { for (int i = 0; i < img1d_n; i++) if (img1d_h[i] == h) return i + 1; return 0; }
+/* the game's 1-D images, in every build: h_copy_buf_to_img adds the transition they miss (the list once was only filled
+ * together with the development log below, so release builds never had it) */
+#define IMG1D_MAX 1024
+static uint64_t img1d_h[IMG1D_MAX]; static uint32_t img1d_w[IMG1D_MAX], img1d_f[IMG1D_MAX]; static int img1d_n, img1d_open; static uint8_t img1d_tr[IMG1D_MAX];   /* tr: has left UNDEFINED; open: how many have not */
+static pthread_mutex_t img1d_mu = PTHREAD_MUTEX_INITIALIZER;
+static int img1d_find(uint64_t h) { if (h) for (int i = 0; i < img1d_n; i++) if (img1d_h[i] == h) return i + 1; return 0; }   /* img1d_mu held */
+static int img1d_is(uint64_t h) { if (!__atomic_load_n(&img1d_n, __ATOMIC_RELAXED)) return 0; pthread_mutex_lock(&img1d_mu); int k = img1d_find(h); pthread_mutex_unlock(&img1d_mu); return k; }
+static int img1d_add(uint64_t h, uint32_t w, uint32_t f) {
+    pthread_mutex_lock(&img1d_mu);
+    int k = 0; while (k < img1d_n && img1d_h[k]) k++;                    /* the place of a destroyed one, else a new one */
+    if (k == IMG1D_MAX) { pthread_mutex_unlock(&img1d_mu); static int said; if (!said++) fprintf(stderr, "[vk] more than %d 1-D images: the rest keep the game's missing transition\n", IMG1D_MAX); return 0; }
+    img1d_h[k] = h; img1d_w[k] = w; img1d_f[k] = f; img1d_tr[k] = 0; img1d_open++; if (k == img1d_n) __atomic_store_n(&img1d_n, k + 1, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&img1d_mu); return k + 1;
+}
+static int img1d_moved(uint64_t h) {   /* it leaves UNDEFINED now: 1 = it was still there */
+    pthread_mutex_lock(&img1d_mu); int k = img1d_find(h), was = k && !img1d_tr[k - 1]; if (was) { img1d_tr[k - 1] = 1; img1d_open--; } pthread_mutex_unlock(&img1d_mu); return was;
+}
+static void img1d_forget(uint64_t h) {   /* destroyed: the driver may give the same handle to another image */
+    if (!__atomic_load_n(&img1d_n, __ATOMIC_RELAXED)) return;
+    pthread_mutex_lock(&img1d_mu); int k = img1d_find(h); if (k) { if (!img1d_tr[k - 1]) img1d_open--; img1d_h[k - 1] = 0; } pthread_mutex_unlock(&img1d_mu);
+}
 static int img1d_log(void) { static int on = -1; if (on < 0) on = WZM_DEV && atoi(rt_setting("debug", "img1d", "1")); return on; }
 
 /* vkAllocateMemory with a fallback. The game is made for phones, where all memory is one pool the GPU can use. On PCs
@@ -1419,6 +1494,7 @@ void rt_vk_mem_report(const char *why) {
                       (unsigned long long)(bu[h] >> 20), (unsigned long long)(sz[h] >> 20), (fl[h] & 1) ? ", device local" : "");
     fprintf(stderr, "[vk] GPU memory%s%s (used / budget):%s\n", why ? " " : "", why ? why : "", b);
 }
+static HMap m_vtset; static uint64_t vt_dpool, vt_spare[512]; static int vt_nspare;   /* upload buffer -> its descriptor set for terrain tiles (vt_set_for); sets of buffers that are gone */
 /* All of the ASTC emulation's idle upload buffers (16 MB each, kept for reuse) are given back to the driver. Used when
  * the game's own allocation fails everywhere: it matters more than our reuse. Returns the bytes freed. */
 static uint64_t astc_trim_free_blocks(void) {
@@ -1428,7 +1504,9 @@ static uint64_t astc_trim_free_blocks(void) {
     if (!db || !fm) return 0;
     uint64_t freed = 0;
     pthread_mutex_lock(&astc_mu);
-    for (int i = 0; i < nfree_blocks; i++) { Block *b = free_blocks[i]; db(dev, b->buf, NULL); fm(dev, b->mem, NULL); freed += b->size; free(b); }
+    for (int i = 0; i < nfree_blocks; i++) { Block *b = free_blocks[i];
+        uint64_t *set = hm_del(&m_vtset, b->buf); if (set && vt_nspare < 512) vt_spare[vt_nspare++] = *set; free(set);   /* else a new buffer with the same handle gets a set of the old one, and after 512 buffers no terrain tile is converted any more */
+        db(dev, b->buf, NULL); fm(dev, b->mem, NULL); freed += b->size; free(b); }
     nfree_blocks = 0;
     pthread_mutex_unlock(&astc_mu);
     return freed;
@@ -1544,23 +1622,24 @@ static void h_create_image(Ctx *c) {   /* (device, pCreateInfo, pAllocator, pIma
         pthread_mutex_lock(&astc_mu); hm_put(&m_img, ld64(A(3)), ci2); astc_stat_images++; if (bc7) astc_stat_bc7++; pthread_mutex_unlock(&astc_mu);
     }
     if (r != 0) { static int nf = 0; if (nf < 30) { nf++; fprintf(stderr, "[vk] vkCreateImage format %u %ux%u usage %#x -> %d\n", fmt, w, hgt, ld32(A(1) + 56), r); } }
-    if (r == 0 && *(uint32_t *)(ci + 20) == 0 && img1d_log()) {              /* VK_IMAGE_TYPE_1D */
-        if (img1d_n < 64) { img1d_h[img1d_n] = ld64(A(3)); img1d_f[img1d_n] = fmt; img1d_w[img1d_n++] = w; }
-        fprintf(stderr, "[img1d] #%d create %#llx: format %u, %ux%ux%u, %u mips, %u layers, usage %#x, flags %#x, tiling %u\n", img1d_n, (unsigned long long)ld64(A(3)),
-                fmt, w, hgt, *(uint32_t *)(ci + 36), *(uint32_t *)(ci + 40), *(uint32_t *)(ci + 44), *(uint32_t *)(ci + 56), *(uint32_t *)(ci + 16), *(uint32_t *)(ci + 52)); fflush(stderr);
+    if (r == 0 && *(uint32_t *)(ci + 20) == 0) {              /* VK_IMAGE_TYPE_1D */
+        int k1 = img1d_add(ld64(A(3)), w, fmt);
+        if (img1d_log()) fprintf(stderr, "[img1d] #%d create %#llx: format %u, %ux%ux%u, %u mips, %u layers, usage %#x, flags %#x, tiling %u\n", k1, (unsigned long long)ld64(A(3)),
+                fmt, w, hgt, *(uint32_t *)(ci + 36), *(uint32_t *)(ci + 40), *(uint32_t *)(ci + 44), *(uint32_t *)(ci + 56), *(uint32_t *)(ci + 16), *(uint32_t *)(ci + 52));
     }
     RET(r);
 }
 static void h_destroy_image(Ctx *c) {   /* (device, image, pAllocator) */
     pthread_mutex_lock(&astc_mu); ConvImg *ci = hm_del(&m_img, A(1)); pthread_mutex_unlock(&astc_mu);
     r32_has(A(1), 1); rb10_has(A(1), 1);   /* [rb10] */
-    fx_forget_image(A(1));   /* [fsr4live] */
+    img1d_forget(A(1));
+    fx_forget_image(A(1)); mbg_forget_image(A(1));   /* [fsr4live] [mbglive] */
     ((void (*)(void *, uint64_t, void *))ENT()->host)(P(0), A(1), NULL);
     if (ci && ci->own_mem) ((void (*)(void *, uint64_t, void *))get_export("vkFreeMemory"))(P(0), ci->own_mem, NULL);
     free(ci);
 }
 static void h_destroy_image_view(Ctx *c) {   /* (device, view, pAllocator) [fsr4live] our framebuffers on the game's view go with it */
-    fx_forget_view(A(1));
+    fx_forget_view(A(1)); mbg_forget_view(A(1));
     ((void (*)(void *, uint64_t, void *))ENT()->host)(P(0), A(1), NULL);
 }
 /* Converted (ASTC -> RGBA8) images can get memory of their own. Suspected: the game sub-allocates its textures from big blocks and
@@ -1725,11 +1804,11 @@ static void cmd_release(CmdState *s) {   /* astc_mu held: the GPU is done with t
         if (nfree_blocks == capfree_blocks) { capfree_blocks = capfree_blocks ? capfree_blocks * 2 : 64; free_blocks = realloc(free_blocks, capfree_blocks * sizeof *free_blocks); }
         free_blocks[nfree_blocks++] = s->blocks[i];
     }
-    s->nblocks = 0; s->njobs = 0; s->nsec = 0;
+    s->nblocks = 0; s->njobs = 0; s->nsec = 0; s->nvia = 0;
 }
 static void cmd_forget(uint64_t cmd) {   /* astc_mu held */
     CmdState *s = hm_del(&m_cmd, cmd);
-    if (s) { cmd_release(s); free(s->jobs); free(s->blocks); free(s->secondaries); free(s->vt); free(s); }
+    if (s) { cmd_release(s); free(s->jobs); free(s->blocks); free(s->secondaries); free(s->vt); free(s->via); free(s); }
 }
 static void h_allocate_cmd(Ctx *c) {   /* (device, VkCommandBufferAllocateInfo*: pool 16, level 24, count 28, pCmds) */
     VkResult r = ((VkResult (*)(void *, void *, void *))ENT()->host)(P(0), P(1), P(2));
@@ -1807,15 +1886,20 @@ static Block *block_new(uint64_t need) {   /* astc_mu held */
         uint32_t fl = *(uint32_t *)(mprops + 4 + 8 * i);
         if ((rq[2] >> i & 1) && (fl & 6) == 6) { type = (int)i; if (!(fl & 1)) break; }   /* host-visible+coherent; prefer not device-local */
     }
-    if (type < 0) return NULL;
+    uint64_t mem = 0; void *ptr = NULL;
+    if (type < 0) goto failed;
     /* VkMemoryAllocateInfo: sType 5, pNext, allocationSize 16, memoryTypeIndex 24 (32 bytes) */
     uint8_t ai[32]; memset(ai, 0, sizeof ai); *(int32_t *)ai = 5; *(uint64_t *)(ai + 16) = rq[0]; *(uint32_t *)(ai + 24) = (uint32_t)type;
-    uint64_t mem = 0; if (am(dev, ai, NULL, &mem) != 0) return NULL;
-    if (bbm(dev, buf, mem, 0) != 0) return NULL;
-    void *ptr = NULL; if (mm(dev, mem, 0, ~0ull, 0, &ptr) != 0 || !ptr) return NULL;
+    if (am(dev, ai, NULL, &mem) != 0) { mem = 0; goto failed; }
+    if (bbm(dev, buf, mem, 0) != 0) goto failed;
+    if (mm(dev, mem, 0, ~0ull, 0, &ptr) != 0 || !ptr) goto failed;
     Block *b = calloc(1, sizeof *b); b->buf = buf; b->mem = mem; b->ptr = ptr; b->size = size;
     static int nb = 0; nb++; if (nb <= 8 || nb % 16 == 0) fprintf(stderr, "[astc] upload buffer #%d: %llu MB\n", nb, (unsigned long long)(size >> 20));
     return b;
+failed:   /* graphics memory is full: keep nothing of it (this comes again with every texture) */
+    ((void (*)(void *, uint64_t, void *))get_export("vkDestroyBuffer"))(dev, buf, NULL);
+    if (mem) ((void (*)(void *, uint64_t, void *))get_export("vkFreeMemory"))(dev, mem, NULL);
+    return NULL;
 }
 /* space for `need` bytes in one of cmd's upload buffers: returns the block, offset in *off (astc_mu held) */
 static Block *cmd_alloc(CmdState *s, uint64_t need, uint64_t *off) {
@@ -1913,6 +1997,54 @@ static void upchk_submit(uint64_t cmd, int phase) {   /* phase 0: just before th
     if (phase && tot && (tot % 2000) < 3 ) { static long long last; if (tot / 2000 != last) { last = tot / 2000; fprintf(stderr, "[upchk] uploads %lld, changed before submit %lld, during GPU copy %lld\n", tot, pre, post); fflush(stderr); } }
     pthread_mutex_unlock(&upchk_mu); pthread_mutex_unlock(&astc_mu);
 }
+/* Emulated ASTC image -> buffer -> emulated ASTC image. When a streamed picture grows by one size step, the game copies the
+ * smaller mips from the previous image; mips whose sizes do not match (height or width rounded up to one block: a 512x64
+ * picture has a 16x8 step, but mip 1 of the 32x8 step is 16x4) go through a staging buffer: vkCmdCopyImageToBuffer, a
+ * barrier, vkCmdCopyBufferToImage (libgame 0x1887158 -> 0x18879c8). Without this hook
+ *  - the upload half was decoded at submit, before the GPU had written the buffer: the small mips became whatever was in
+ *    that memory (Winter Nuketown lamp posts blue from far away, on every start another colour), and
+ *  - the GPU wrote BC7 / RGBA8 texels into room meant for ASTC blocks (4 to 16 times as much for 8x8 blocks), over the
+ *    neighbouring data of the game's staging ring.
+ * Now the first half goes to one of our own upload buffers and the second half copies from there, nothing is decoded.
+ * [graphics] astc_via_buffer=0 / WZM_ASTC_VIA_BUFFER=0: the old behaviour, for comparisons. */
+static long via_n_out, via_n_in;
+static void h_copy_img_to_buf(Ctx *c) {   /* (cmd, srcImage, srcLayout, dstBuffer, regionCount, pRegions) */
+    typedef void (*PFN)(uint64_t, uint64_t, uint32_t, uint64_t, uint32_t, const void *);
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("WZM_ASTC_VIA_BUFFER"); int v = e ? strcmp(e, "0") != 0 : atoi(rt_setting("graphics", "astc_via_buffer", "1")) != 0;
+        fprintf(stderr, "[astc] image copies through a buffer: %s\n", v ? "handled" : "NOT handled (switched off)"); fflush(stderr); on = v; }
+    pthread_mutex_lock(&astc_mu);
+    ConvImg *ip = hm_get(&m_img, A(1)), ci; if (ip) ci = *ip;
+    if (!ip || !on) { pthread_mutex_unlock(&astc_mu); ((PFN)ENT()->host)(A(0), A(1), (uint32_t)A(2), A(3), (uint32_t)A(4), P(5)); return; }
+    uint32_t n = (uint32_t)A(4); CmdState *s = cmd_state(A(0), 1);
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t r[56]; memcpy(r, (const void *)(uintptr_t)(A(5) + 56ull * i), 56);
+        uint32_t mip = *(uint32_t *)(r + 20), layers = *(uint32_t *)(r + 28);
+        int32_t ox = *(int32_t *)(r + 32), oy = *(int32_t *)(r + 36);
+        uint32_t ew = *(uint32_t *)(r + 44), eh = *(uint32_t *)(r + 48), ed = *(uint32_t *)(r + 52); if (!ed) ed = 1;
+        uint32_t mw = ci.w >> mip ? ci.w >> mip : 1, mh = ci.h >> mip ? ci.h >> mip : 1;
+        if ((uint32_t)ox >= mw || (uint32_t)oy >= mh) continue;
+        if (ew > mw - (uint32_t)ox) ew = mw - (uint32_t)ox;
+        if (eh > mh - (uint32_t)oy) eh = mh - (uint32_t)oy;
+        if (!ew || !eh || !layers) continue;
+        uint32_t rl = (ew + 3) & ~3u, ih = (eh + 3) & ~3u; uint64_t layer = ci.bc7 ? (uint64_t)(rl / 4) * (ih / 4) * 16 : (uint64_t)rl * ih * 4, off = 0;
+        Block *blk = cmd_alloc(s, layer * layers * ed, &off);
+        if (!blk) { static int nw = 0; if (nw++ < 5) fprintf(stderr, "[astc] no upload buffer for an image copy through a buffer: skipped\n"); continue; }
+        if (s->nvia == s->capvia) { s->capvia = s->capvia ? s->capvia * 2 : 16; s->via = realloc(s->via, s->capvia * sizeof *s->via); }
+        struct ViaBuf *v = &s->via[s->nvia++];
+        v->buf = A(3); v->off = *(uint64_t *)r; v->blk = blk; v->blk_off = off; v->layer = layer; v->rl = rl; v->ih = ih; v->w = ew; v->h = eh; v->layers = layers * ed; v->bc7 = ci.bc7; v->bw = ci.bw; v->bh = ci.bh;
+        *(uint64_t *)r = off; *(uint32_t *)(r + 8) = rl; *(uint32_t *)(r + 12) = ih; *(uint32_t *)(r + 44) = ew; *(uint32_t *)(r + 48) = eh; *(uint32_t *)(r + 52) = ed;
+        ((PFN)ENT()->host)(A(0), A(1), (uint32_t)A(2), blk->buf, 1, r);
+        if (++via_n_out == 1 || via_n_out % 1000 == 0) { fprintf(stderr, "[astc] image copies through a buffer: %ld out, %ld in (this one: mip %u, %ux%u, %s)\n", via_n_out, via_n_in, mip, ew, eh, ci.bc7 ? "BC7" : "RGBA8"); fflush(stderr); }
+    }
+    pthread_mutex_unlock(&astc_mu);
+}
+/* the buffer half: is this upload's source something h_copy_img_to_buf put into one of our buffers? (astc_mu held; newest first) */
+static struct ViaBuf *via_find(CmdState *s, uint64_t buf, uint64_t off, const ConvImg *ci, uint32_t slices) {
+    for (int k = s->nvia - 1; k >= 0; k--) { struct ViaBuf *v = &s->via[k];
+        if (v->buf == buf && v->off == off) return v->bc7 == ci->bc7 && v->bw == ci->bw && v->bh == ci->bh && v->layers >= slices ? v : NULL; }
+    return NULL;
+}
 static void h_copy_buf_to_img(Ctx *c) {   /* (cmd, srcBuffer, dstImage, dstLayout, regionCount, pRegions) */
     typedef void (*PFN)(uint64_t, uint64_t, uint64_t, uint32_t, uint32_t, void *);
     pthread_mutex_lock(&astc_mu);
@@ -1925,9 +2057,8 @@ static void h_copy_buf_to_img(Ctx *c) {   /* (cmd, srcBuffer, dstImage, dstLayou
          * copies into them and samples them as GENERAL without any barrier. Phone drivers do not care; here the contents
          * are formally undefined (RenderDoc replays them as zero, which made every dynamic light black in captures).
          * The missing transition is added before the first upload. [graphics] image1d_transition=0 off. */
-        if (k1 && !img1d_tr[k1 - 1]) {
+        if (k1 && img1d_moved(A(2))) {
             static int on = -1; if (on < 0) on = atoi(rt_setting("graphics", "image1d_transition", "1"));
-            img1d_tr[k1 - 1] = 1;
             if (on) {
                 uint8_t b[72]; memset(b, 0, sizeof b); *(int32_t *)b = 45; *(uint32_t *)(b + 20) = 0x1000 /* TRANSFER_WRITE */; *(uint32_t *)(b + 24) = 0; *(uint32_t *)(b + 28) = (uint32_t)A(3);
                 *(uint32_t *)(b + 32) = ~0u; *(uint32_t *)(b + 36) = ~0u; *(uint64_t *)(b + 40) = A(2);
@@ -1974,6 +2105,15 @@ static void h_copy_buf_to_img(Ctx *c) {   /* (cmd, srcBuffer, dstImage, dstLayou
         if (ed > 1) { static int said; if (said++ < 5) fprintf(stderr, "[astc] 3D ASTC upload: %ux%ux%u (mip %u, format %u): all %u slices decoded\n", ew, eh, ed, mip, ci->orig, ed); }
         uint32_t slices = layers * ed;
         uint32_t rlx = rl ? rl : ew, ihx = ih ? ih : eh;
+        struct ViaBuf *via = s->nvia ? via_find(s, A(1), boff, ci, slices) : NULL;
+        if (via) {   /* the GPU fills this buffer in the same command buffer: take the texels from our copy, nothing to decode */
+            uint32_t vw = via->bc7 ? via->rl : via->w, vhh = via->bc7 ? via->ih : via->h;   /* BC7: whole blocks were copied; RGBA8: no more than the picture has, the rest is what was in the buffer before */
+            if (cw > vw) cw = vw;
+            if (chh > vhh) chh = vhh;
+            ub[i] = via->blk->buf; *(uint64_t *)o = via->blk_off; *(uint32_t *)(o + 8) = via->rl; *(uint32_t *)(o + 12) = via->ih;
+            *(uint32_t *)(o + 44) = cw; *(uint32_t *)(o + 48) = chh; *(uint32_t *)(o + 52) = ed; via_n_in++; via->buf = 0;
+            continue;
+        }
         uint64_t off = 0, eoff = 0;
         Block *blk = cmd_alloc(s, (uint64_t)cw * chh * 4 * slices, &off), *eblk = NULL;
         if (!blk) { ok = 0; break; }
@@ -2049,10 +2189,11 @@ static void h_pipeline_barrier(Ctx *c) {   /* (cmd, srcStage, dstStage, depFlags
           fprintf(stderr, "[vk] vkCmdPipelineBarrier call %ld: %u memory, %u buffer, %u image barriers (image barriers so far %ld, empty ranges %ld)", k, (uint32_t)A(4), (uint32_t)A(6), (uint32_t)a8, nimg, nbad);
           if (a8) fprintf(stderr, "; first: image %#llx layout %u -> %u mips %u+%u layers %u+%u", (unsigned long long)*(const uint64_t *)(b + 40), *(const uint32_t *)(b + 24), *(const uint32_t *)(b + 28), *(const uint32_t *)(b + 52), *(const uint32_t *)(b + 56), *(const uint32_t *)(b + 60), *(const uint32_t *)(b + 64));
           fprintf(stderr, "\n"); fflush(stderr); } }
+    if (__atomic_load_n(&img1d_open, __ATOMIC_RELAXED) > 0)             /* one the game moves itself needs nothing from us */
+        for (uint32_t i = 0; i < (uint32_t)a8; i++) img1d_moved(*(const uint64_t *)(uintptr_t)(a9 + 72ull * i + 40));
     if (img1d_n && img1d_log()) {
         for (uint32_t i = 0; i < (uint32_t)a8; i++) {      /* VkImageMemoryBarrier, 72 bytes: old 24, new 28, image 40, aspect 48, mips 52+56, layers 60+64 */
             const uint8_t *b = (const uint8_t *)(uintptr_t)(a9 + 72ull * i); int k = img1d_is(*(const uint64_t *)(b + 40));
-            if (k) img1d_tr[k - 1] = 1;
             static long nl; if (k && nl < 200) { nl++; fprintf(stderr, "[img1d] #%d barrier: layout %u -> %u, access %#x -> %#x, aspect %#x, mips %u+%u, layers %u+%u, stages %#x -> %#x\n", k, *(const uint32_t *)(b + 24), *(const uint32_t *)(b + 28),
                 *(const uint32_t *)(b + 16), *(const uint32_t *)(b + 20), *(const uint32_t *)(b + 48), *(const uint32_t *)(b + 52), *(const uint32_t *)(b + 56), *(const uint32_t *)(b + 60), *(const uint32_t *)(b + 64), (uint32_t)A(1), (uint32_t)A(2)); fflush(stderr); }
         }
@@ -2080,10 +2221,12 @@ static void h_copy_buf_to_img2(Ctx *c) {   /* not used by the game so far: repor
 }
 
 /* --- submit: decode the ASTC blocks of every command buffer about to run --- */
+static struct { uint64_t mem; uint8_t *base; } *own_maps; static int nown, capown;   /* memory that we have mapped ourselves for this submit */
 static uint8_t *buf_host_ptr(uint64_t buf, uint64_t off, uint64_t *mapped_mem) {   /* astc_mu held */
     BufBind *b = hm_get(&m_buf, buf); if (!b) return NULL;
     MemMap *m = hm_get(&m_mem, b->mem);
     if (m) return m->base + b->off + off;
+    for (int i = 0; i < nown; i++) if (own_maps[i].mem == b->mem) return own_maps[i].base + b->off + off;   /* [maponce] mapping it twice is not allowed */
     /* not mapped by the game right now: map it ourselves for the decode */
     void *p = NULL; typedef VkResult (*PFN_MM)(void *, uint64_t, uint64_t, uint64_t, uint32_t, void **);
     if (((PFN_MM)get_export("vkMapMemory"))(last_device, b->mem, 0, ~0ull, 0, &p) != 0 || !p) return NULL;
@@ -2091,7 +2234,7 @@ static uint8_t *buf_host_ptr(uint64_t buf, uint64_t off, uint64_t *mapped_mem) {
 }
 /* --- parallel decode: all regions of one submit are decoded by a small worker pool plus the submitting thread --- */
 typedef struct { const uint8_t *src; Job j; } Task;
-static Task *tasks; static int ntasks, captasks; static uint64_t *own_maps; static int nown, capown;
+static Task *tasks; static int ntasks, captasks;
 static pthread_mutex_t pool_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t pool_cv = PTHREAD_COND_INITIALIZER, done_cv = PTHREAD_COND_INITIALIZER;
 static volatile int pool_next, pool_left; static unsigned pool_gen; static int pool_n = -1;
 static uint64_t bc7_layer(const Job *j) { return (uint64_t)((j->w + 3) / 4) * ((j->h + 3) / 4) * 16; }
@@ -2156,8 +2299,9 @@ static void split_tasks(void) {
     for (int r = 0; r < nrjobs; r++) {
         const Job *j = &rjobs[r].j; uint64_t own = 0;
         const uint8_t *src = buf_host_ptr(j->src_buf, j->src_off, &own);
-        if (!src) { astc_stat_fail++; static int nw = 0; if (nw++ < 10) fprintf(stderr, "[astc] staging buffer %#llx not found: texture left black\n", (unsigned long long)j->src_buf); continue; }
-        if (own) { if (nown == capown) { capown = capown ? capown * 2 : 16; own_maps = realloc(own_maps, capown * sizeof *own_maps); } own_maps[nown++] = own; }
+        if (!src) { astc_stat_fail++; static int nw = 0; if (nw++ < 10) fprintf(stderr, "[astc] staging buffer %#llx not found: texture left black\n", (unsigned long long)j->src_buf);
+            memset(j->dst, 0, (size_t)j->w * j->h * 4 * j->layers); if (j->bc7) memset(j->enc, 0, (size_t)bc7_layer(j) * j->layers); continue; }   /* else it shows what was in the upload buffer before */
+        if (own) { if (nown == capown) { capown = capown ? capown * 2 : 16; own_maps = realloc(own_maps, capown * sizeof *own_maps); } own_maps[nown].mem = own; own_maps[nown++].base = (uint8_t *)src - j->src_off - ((BufBind *)hm_get(&m_buf, j->src_buf))->off; }
         uint32_t bpr_used = (j->w + j->bw - 1) / j->bw, brows = (j->h + j->bh - 1) / j->bh;
         uint32_t strip = bpr_used * brows > 1024 ? 1024 / bpr_used : brows; if (strip < 1) strip = 1;
         uint64_t layer_src = (uint64_t)j->bpr * j->rows_per_layer * 16, layer_dst = (uint64_t)j->w * j->h * 4;
@@ -2475,6 +2619,7 @@ struct MbgRp { uint64_t rp, ours, pipe, pipe2; uint32_t na, fmt[2], samples[2], 
 static MbgRp mbg_rps[8]; static int mbg_nrp; static pthread_mutex_t mbg_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct { uint64_t rp; int sig; } mbg_cand[1024]; static int mbg_ncand; static long long mbg_nnote;   /* the game creates these passes over and over: last 1024 handles */
 static void mbg_rp_note(uint64_t rp, uint64_t ci, int v2) {   /* at vkCreateRenderPass: remember scene-shading-like passes */
+    pthread_mutex_lock(&mbg_mu); for (int i = 0; i < 1024 && i < mbg_ncand; i++) if (mbg_cand[i].rp == rp) mbg_cand[i].rp = 0; pthread_mutex_unlock(&mbg_mu);   /* [oldhandle] a pass that is gone had this handle: the new one can be any */
     uint32_t na = ld32(ci + 20); uint64_t at = ld64(ci + 24); if (na != 2 || !at) return;
     MbgRp r; memset(&r, 0, sizeof r); r.rp = rp; r.na = 2; r.ci = -1; r.di = -1;
     for (uint32_t i = 0; i < 2; i++) {
@@ -2487,7 +2632,7 @@ static void mbg_rp_note(uint64_t rp, uint64_t ci, int v2) {   /* at vkCreateRend
     pthread_mutex_lock(&mbg_mu);
     for (int i = 0; i < mbg_nrp; i++) if (!memcmp(mbg_rps[i].fmt, r.fmt, 8) && !memcmp(mbg_rps[i].fin, r.fin, 8) && mbg_rps[i].ci == r.ci) sig = i;
     if (sig < 0 && mbg_nrp < 8) { sig = mbg_nrp; mbg_rps[mbg_nrp++] = r; }
-    if (sig >= 0) { int k = -1; for (int j = 1; j <= 1024 && j <= mbg_ncand; j++) { int i = (mbg_ncand - j) % 1024; if (mbg_cand[i].rp == rp) { k = i; break; } }
+    if (sig >= 0) { int k = -1; for (int j = 1; j <= 1024 && j <= mbg_ncand; j++) { int i = (mbg_ncand - j) % 1024; if (!mbg_cand[i].rp) { k = i; break; } }
                     if (k < 0) { k = mbg_ncand % 1024; mbg_ncand++; } mbg_cand[k].rp = rp; mbg_cand[k].sig = sig; }
     pthread_mutex_unlock(&mbg_mu);
     if (mbg_nnote++ < 4) fprintf(stderr, "[menubg] scene pass candidate: render pass %llx (colour %u, depth %u, final layouts %u / %u)\n", (unsigned long long)rp, r.fmt[r.ci], r.fmt[r.di], r.fin[r.ci], r.fin[r.di]); fflush(stderr);
@@ -2700,6 +2845,7 @@ static void mbg_ldr_note(uint64_t rp, uint64_t ci, int v2) {
     uint32_t na = ld32(ci + 20); uint64_t at = ld64(ci + 24);
     { pthread_mutex_lock(&mbg_mu); int k = mbg_nall % 4096; mbg_nall++; mbg_allrp[k].rp = rp; mbg_allrp[k].na = na;
       for (uint32_t i = 0; i < 3; i++) mbg_allrp[k].f[i] = (at && i < na) ? ld32(at + (v2 ? 56ull * i + 20 : 36ull * i + 4)) : 0; pthread_mutex_unlock(&mbg_mu); }
+    pthread_mutex_lock(&mbg_mu); for (int i = 0; i < 1024 && i < mbg_nlcand; i++) if (mbg_lcand[i].rp == rp) mbg_lcand[i].rp = 0; pthread_mutex_unlock(&mbg_mu);   /* [oldhandle] */
     if (na < 1 || na > 2 || !at) return;   /* the tonemap pass: RGBA8 colour (+ an R8 side output), no depth */
     uint32_t f = ld32(at + (v2 ? 20 : 4)), s = ld32(at + (v2 ? 24 : 8)), fin = ld32(at + (v2 ? 48 : 32));
     if (s != 1 || (f != 37 && f != 43 && f != 44 && f != 50)) return;
@@ -2708,7 +2854,7 @@ static void mbg_ldr_note(uint64_t rp, uint64_t ci, int v2) {
     int sig = -1; for (int i = 0; i < mbg_nldr; i++) if (mbg_ldrs[i].fmt == f && mbg_ldrs[i].fin == fin) sig = i;
     if (sig < 0 && mbg_nldr < 8) { sig = mbg_nldr++; memset(&mbg_ldrs[sig], 0, sizeof mbg_ldrs[sig]); mbg_ldrs[sig].fmt = f; mbg_ldrs[sig].fin = fin;
         fprintf(stderr, "[menubg] tonemap pass candidate: format %u, final layout %u\n", f, fin); fflush(stderr); }
-    if (sig >= 0) { int k = -1; for (int i = 0; i < 1024 && i < mbg_nlcand; i++) if (mbg_lcand[i].rp == rp) k = i;
+    if (sig >= 0) { int k = -1; for (int i = 0; i < 1024 && i < mbg_nlcand; i++) if (!mbg_lcand[i].rp) k = i;
                     if (k < 0) { k = mbg_nlcand % 1024; mbg_nlcand++; } mbg_lcand[k].rp = rp; mbg_lcand[k].sig = sig; }
     pthread_mutex_unlock(&mbg_mu);
 }
@@ -2749,22 +2895,51 @@ static int mbg_hdr_copy_ready(uint32_t w, uint32_t h, uint32_t fmt) {
     fprintf(stderr, "[menubg] tonemap-side objects ready (scene colour %ux%u, format %u, read in place)\n", w, h, fmt); fflush(stderr);
     return 1;
 }
-/* a descriptor set {picture, view of the game's scene colour image in layout lay}, one per image / layout */
+/* [mbglive] The two caches below are keyed by the game's handles, and handles are reused (see [fsr4live]): every match and
+ * every return to the menu makes new render targets. A stale entry was our framebuffer on a destroyed view (vkCmdBeginRenderPass
+ * crashed in the driver while a match loaded, Backend thread, guest 0xec6ed0) or our view of a destroyed scene colour image. The
+ * lists also ran full after 16 images (about 8 matches): no picture any more. The game destroys an image / view only once the GPU
+ * is done with it, and our use of it is in the same command buffers, so ours go with it; a freed descriptor set is written again. */
+static pthread_mutex_t mbg_cache_mu = PTHREAD_MUTEX_INITIALIZER;
+static void mbg_forgot(const char *what, uint64_t h, int n) {   /* dev builds: proof in the log that the clean-up ran */
+    static int nlog; if (!WZM_DEV || !n || nlog >= 200) return;
+    nlog++; fprintf(stderr, "[mbglive] the game destroyed %s %llx: %d of ours dropped\n", what, (unsigned long long)h, n); fflush(stderr);
+}
+static void mbg_forget_image(uint64_t img) {
+    if (!img || !last_device) return;
+    int n = 0; pthread_mutex_lock(&mbg_cache_mu);
+    for (int i = 0; i < mbg_nhsets; i++) if (mbg_hsets[i].img == img) {
+        if (mbg_hsets[i].view) ((void (*)(void *, uint64_t, void *))GVK("vkDestroyImageView"))(last_device, mbg_hsets[i].view, NULL);
+        mbg_hsets[i].img = 0; mbg_hsets[i].view = 0; n++; }
+    if (mbg_hsrc == img) { mbg_hsrc = 0; mbg_pend = 0; }
+    mbg_forgot("image", img, n); pthread_mutex_unlock(&mbg_cache_mu);
+}
+static void mbg_forget_view(uint64_t view) {
+    if (!view || !last_device) return;
+    int n = 0; pthread_mutex_lock(&mbg_cache_mu);
+    for (int i = 0; i < mbg_nlfb; i++) if (mbg_lfbs[i].cview == view) {
+        ((void (*)(void *, uint64_t, void *))GVK("vkDestroyFramebuffer"))(last_device, mbg_lfbs[i].fb, NULL); mbg_lfbs[i].cview = 0; mbg_lfbs[i].fb = 0; n++; }
+    mbg_forgot("view", view, n); pthread_mutex_unlock(&mbg_cache_mu);
+}
+/* a descriptor set {picture, view of the game's scene colour image in layout lay}, one per image / layout (mbg_cache_mu held) */
 static uint64_t mbg_set_for(uint64_t img, uint32_t lay) {
-    for (int i = 0; i < mbg_nhsets; i++) if (mbg_hsets[i].img == img && mbg_hsets[i].lay == lay) return mbg_hsets[i].set;
-    if (mbg_nhsets >= 16) return 0;
+    int slot = -1; if (!img) return 0;
+    for (int i = 0; i < mbg_nhsets; i++) { if (mbg_hsets[i].img == img && mbg_hsets[i].lay == lay) return mbg_hsets[i].set; if (!mbg_hsets[i].img && slot < 0) slot = i; }
+    if (slot < 0 && mbg_nhsets >= 16) return 0;
     void *dev = last_device; uint64_t view = 0, set = 0;
     uint8_t vc[80]; memset(vc, 0, sizeof vc); *(int32_t *)vc = 15; *(uint64_t *)(vc + 24) = img; *(uint32_t *)(vc + 32) = 1; *(uint32_t *)(vc + 36) = mbg_hfmt;
     *(uint32_t *)(vc + 56) = 1; *(uint32_t *)(vc + 64) = 1; *(uint32_t *)(vc + 72) = 1;
     if (((PFN_GCreate)GVK("vkCreateImageView"))(dev, vc, NULL, &view) != 0) { fprintf(stderr, "[menubg] view of the scene colour failed\n"); return 0; }
     uint8_t asi[40]; memset(asi, 0, sizeof asi); *(int32_t *)asi = 34; *(uint64_t *)(asi + 16) = mbg_pool2; *(uint32_t *)(asi + 24) = 1; *(uint64_t *)(asi + 32) = (uint64_t)(uintptr_t)&mbg_dsl2;
-    if (((VkResult (*)(void *, void *, uint64_t *))GVK("vkAllocateDescriptorSets"))(dev, asi, &set) != 0) { fprintf(stderr, "[menubg] descriptor set failed\n"); return 0; }
+    if (slot >= 0) set = mbg_hsets[slot].set;   /* [mbglive] */
+    else if (((VkResult (*)(void *, void *, uint64_t *))GVK("vkAllocateDescriptorSets"))(dev, asi, &set) != 0) { fprintf(stderr, "[menubg] descriptor set failed\n"); ((void (*)(void *, uint64_t, void *))GVK("vkDestroyImageView"))(dev, view, NULL); return 0; }
     uint8_t dii[2][24]; *(uint64_t *)dii[0] = mbg_samp; *(uint64_t *)(dii[0] + 8) = mbg_view; *(uint32_t *)(dii[0] + 16) = 5;
     *(uint64_t *)dii[1] = mbg_samp; *(uint64_t *)(dii[1] + 8) = view; *(uint32_t *)(dii[1] + 16) = lay;
     uint8_t wr[2][64]; memset(wr, 0, sizeof wr);
     for (int i = 0; i < 2; i++) { *(int32_t *)wr[i] = 35; *(uint64_t *)(wr[i] + 16) = set; *(uint32_t *)(wr[i] + 24) = (uint32_t)i; *(uint32_t *)(wr[i] + 32) = 1; *(uint32_t *)(wr[i] + 36) = 1; *(uint64_t *)(wr[i] + 40) = (uint64_t)(uintptr_t)dii[i]; }
     ((void (*)(void *, uint32_t, void *, uint32_t, void *))GVK("vkUpdateDescriptorSets"))(dev, 2, wr, 0, NULL);
-    mbg_hsets[mbg_nhsets].img = img; mbg_hsets[mbg_nhsets].view = view; mbg_hsets[mbg_nhsets].set = set; mbg_hsets[mbg_nhsets].lay = lay; mbg_nhsets++;
+    if (slot < 0) slot = mbg_nhsets++;
+    mbg_hsets[slot].img = img; mbg_hsets[slot].view = view; mbg_hsets[slot].set = set; mbg_hsets[slot].lay = lay;
     fprintf(stderr, "[menubg] scene colour image %llx read in layout %u\n", (unsigned long long)img, lay); fflush(stderr);
     return set;
 }
@@ -2837,7 +3012,8 @@ static void mbg_barrier_note(uint64_t img, uint32_t layout) { mbg_barrier_note2(
 static void h_pipeline_barrier2(Ctx *c) {   /* (cmd, VkDependencyInfo*: imageMemoryBarrierCount 48, pImageMemoryBarriers 56; VkImageMemoryBarrier2 96 bytes: old 48, new 52, image 64) */
     uint64_t di = A(1);
     if (di) { uint32_t n = ld32(di + 48); uint64_t b = ld64(di + 56);
-        for (uint32_t i = 0; b && i < n; i++) mbg_barrier_note2(ld64(b + 96ull * i + 64), ld32(b + 96ull * i + 48), ld32(b + 96ull * i + 52), 1); }
+        for (uint32_t i = 0; b && i < n; i++) { mbg_barrier_note2(ld64(b + 96ull * i + 64), ld32(b + 96ull * i + 48), ld32(b + 96ull * i + 52), 1);
+            if (__atomic_load_n(&img1d_open, __ATOMIC_RELAXED) > 0) img1d_moved(ld64(b + 96ull * i + 64)); } }
     h_generic(c);
 }
 /* at the end of a single RGBA8 pass: if it follows the scene pass and has its size, the picture's own pixels */
@@ -2857,18 +3033,22 @@ static void mbg_ldr_end(uint64_t cmd, uint64_t rp, uint64_t fb, const uint32_t *
     if (!okf || f.n > 2 || f.w != mbg_pw2 || f.h != mbg_ph2) { if (nlog < 12) { nlog++; fprintf(stderr, "[menubg] after scene: tonemap candidate skipped (fb %s, %u attachments, %ux%u)\n", okf ? "known" : "unknown", okf ? f.n : 0, okf ? f.w : 0, okf ? f.h : 0); fflush(stderr); } return; }
     mbg_pend = 0;
     MbgLdr *l = &mbg_ldrs[sig]; if (!mbg_ldr_ready(l)) return;
+    uint64_t hsrc = mbg_hsrc; if (!hsrc) return;   /* [mbglive] one copy: mbg_forget_image may clear it on another thread (the barrier below must not get a NULL image) */
     uint32_t hl = mbg_hlay;
     if (hl != 5 && hl != 1 && hl != 1000314000) { static int n; if (n++ < 3) { fprintf(stderr, "[menubg] scene colour in layout %u at the tonemap pass: not drawn\n", hl); fflush(stderr); } return; }
-    uint64_t hset = mbg_set_for(mbg_hsrc, hl); if (!hset) return;
-    uint64_t ofb = 0;
-    for (int i = 0; i < mbg_nlfb; i++) if (mbg_lfbs[i].cview == f.v[0] && mbg_lfbs[i].sig == (uint32_t)sig) ofb = mbg_lfbs[i].fb;
+    pthread_mutex_lock(&mbg_cache_mu); uint64_t hset = mbg_set_for(hsrc, hl); if (!hset) { pthread_mutex_unlock(&mbg_cache_mu); return; }
+    uint64_t ofb = 0; int slot = -1;
+    for (int i = 0; i < mbg_nlfb; i++) { if (mbg_lfbs[i].fb && mbg_lfbs[i].cview == f.v[0] && mbg_lfbs[i].sig == (uint32_t)sig) ofb = mbg_lfbs[i].fb; if (!mbg_lfbs[i].fb && slot < 0) slot = i; }
     if (!ofb) {
+        if (slot < 0 && mbg_nlfb < 16) slot = mbg_nlfb++;
+        if (slot < 0) { pthread_mutex_unlock(&mbg_cache_mu); return; }   /* (a framebuffer per frame before) */
         uint64_t views[1] = { f.v[0] };
         uint8_t fc[64]; memset(fc, 0, sizeof fc); *(int32_t *)fc = 37; *(uint64_t *)(fc + 24) = l->ours; *(uint32_t *)(fc + 32) = 1; *(uint64_t *)(fc + 40) = (uint64_t)(uintptr_t)views;
         *(uint32_t *)(fc + 48) = f.w; *(uint32_t *)(fc + 52) = f.h; *(uint32_t *)(fc + 56) = 1;
-        if (((PFN_GCreate)GVK("vkCreateFramebuffer"))(last_device, fc, NULL, &ofb) != 0) return;
-        if (mbg_nlfb < 16) { mbg_lfbs[mbg_nlfb].cview = f.v[0]; mbg_lfbs[mbg_nlfb].fb = ofb; mbg_lfbs[mbg_nlfb].sig = (uint32_t)sig; mbg_nlfb++; }
+        if (((PFN_GCreate)GVK("vkCreateFramebuffer"))(last_device, fc, NULL, &ofb) != 0) { pthread_mutex_unlock(&mbg_cache_mu); return; }
+        mbg_lfbs[slot].cview = f.v[0]; mbg_lfbs[slot].fb = ofb; mbg_lfbs[slot].sig = (uint32_t)sig;
     }
+    pthread_mutex_unlock(&mbg_cache_mu);
     uint32_t ar[4] = { 0, 0, f.w, f.h };
     uint8_t bi[64]; memset(bi, 0, sizeof bi); *(int32_t *)bi = 43; *(uint64_t *)(bi + 16) = l->ours; *(uint64_t *)(bi + 24) = ofb; memcpy(bi + 32, ar, 16);
     ((void (*)(uint64_t, void *, uint32_t))GVK("vkCmdBeginRenderPass"))(cmd, bi, 0);
@@ -2884,7 +3064,7 @@ static void mbg_ldr_end(uint64_t cmd, uint64_t rp, uint64_t fb, const uint32_t *
     /* the game's next barrier on its scene colour only waits for its own readers (compute / the tonemap pass): make
      * everything after this wait for our fragment-shader reads, or the next frame's scene pass overwrites it while we
      * still read it (the picture showed through the operator in speckles) */
-    mbg_barrier(cmd, mbg_hsrc, 0x1, hl, hl, 0x20, 0, 0x80, 0x10000);
+    mbg_barrier(cmd, hsrc, 0x1, hl, hl, 0x20, 0, 0x80, 0x10000);
     trk_restore_gfx(cmd); trk_restore(cmd);
     if (mbg_ldraws++ < 3) { fprintf(stderr, "[menubg] picture drawn over the tonemapped image (%ux%u, format %u)\n", f.w, f.h, l->fmt); fflush(stderr); }
 }
@@ -2969,7 +3149,7 @@ static void trk_restore_gfx(uint64_t cmd) {
     if (t->has_vp) ((void (*)(uint64_t, uint32_t, uint32_t, const void *))GVK("vkCmdSetViewport"))(cmd, 0, 1, t->vp);
     if (t->has_sc) ((void (*)(uint64_t, uint32_t, uint32_t, const void *))GVK("vkCmdSetScissor"))(cmd, 0, 1, t->sc);
 }
-static HMap m_vtset; static uint64_t vt_dpool; static long long vt_stat_regions, vt_stat_fail;
+static long long vt_stat_regions, vt_stat_fail;
 /* [debug] vt_check=1: after the GPU has run a command buffer, the ASTC blocks the game's encoder produced (they sit in our
  * host-visible buffer) are validated one by one with the CPU decoder; blocks it rejects are logged in hex (first 60) with
  * totals, to see which encodings the game's GPU encoder emits that the strict decoder treats as errors. */
@@ -3025,7 +3205,8 @@ static uint64_t vt_set_for(void *dev, uint64_t buf) {   /* astc_mu held: descrip
     }
     uint64_t set = 0;
     uint8_t dai[40]; memset(dai, 0, sizeof dai); *(int32_t *)dai = 34; *(uint64_t *)(dai + 16) = vt_dpool; *(uint32_t *)(dai + 24) = 1; *(uint64_t *)(dai + 32) = (uint64_t)(uintptr_t)&g_dsl;
-    if (((VkResult (*)(void *, void *, uint64_t *))GVK("vkAllocateDescriptorSets"))(dev, dai, &set) != 0) return 0;
+    if (vt_nspare) set = vt_spare[--vt_nspare];   /* of an upload buffer that is gone (astc_trim_free_blocks) */
+    else if (((VkResult (*)(void *, void *, uint64_t *))GVK("vkAllocateDescriptorSets"))(dev, dai, &set) != 0) return 0;
     uint8_t bi[24]; memset(bi, 0, sizeof bi); *(uint64_t *)bi = buf; *(uint64_t *)(bi + 16) = ~0ull;
     uint8_t w[2][64]; memset(w, 0, sizeof w);
     for (int k = 0; k < 2; k++) { *(int32_t *)w[k] = 35; *(uint64_t *)(w[k] + 16) = set; *(uint32_t *)(w[k] + 24) = (uint32_t)k; *(uint32_t *)(w[k] + 32) = 1;
@@ -3137,7 +3318,7 @@ static void menubg_apply(void) {   /* astc_mu held, rjobs[] filled */
         Job *j = &rjobs[r].j; if (j->w < 256 || j->h < 128) continue;
         if (!mbg_probe && mbg_hw && (j->w != mbg_hw || j->h != mbg_hh)) continue;
         uint64_t own = 0; const uint8_t *src = buf_host_ptr(j->src_buf, j->src_off, &own); if (!src) continue;
-        if (own) { if (nown == capown) { capown = capown ? capown * 2 : 16; own_maps = realloc(own_maps, capown * sizeof *own_maps); } own_maps[nown++] = own; }
+        if (own) { if (nown == capown) { capown = capown ? capown * 2 : 16; own_maps = realloc(own_maps, capown * sizeof *own_maps); } own_maps[nown].mem = own; own_maps[nown++].base = (uint8_t *)src - j->src_off - ((BufBind *)hm_get(&m_buf, j->src_buf))->off; }
         uint64_t sz = (uint64_t)j->bpr * j->rows_per_layer * 16; if (sz > 4096) sz = 4096;
         uint64_t hv = 1469598103934665603ull; for (uint64_t i = 0; i < sz; i++) { hv ^= src[i]; hv *= 1099511628211ull; }
         if (mbg_probe && nlog < 600) { nlog++; fprintf(stderr, "[menubg] region %ux%u blocks %dx%d layers %u hash %016llx\n", j->w, j->h, j->bw, j->bh, j->layers, (unsigned long long)hv); fflush(stderr); }
@@ -3162,11 +3343,11 @@ static void menubg_apply(void) {   /* astc_mu held, rjobs[] filled */
 }
 static void decode_flush(uint64_t queue) {   /* astc_mu held: decode everything queued (GPU, else CPU threads) */
     menubg_apply();
-    if (!nrjobs) { for (int i = 0; i < nown; i++) ((void (*)(void *, uint64_t))get_export("vkUnmapMemory"))(last_device, own_maps[i]); nown = 0; return; }
+    if (!nrjobs) { for (int i = 0; i < nown; i++) ((void (*)(void *, uint64_t))get_export("vkUnmapMemory"))(last_device, own_maps[i].mem); nown = 0; return; }
     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
     int nr = nrjobs, on_gpu = gpu_decode(queue);
     if (!on_gpu) { split_tasks(); decode_all(); ntasks = 0; }
-    for (int i = 0; i < nown; i++) ((void (*)(void *, uint64_t))get_export("vkUnmapMemory"))(last_device, own_maps[i]);
+    for (int i = 0; i < nown; i++) ((void (*)(void *, uint64_t))get_export("vkUnmapMemory"))(last_device, own_maps[i].mem);
     nrjobs = 0; nown = 0;
     clock_gettime(CLOCK_MONOTONIC, &b);
     long long us = (b.tv_sec - a.tv_sec) * 1000000ll + (b.tv_nsec - a.tv_nsec) / 1000;
@@ -3195,7 +3376,8 @@ static void h_queue_submit(Ctx *c) {   /* (queue, submitCount, pSubmits: VkSubmi
     }
     { uint64_t q = A(0); uint32_t ns = (uint32_t)A(1); uint64_t subs = A(2); int uc = upchk_on();
       if (uc) for (uint32_t i = 0; i < ns; i++) { uint64_t si = subs + 72ull * i; uint32_t nc = ld32(si + 40); uint64_t pc = ld64(si + 48); for (uint32_t k = 0; k < nc; k++) upchk_submit(ld64(pc + 8ull * k), 0); }
-      RET(((VkResult (*)(uint64_t, uint32_t, void *, uint64_t))ENT()->host)(q, ns, P(2), A(3)));
+      uint8_t cp[72]; uint64_t ws[16]; uint32_t st[16];
+      RET(((VkResult (*)(uint64_t, uint32_t, const void *, uint64_t))ENT()->host)(q, ns, img_submit(ns, subs, cp, ws, st), A(3)));
       /* Work sent to the second queue family (family 1) is not ordered against the main queue by the game. Let it
        * finish before the submitting thread goes on. [graphics] queue_order=0 turns this off. */
       int side = 0;
@@ -3229,7 +3411,7 @@ void rt_astc_report(char *b, size_t n) {
     pthread_mutex_unlock(&astc_mu);
 }
 static void h_get_swapchain_images(Ctx *c); static void h_destroy_swapchain(Ctx *c); static void h_get_device_queue(Ctx *c);
-static void h_get_device_queue2(Ctx *c); static void h_queue_present(Ctx *c);
+static void h_get_device_queue2(Ctx *c); static void h_queue_present(Ctx *c); static void h_acquire(Ctx *c); static void h_destroy_semaphore(Ctx *c);
 static void h_create_pipeline_cache(Ctx *c); static void h_destroy_pipeline_cache(Ctx *c); static void h_create_pipelines(Ctx *c);
 #ifdef __APPLE__
 static void h_pipeline_cache_data(Ctx *c); static void h_destroy_pipeline(Ctx *c); static void h_destroy_pso_input(Ctx *c);
@@ -3767,7 +3949,7 @@ static void (*astc_handler(const char *name))(Ctx *) {
         {"vkDestroyBuffer", h_destroy_buffer}, {"vkMapMemory", h_map_memory}, {"vkUnmapMemory", h_unmap_memory}, {"vkFreeMemory", h_free_memory},
         {"vkAllocateCommandBuffers", h_allocate_cmd}, {"vkFreeCommandBuffers", h_free_cmds}, {"vkResetCommandPool", h_reset_pool},
         {"vkDestroyCommandPool", h_destroy_pool}, {"vkBeginCommandBuffer", h_begin_cmd}, {"vkResetCommandBuffer", h_reset_cmd},
-        {"vkCmdExecuteCommands", h_exec_cmds}, {"vkCmdBindDescriptorSets", h_bind_desc_sets}, {"vkCmdPushConstants", h_push_consts}, {"vkCmdCopyBufferToImage", h_copy_buf_to_img}, {"vkCmdCopyImage", h_copy_img},
+        {"vkCmdExecuteCommands", h_exec_cmds}, {"vkCmdBindDescriptorSets", h_bind_desc_sets}, {"vkCmdPushConstants", h_push_consts}, {"vkCmdCopyBufferToImage", h_copy_buf_to_img}, {"vkCmdCopyImageToBuffer", h_copy_img_to_buf}, {"vkCmdCopyImage", h_copy_img},
         {"vkCmdBlitImage", h_blit_img}, {"vkCmdClearColorImage", h_clear_color_img}, {"vkCmdPipelineBarrier", h_pipeline_barrier},
         {"vkCmdCopyBufferToImage2", h_copy_buf_to_img2}, {"vkCmdCopyBufferToImage2KHR", h_copy_buf_to_img2},
         {"vkQueueSubmit", h_queue_submit}, {"vkQueueSubmit2", h_queue_submit2}, {"vkQueueSubmit2KHR", h_queue_submit2},
@@ -3775,6 +3957,7 @@ static void (*astc_handler(const char *name))(Ctx *) {
     static const struct { const char *n; void (*h)(Ctx *); } P2[] = {      /* presentation (scaling, frame counter) */
         {"vkGetSwapchainImagesKHR", h_get_swapchain_images}, {"vkDestroySwapchainKHR", h_destroy_swapchain},
         {"vkGetDeviceQueue", h_get_device_queue}, {"vkGetDeviceQueue2", h_get_device_queue2}, {"vkQueuePresentKHR", h_queue_present},
+        {"vkAcquireNextImageKHR", h_acquire}, {"vkDestroySemaphore", h_destroy_semaphore},
         {"vkCreateShaderModule", h_create_shader_module},
 #ifdef __APPLE__
         {"vkCreateDescriptorSetLayout", h_create_descriptor_set_layout},
@@ -3813,6 +3996,7 @@ typedef struct {
     int fsr; uint64_t sampler, vview[SC_MAX], mid[2], midmem[2], midview[2], dsl, playout, pipe_easu, pipe_rcas, dpool, ds_easu[SC_MAX], ds_rcas;
     uint32_t easu_c[16], rcas_c[4];
     int gen;                                    /* settings generation last applied (gfx_live) */
+    uint8_t busy[SC_MAX];                       /* fence[i] belongs to a submit the driver took: only then somebody signals it */
 } VSwap;
 static VSwap *vswaps[8]; static int nvswaps;
 static volatile float touch_sx = 1.0f, touch_sy = 1.0f;
@@ -4159,7 +4343,7 @@ static void gfx_live(VSwap *v) {
     int g = rt_settings_gen(); if (v->gen == g) return; v->gen = g;
     int want = fsr_should_run(v->gw, v->gh, v->ww, v->wh);
     if (want != v->fsr) {
-        for (uint32_t i = 0; i < v->n; i++) if (v->fence[i]) ((VkResult (*)(void *, uint32_t, uint64_t *, uint32_t, uint64_t))VKF("vkWaitForFences"))(v->dev, 1, &v->fence[i], 1, 2000000000ull);
+        for (uint32_t i = 0; i < v->n; i++) if (v->busy[i]) ((VkResult (*)(void *, uint32_t, uint64_t *, uint32_t, uint64_t))VKF("vkWaitForFences"))(v->dev, 1, &v->fence[i], 1, 2000000000ull);
         if (want) {
             if (fsr_setup(v)) fprintf(stderr, "[vk] upscaler: FSR 1 on (sharpness %.2f) %ux%u -> %ux%u\n", fsr_sharpness(), v->gw, v->gh, v->ww, v->wh);
             else { fprintf(stderr, "[vk] upscaler: FSR 1 setup failed, staying on the linear blit\n"); fsr_destroy(v); }
@@ -4265,6 +4449,7 @@ static void lb_clear(void *cmd, uint64_t img) {   /* img in TRANSFER_DST layout:
     barrier(cmd, img, 0x1000, 0x1000, 7, 7, 0x1000, 0x1000);
 }
 static void h_queue_present(Ctx *c) {   /* (queue, pPresentInfo) */
+    img_presented(P(1));
     tr_frame();
     rt_hitch_frame();
     { pthread_mutex_lock(&fr_mu); double now = mono();
@@ -4276,7 +4461,7 @@ static void h_queue_present(Ctx *c) {   /* (queue, pPresentInfo) */
     pcfg_present(A(0), pi, (VkResult (*)(uint64_t, void *))ENT()->host);   /* [pcfg] the generated frame first */
     uint32_t nsc = *(uint32_t *)(pi + 32);
     const uint64_t *scs = (const uint64_t *)(uintptr_t)*(uint64_t *)(pi + 40); const uint32_t *idx = (const uint32_t *)(uintptr_t)*(uint64_t *)(pi + 48);
-    void *cmds[8]; int ncmd = 0; uint64_t signal = 0, fence = 0; uint32_t rw0 = 0, rh0 = 0;
+    void *cmds[8]; int ncmd = 0; uint64_t signal = 0, fence = 0; uint8_t *busy = NULL; uint32_t rw0 = 0, rh0 = 0;
     pthread_mutex_lock(&vk_mu);
     if (nsc && scs[0] == plain_sc) { rw0 = plain_w; rh0 = plain_h; }
     for (uint32_t s = 0; s < nsc && ncmd < 8; s++) {
@@ -4286,7 +4471,8 @@ static void h_queue_present(Ctx *c) {   /* (queue, pPresentInfo) */
         uint32_t i = idx[s]; if (i >= v->n) continue;
         gfx_live(v);
         void *dev = v->dev;
-        ((VkResult (*)(void *, uint32_t, uint64_t *, uint32_t, uint64_t))VKF("vkWaitForFences"))(dev, 1, &v->fence[i], 1, ~0ull);
+        if (v->busy[i]) ((VkResult (*)(void *, uint32_t, uint64_t *, uint32_t, uint64_t))VKF("vkWaitForFences"))(dev, 1, &v->fence[i], 1, ~0ull);   /* after a submit that failed (memory full) this waited for ever */
+        v->busy[i] = 0;
         ((VkResult (*)(void *, uint32_t, uint64_t *))VKF("vkResetFences"))(dev, 1, &v->fence[i]);
         void *cmd = v->cmd[i];
         ((VkResult (*)(void *, uint32_t))VKF("vkResetCommandBuffer"))(cmd, 0);
@@ -4313,7 +4499,7 @@ static void h_queue_present(Ctx *c) {   /* (queue, pPresentInfo) */
             rt_overlay_vk_record(&ovf, dev, v->sc, v->real, v->n, i, v->ww, v->wh, v->real_fmt ? v->real_fmt : v->fmt, cmd);
         }
         ((VkResult (*)(void *))VKF("vkEndCommandBuffer"))(cmd);
-        cmds[ncmd++] = cmd; if (!signal) { signal = v->sem[i]; fence = v->fence[i]; }
+        cmds[ncmd++] = cmd; if (!signal) { signal = v->sem[i]; fence = v->fence[i]; busy = &v->busy[i]; *busy = 1; }
     }
     pthread_mutex_unlock(&vk_mu);
     void *shot_dev_now = NULL; uint64_t shot_fence_now = 0;
@@ -4327,7 +4513,7 @@ static void h_queue_present(Ctx *c) {   /* (queue, pPresentInfo) */
         *(uint32_t *)(si + 40) = (uint32_t)ncmd; *(uint64_t *)(si + 48) = (uint64_t)(uintptr_t)cmds; *(uint32_t *)(si + 56) = 1; *(uint64_t *)(si + 64) = (uint64_t)(uintptr_t)&signal;
         VkResult sr = ((VkResult (*)(uint64_t, uint32_t, void *, uint64_t))VKF("vkQueueSubmit"))(A(0), 1, si, fence);
         free(stages);
-        if (sr != 0) { static int nw2 = 0; if (nw2++ < 5) fprintf(stderr, "[vk] scaled present: submit failed (%d)\n", sr); }
+        if (sr != 0) { *busy = 0; static int nw2 = 0; if (nw2++ < 5) fprintf(stderr, "[vk] scaled present: submit failed (%d)\n", sr); }
         else { *(uint32_t *)(pi + 16) = 1; *(uint64_t *)(pi + 24) = (uint64_t)(uintptr_t)&signal; }
     }
     if (shot_dev_now) { if (ncmd) shot_write(shot_dev_now, shot_fence_now); shot_pending = 0; }
@@ -5307,6 +5493,7 @@ typedef struct { uint64_t sc; uint32_t n; uint64_t img[SC_MAX]; } PcfgImgs;
 static PcfgImgs pcfg_si;
 static uint64_t pcfg_pool, pcfg_out, pcfg_outmem, pcfg_sem_x[2], pcfg_sem_a[2], pcfg_sem_p[2], pcfg_fence[2]; static void *pcfg_cmd[4];
 static uint32_t pcfg_out_w, pcfg_out_h, pcfg_out_fmt, pcfg_out_lay; static int pcfg_slot, pcfg_fam = -1;
+static int pcfg_sent[2];   /* [fgfence] pcfg_fence[i] belongs to a submit the driver took. After one that failed, every second frame waited a whole second for it */
 static int pcfg_objects(void *dev, uint32_t fam) {
     if (pcfg_pool && (int)fam == pcfg_fam) return 1;
     if (pcfg_pool) return 0;   /* another queue family: not handled */
@@ -5361,7 +5548,8 @@ static void pcfg_present(uint64_t queue, uint8_t *pi, VkResult (*host_present)(u
     if (!src || !pcfg_objects(dev, fam ? (uint32_t)(fam - 1) : 0) || !pcfg_out_image(dev, sw, shh, fmt)) { pthread_mutex_unlock(&vk_mu); pcfg_skipped++; return; }
     pcfg_done = prep;
     int s = pcfg_slot; pcfg_slot ^= 1;
-    ((VkResult (*)(void *, uint32_t, uint64_t *, uint32_t, uint64_t))VKF("vkWaitForFences"))(dev, 1, &pcfg_fence[s], 1, 1000000000ull);
+    if (pcfg_sent[s]) ((VkResult (*)(void *, uint32_t, uint64_t *, uint32_t, uint64_t))VKF("vkWaitForFences"))(dev, 1, &pcfg_fence[s], 1, 1000000000ull);
+    pcfg_sent[s] = 0;
     ((VkResult (*)(void *, uint32_t, uint64_t *))VKF("vkResetFences"))(dev, 1, &pcfg_fence[s]);
     uint32_t j = 0; int have = 0;
     /* 1. generate (waits for the game's frame) */
@@ -5395,6 +5583,7 @@ static void pcfg_present(uint64_t queue, uint8_t *pi, VkResult (*host_present)(u
     *(uint32_t *)(s1 + 40) = 1; *(uint64_t *)(s1 + 48) = (uint64_t)(uintptr_t)&c1; *(uint32_t *)(s1 + 56) = 1; *(uint64_t *)(s1 + 64) = (uint64_t)(uintptr_t)&pcfg_sem_x[s];
     VkResult r1 = ((VkResult (*)(uint64_t, uint32_t, void *, uint64_t))VKF("vkQueueSubmit"))(queue, 1, s1, have ? 0 : pcfg_fence[s]);
     if (r1 != 0) { pthread_mutex_unlock(&vk_mu); static int nf; if (nf++ < 5) fprintf(stderr, "[pcfg] submit failed (%d)\n", r1); pcfg_skipped++; return; }
+    pcfg_sent[s] = !have;
     *(uint32_t *)(pi + 16) = 1; *(uint64_t *)(pi + 24) = (uint64_t)(uintptr_t)&pcfg_sem_x[s];   /* the game's present / scaled blit waits for us */
     if (have) {
         /* 2. our frame onto the acquired image, 3. present it */
@@ -5422,6 +5611,7 @@ static void pcfg_present(uint64_t queue, uint8_t *pi, VkResult (*host_present)(u
         *(int32_t *)s2 = 4; *(uint32_t *)(s2 + 16) = 1; *(uint64_t *)(s2 + 24) = (uint64_t)(uintptr_t)&pcfg_sem_a[s]; *(uint64_t *)(s2 + 32) = (uint64_t)(uintptr_t)&st2;
         *(uint32_t *)(s2 + 40) = 1; *(uint64_t *)(s2 + 48) = (uint64_t)(uintptr_t)&c2; *(uint32_t *)(s2 + 56) = 1; *(uint64_t *)(s2 + 64) = (uint64_t)(uintptr_t)&pcfg_sem_p[s];
         VkResult r2 = ((VkResult (*)(uint64_t, uint32_t, void *, uint64_t))VKF("vkQueueSubmit"))(queue, 1, s2, pcfg_fence[s]);
+        pcfg_sent[s] = r2 == 0; if (r2 != 0) ((VkResult (*)(uint64_t))VKF("vkQueueWaitIdle"))(queue);   /* c1 went out without a fence */
         pthread_mutex_unlock(&vk_mu);
         if (r2 == 0) {
             uint8_t pp[64]; memset(pp, 0, sizeof pp);
