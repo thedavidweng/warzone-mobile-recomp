@@ -57,7 +57,7 @@ You need a Mac with Apple Silicon, or a Steam Deck or other x86-64 Linux compute
 3. Drop your APK on the window and select **Install**. The launcher downloads the build tools and the game's content, then builds the game. If Apple's command line tools are missing, it offers to install them.
 4. Select **Play**, wait for the lobby, then press `F10` and open **Play**.
 
-![The launcher before installing](docs/images/launcher.png)
+![The launcher with the game installed](docs/images/launcher.png)
 
 You can stop the installation and continue later. [Launcher](docs/launcher.md) covers updates, repairs and where the files are.
 
