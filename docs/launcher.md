@@ -17,7 +17,7 @@ macOS blocks the launcher the first time. [First start on macOS](../README.md#fi
 | Game file | Your copy of the official 4.5.2 APK. Keep it: updates of the game are built from it |
 | Install in | The folder for the build, the content and your saves. An external drive works too |
 | Game content | Downloaded from Activision's servers, or a copy you made earlier with [`cdn_backup.py`](building.md#game-content). The launcher uses a copy where it is, so keep it there |
-| Textures | About 16 GB. **Download while playing** saves space, but textures you have not seen yet need the servers |
+| Downloads | What to download now. See [Choose the downloads](#choose-the-downloads) |
 
 Building keeps most of the processor busy. You can close the window meanwhile. If you quit the launcher, the work stops, and **Continue installing** goes on from there.
 
@@ -25,14 +25,24 @@ A full installation takes about 34 GB on a drive with 4 KB clusters, the usual s
 
 | Part | Size |
 | --- | --- |
-| Textures, 453,000 files | 16 GB |
-| Maps and other content, 27,000 files | 12 GB |
+| Downloads, 480,000 files | 28 GB |
 | Generated C code and compiled parts | 4.7 GB |
 | Your APK, unpacked | 1.9 GB |
 
 The APK is small because the original game downloads its maps and textures after you install it. The launcher does the same.
 
 The launcher downloads Python, SDL and MoltenVK into the game's folder and checks them against fixed SHA-256 sums. The compiler comes from Apple's command line tools.
+
+### Choose the downloads
+
+| Part | Size | Without it |
+| --- | --- | --- |
+| Lobby, multiplayer and Rebirth Island | 10 GB | Always downloaded: the game does not start without it |
+| Verdansk | 2.6 GB | The map cannot be played |
+| Textures | 8.5 GB | The game downloads each texture when it first shows it, so it needs the servers while you play |
+| Operator and weapon skins | 7.2 GB | The same as for textures |
+
+The smallest installation needs 20 GB of free space. To add a part later, choose **Download** next to it in the launcher.
 
 ### Drives
 

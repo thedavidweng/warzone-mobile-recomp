@@ -3659,6 +3659,7 @@ __attribute__((weak)) const char *rt_target_texture_quality_path(void) {
 }
 __attribute__((weak)) void rt_target_on_gfx_setting_changed(const char *key, const char *val) { (void)key; (void)val; }
 __attribute__((weak)) int rt_target_overlay_action(const char *cmd) { (void)cmd; return 0; }
+__attribute__((weak)) int rt_target_map_missing(const char *map) { (void)map; return 0; }
 __attribute__((weak)) void rt_target_overlay_status(char *buf, size_t cap) { if (buf && cap) buf[0] = 0; }
 int rt_fn_hook(Ctx *c, uint64_t off) {
 #ifdef WZM_TARGET_452

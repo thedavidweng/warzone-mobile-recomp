@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,31 +52,46 @@ func (e *SpaceError) Error() string {
 
 const (
 	supportedTarget = "4.5.2"
+	verdanskName    = "maps_sierra" // in the game's list of downloads
 	buildSpace      = 10_000_000_000
-	mapSpace        = 12_000_000_000
-	textureSpace    = 16_000_000_000
-	// The sizes above are for drives with clusters of 4 KB. Larger clusters add their rest for each file.
-	usualCluster = 4096
-	mapFiles     = 27_000
-	textureFiles = 453_000
+	usualCluster    = 4096
 )
 
-// MapSpace and TextureSpace are the room the downloads take on a drive, in bytes.
-func MapSpace(d Drive) uint64     { return mapSpace + mapFiles*clusterRest(d) }
-func TextureSpace(d Drive) uint64 { return textureSpace + textureFiles*clusterRest(d) }
+// Download is the size of a part on a drive with clusters of 4 KB. Larger clusters add their rest for each file.
+type Download struct{ bytes, files uint64 }
 
-func clusterRest(d Drive) uint64 { return max(d.Cluster, usualCluster) - usualCluster }
+var (
+	Required = Download{10_000_000_000, 25_000}
+	Verdansk = Download{2_650_000_000, 24_600} // with its textures
+	Textures = Download{8_500_000_000, 99_000}
+	Skins    = Download{7_200_000_000, 331_000}
+)
 
-// SpaceNeeded is the room a first installation takes on a drive, in bytes.
-func SpaceNeeded(ownContent, textures bool, d Drive) uint64 {
-	need := uint64(buildSpace)
-	if !ownContent {
-		need += MapSpace(d)
-		if textures {
-			need += TextureSpace(d)
-		}
+// On is the room a part takes on a drive, in bytes.
+func (d Download) On(drive Drive) uint64 {
+	return d.bytes + d.files*(max(drive.Cluster, usualCluster)-usualCluster)
+}
+
+func (p Parts) on(drive Drive) uint64 {
+	var need uint64
+	if p.Verdansk {
+		need += Verdansk.On(drive)
+	}
+	if p.Textures {
+		need += Textures.On(drive)
+	}
+	if p.Skins && p.Textures {
+		need += Skins.On(drive)
 	}
 	return need
+}
+
+// SpaceNeeded is the room a first installation takes on a drive, in bytes.
+func SpaceNeeded(ownContent bool, p Parts, d Drive) uint64 {
+	if ownContent {
+		return buildSpace
+	}
+	return buildSpace + Required.On(d) + p.on(d)
 }
 
 // Install does what is missing: build tools, game content, build. It can be stopped and run again.
@@ -85,7 +101,7 @@ func (g *Game) Install(ctx context.Context, report func(Progress)) error {
 		if err != nil {
 			return err
 		}
-		if need := SpaceNeeded(g.Settings.Content != "", g.Settings.Textures, drive); drive.Free < need {
+		if need := SpaceNeeded(g.Settings.Content != "", g.Settings.Parts, drive); drive.Free < need {
 			return &SpaceError{Need: need, Free: drive.Free}
 		}
 	}
@@ -98,6 +114,30 @@ func (g *Game) Install(ctx context.Context, report func(Progress)) error {
 		}
 		return r.build()
 	})
+}
+
+// Download adds optional parts to an installed game. The settings change only when everything arrived.
+func (g *Game) Download(ctx context.Context, parts Parts, report func(Progress)) error {
+	drive, err := DriveOf(g.contentDir())
+	if err != nil {
+		return err
+	}
+	if need := parts.on(drive) - g.Settings.Parts.on(drive); drive.Free < need {
+		return &SpaceError{Need: need, Free: drive.Free}
+	}
+	next := *g
+	next.Settings.Parts = parts
+	err = next.run(ctx, report, func(r *runner) error {
+		if err := r.prepare(); err != nil {
+			return err
+		}
+		return r.content(false)
+	})
+	if err != nil {
+		return err
+	}
+	g.Settings.Parts = parts
+	return g.Save()
 }
 
 // RepairContent checks the maps on disk and downloads damaged or missing files again.
@@ -209,8 +249,14 @@ func (r *runner) content(verify bool) error {
 	if verify {
 		args = append(args, "--verify")
 	}
+	if !r.Settings.Verdansk {
+		args = append(args, "--skip-scenario", verdanskName)
+	}
 	if !r.Settings.Textures {
 		args = append(args, "--skip-streams")
+	}
+	if !r.Settings.Skins {
+		args = append(args, "--skip-skins")
 	}
 	if err := r.follow(r.python("cdn_backup.py", args...)); err != nil {
 		return fmt.Errorf("%w: %w", ErrContent, err)
@@ -229,11 +275,15 @@ func (r *runner) contentComplete() bool {
 		FailedShards  int `json:"failed_shards"`
 		Streams       int `json:"total_streams"`
 		FailedStreams int `json:"failed_streams"`
+		// Summaries of older versions have no list of what was left out, because nothing was.
+		Skipped      []string `json:"skipped_scenarios"`
+		SkippedSkins bool     `json:"skipped_skins"`
 	}
 	if json.Unmarshal(data, &s) != nil {
 		return false
 	}
-	return s.Shards > 0 && s.FailedShards == 0 && s.FailedStreams == 0 && (s.Streams > 0 || !r.Settings.Textures)
+	have := Parts{Verdansk: !slices.Contains(s.Skipped, verdanskName), Textures: s.Streams > 0, Skins: !s.SkippedSkins}
+	return s.Shards > 0 && s.FailedShards == 0 && s.FailedStreams == 0 && have.covers(r.Settings.Parts)
 }
 
 func (r *runner) build() error {

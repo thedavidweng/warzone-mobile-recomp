@@ -40,6 +40,7 @@ const (
 	jobInstall job = iota
 	jobUpdate
 	jobRepair
+	jobDownload
 )
 
 type problem struct {
@@ -58,7 +59,9 @@ type App struct {
 	apk        *ui.Signal[string]
 	dir        *ui.Signal[string]
 	content    *ui.Signal[string]
-	textures   *ui.Signal[int]
+	verdansk   *ui.Signal[bool]
+	textures   *ui.Signal[bool]
+	skins      *ui.Signal[bool]
 	job        *ui.Signal[job]
 	progress   *ui.Signal[game.Progress]
 	stopping   *ui.Signal[bool]
@@ -78,15 +81,14 @@ func New(g *game.Game, host Host, version string) *App {
 		apk:        ui.NewSignal(g.Settings.APK),
 		dir:        ui.NewSignal(g.Settings.Dir),
 		content:    ui.NewSignal(g.Settings.Content),
-		textures:   ui.NewSignal(0),
+		verdansk:   ui.NewSignal(g.Settings.Verdansk),
+		textures:   ui.NewSignal(g.Settings.Textures),
+		skins:      ui.NewSignal(g.Settings.Skins),
 		job:        ui.NewSignal(jobInstall),
 		progress:   ui.NewSignal(game.Progress{}),
 		stopping:   ui.NewSignal(false),
 		problem:    ui.NewSignal[*problem](nil),
 		notice:     ui.NewSignal(""),
-	}
-	if !g.Settings.Textures {
-		a.textures.Set(1)
 	}
 	a.showState()
 	return a
@@ -194,10 +196,19 @@ func (a *App) pick(ask func() string, use func(string)) func() {
 
 func (a *App) install(kind job) {
 	old := a.game.Settings
-	a.game.Settings.Textures = a.textures.Peek() == 0
+	a.game.Settings.Parts = game.Parts{Verdansk: a.verdansk.Peek(), Textures: a.textures.Peek(), Skins: a.skins.Peek()}
 	if a.save(old) {
 		a.start(kind, a.game.Install, "")
 	}
+}
+
+// download adds a part to the installed game. The checkboxes follow when it is there.
+func (a *App) download(add func(*game.Parts)) {
+	parts := a.game.Settings.Parts
+	add(&parts)
+	a.start(jobDownload, func(ctx context.Context, report func(game.Progress)) error {
+		return a.game.Download(ctx, parts, report)
+	}, locales.DownloadDone())
 }
 
 func (a *App) start(kind job, work func(context.Context, func(game.Progress)) error, done string) {
@@ -218,6 +229,9 @@ func (a *App) start(kind job, work func(context.Context, func(game.Progress)) er
 		a.host.Update(func() {
 			cancel()
 			a.host.Working(false, 0)
+			a.verdansk.Set(a.game.Settings.Verdansk)
+			a.textures.Set(a.game.Settings.Textures)
+			a.skins.Set(a.game.Settings.Skins)
 			a.showState()
 			if err == nil {
 				a.notice.Set(done)

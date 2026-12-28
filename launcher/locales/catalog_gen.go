@@ -154,42 +154,6 @@ func (msgs Messages) DriveWarning(format string, best string) string {
 	return Catalog.Format(msgs.locale, "driveWarning", map[string]any{"format": format, "best": best})
 }
 
-// TexturesLabel says "Textures"
-// in the language the app shows.
-func TexturesLabel() string {
-	return Catalog.Say("texturesLabel", nil)
-}
-
-// TexturesLabel says "Textures"
-// in the language of msgs.
-func (msgs Messages) TexturesLabel() string {
-	return Catalog.Format(msgs.locale, "texturesLabel", nil)
-}
-
-// TexturesNow says "Download now"
-// in the language the app shows.
-func TexturesNow() string {
-	return Catalog.Say("texturesNow", nil)
-}
-
-// TexturesNow says "Download now"
-// in the language of msgs.
-func (msgs Messages) TexturesNow() string {
-	return Catalog.Format(msgs.locale, "texturesNow", nil)
-}
-
-// TexturesLater says "Download while playing"
-// in the language the app shows.
-func TexturesLater() string {
-	return Catalog.Say("texturesLater", nil)
-}
-
-// TexturesLater says "Download while playing"
-// in the language of msgs.
-func (msgs Messages) TexturesLater() string {
-	return Catalog.Format(msgs.locale, "texturesLater", nil)
-}
-
 // ContentLabel says "Game content"
 // in the language the app shows.
 func ContentLabel() string {
@@ -202,16 +166,136 @@ func (msgs Messages) ContentLabel() string {
 	return Catalog.Format(msgs.locale, "contentLabel", nil)
 }
 
-// ContentDownload says "Download from the official servers ({size})"
+// ContentDownload says "Download from the official servers"
 // in the language the app shows.
-func ContentDownload(size string) string {
-	return Catalog.Say("contentDownload", map[string]any{"size": size})
+func ContentDownload() string {
+	return Catalog.Say("contentDownload", nil)
 }
 
-// ContentDownload says "Download from the official servers ({size})"
+// ContentDownload says "Download from the official servers"
 // in the language of msgs.
-func (msgs Messages) ContentDownload(size string) string {
-	return Catalog.Format(msgs.locale, "contentDownload", map[string]any{"size": size})
+func (msgs Messages) ContentDownload() string {
+	return Catalog.Format(msgs.locale, "contentDownload", nil)
+}
+
+// DownloadsLabel says "Downloads"
+// in the language the app shows.
+func DownloadsLabel() string {
+	return Catalog.Say("downloadsLabel", nil)
+}
+
+// DownloadsLabel says "Downloads"
+// in the language of msgs.
+func (msgs Messages) DownloadsLabel() string {
+	return Catalog.Format(msgs.locale, "downloadsLabel", nil)
+}
+
+// PartRequired says "Lobby, multiplayer and Rebirth Island"
+// in the language the app shows.
+func PartRequired() string {
+	return Catalog.Say("partRequired", nil)
+}
+
+// PartRequired says "Lobby, multiplayer and Rebirth Island"
+// in the language of msgs.
+func (msgs Messages) PartRequired() string {
+	return Catalog.Format(msgs.locale, "partRequired", nil)
+}
+
+// PartVerdansk says "Verdansk"
+// in the language the app shows.
+func PartVerdansk() string {
+	return Catalog.Say("partVerdansk", nil)
+}
+
+// PartVerdansk says "Verdansk"
+// in the language of msgs.
+func (msgs Messages) PartVerdansk() string {
+	return Catalog.Format(msgs.locale, "partVerdansk", nil)
+}
+
+// PartTextures says "Textures"
+// in the language the app shows.
+func PartTextures() string {
+	return Catalog.Say("partTextures", nil)
+}
+
+// PartTextures says "Textures"
+// in the language of msgs.
+func (msgs Messages) PartTextures() string {
+	return Catalog.Format(msgs.locale, "partTextures", nil)
+}
+
+// PartSkins says "Operator and weapon skins"
+// in the language the app shows.
+func PartSkins() string {
+	return Catalog.Say("partSkins", nil)
+}
+
+// PartSkins says "Operator and weapon skins"
+// in the language of msgs.
+func (msgs Messages) PartSkins() string {
+	return Catalog.Format(msgs.locale, "partSkins", nil)
+}
+
+// DownloadsHint says "Textures and skins you leave out are downloaded when the game first shows them."
+// in the language the app shows.
+func DownloadsHint() string {
+	return Catalog.Say("downloadsHint", nil)
+}
+
+// DownloadsHint says "Textures and skins you leave out are downloaded when the game first shows them."
+// in the language of msgs.
+func (msgs Messages) DownloadsHint() string {
+	return Catalog.Format(msgs.locale, "downloadsHint", nil)
+}
+
+// MissingTitle says "Not downloaded"
+// in the language the app shows.
+func MissingTitle() string {
+	return Catalog.Say("missingTitle", nil)
+}
+
+// MissingTitle says "Not downloaded"
+// in the language of msgs.
+func (msgs Messages) MissingTitle() string {
+	return Catalog.Format(msgs.locale, "missingTitle", nil)
+}
+
+// Download says "Download"
+// in the language the app shows.
+func Download() string {
+	return Catalog.Say("download", nil)
+}
+
+// Download says "Download"
+// in the language of msgs.
+func (msgs Messages) Download() string {
+	return Catalog.Format(msgs.locale, "download", nil)
+}
+
+// DownloadingTitle says "Downloading"
+// in the language the app shows.
+func DownloadingTitle() string {
+	return Catalog.Say("downloadingTitle", nil)
+}
+
+// DownloadingTitle says "Downloading"
+// in the language of msgs.
+func (msgs Messages) DownloadingTitle() string {
+	return Catalog.Format(msgs.locale, "downloadingTitle", nil)
+}
+
+// DownloadDone says "Download complete."
+// in the language the app shows.
+func DownloadDone() string {
+	return Catalog.Say("downloadDone", nil)
+}
+
+// DownloadDone says "Download complete."
+// in the language of msgs.
+func (msgs Messages) DownloadDone() string {
+	return Catalog.Format(msgs.locale, "downloadDone", nil)
 }
 
 // ContentUse says "Use a copy…"

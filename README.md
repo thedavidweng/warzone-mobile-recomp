@@ -50,7 +50,7 @@ On an Apple M3 at native Retina resolution, Nuketown Team Deathmatch runs at a m
 
 ## Get started
 
-You need a Mac with Apple Silicon, your own copy of the official 4.5.2 APK (`.apk`, `.apks`, `.apkm` or `.xapk`), and 38 GB of free space.
+You need a Mac with Apple Silicon, your own copy of the official 4.5.2 APK (`.apk`, `.apks`, `.apkm` or `.xapk`), and 38 GB of free space, or 20 GB without the [optional downloads](docs/launcher.md#choose-the-downloads).
 
 1. Download the `.dmg` from the [latest release](https://github.com/thedavidweng/warzone-mobile-recomp/releases/latest) and move the launcher to Applications.
 2. Open it. macOS blocks it the first time; see [First start on macOS](#first-start-on-macos).

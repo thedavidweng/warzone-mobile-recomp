@@ -174,7 +174,7 @@ def xpak_entries(data):
     return out
 
 
-def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23",), jobs=32, all_langs=True, langs=None, skip_streams=False, verify=False):
+def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23",), jobs=32, all_langs=True, langs=None, skip_streams=False, verify=False, skip_scenarios=(), skip_skins=False):
     d = json.load(open(manifest_path, encoding="utf-8"))
     shards = d["shards"]
     for s in shards:
@@ -184,18 +184,29 @@ def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23"
     if not suffix and "." in os.path.basename(manifest_path):
         suffix = os.path.basename(manifest_path).rsplit(".", 1)[-1]
 
+    optional = {sc["scenario_name"] for sc in d.get("scenarios", []) if sc["scenario_type"] == "optional"}
+    if not optional.issuperset(skip_scenarios):
+        raise SystemExit(f"Only these scenarios can be skipped: {', '.join(sorted(optional))}")
+    scenarios = [sc for sc in d.get("scenarios", []) if sc["scenario_name"] not in skip_scenarios]
+    # The game wants the text and the default shaders of every part, installed or not. When they are missing, its own
+    # installer runs and deletes content that this device does not need, such as other languages.
+    always = [f for sc in d.get("scenarios", []) for f in sc["files"] if f.get("file_lang") or f.get("file_dsss_idx") == 0]
+    kept = {i for f in [*always, *(f for sc in scenarios for f in sc["files"])] for i in f["shards"]}
+    skipped = {i for sc in d.get("scenarios", []) for f in sc["files"] for i in f["shards"]} - kept
+
     shard_dir = os.path.join(out_dir, "shard_cache", "xxh64")
     os.makedirs(shard_dir, exist_ok=True)
 
     need = {}
     ids = {}
     if all_langs:
-        for s in shards:
-            need[s["shard_xhash"]] = s["shard_size"]
-            ids[s["shard_xhash"]] = s.get("shard_id", "")
+        for i, s in enumerate(shards):
+            if i not in skipped:
+                need[s["shard_xhash"]] = s["shard_size"]
+                ids[s["shard_xhash"]] = s.get("shard_id", "")
     else:
         lang_set = set(langs or ["eng"])
-        for sc in d.get("scenarios", []):
+        for sc in scenarios:
             for f in sc.get("files", []):
                 lang = f.get("file_lang")
                 if lang is None or lang in lang_set:
@@ -320,10 +331,10 @@ def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23"
     if not skip_streams and stream_dirs:
         chunks = {}
         seen_files = set()
-        for sc in d.get("scenarios", []):
+        for sc in scenarios:
             for f in sc.get("files", []):
                 fname = f["file_name"]
-                if not fname.endswith("_cdn.xpak") or fname in seen_files:
+                if not fname.endswith("_cdn.xpak") or fname in seen_files or (skip_skins and fname.endswith("_mtx_cdn.xpak")):
                     continue
                 seen_files.add(fname)
                 parts = [shards[i] for i in f["shards"]]
@@ -386,6 +397,8 @@ def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23"
         "failed_shards": len(failed_shards),
         "total_streams": total_streams,
         "failed_streams": len(failed_streams),
+        "skipped_scenarios": list(skip_scenarios),  # runtime/content.c and the launcher read this
+        "skipped_skins": skip_skins,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     with open(os.path.join(out_dir, "backup_summary.json"), "w") as f:
@@ -404,6 +417,8 @@ def main():
     ap.add_argument("--jobs", type=int, default=32)
     ap.add_argument("--langs", default="all", help="'all' or comma-separated lang codes")
     ap.add_argument("--skip-streams", action="store_true")
+    ap.add_argument("--skip-skins", action="store_true", help="leave out the streamed textures of operator and weapon skins")
+    ap.add_argument("--skip-scenario", action="append", default=[], metavar="NAME", help="leave out an optional part, such as maps_sierra (Verdansk)")
     ap.add_argument("--verify", action="store_true", help="check the shards on disk and download damaged ones again")
     ap.add_argument("--progress", action="store_true", help="print machine-readable progress lines")
     a = ap.parse_args()
@@ -413,7 +428,7 @@ def main():
     langs = None if all_langs else [x.strip() for x in a.langs.split(",") if x.strip()]
     sdirs = tuple(x.strip() for x in a.stream_dir.split(",") if x.strip())
     manifest = a.manifest or manifest_from_apk(a.apk, a.out)
-    return backup_from_manifest(manifest, a.out, sdirs, a.jobs, all_langs, langs, a.skip_streams, a.verify)
+    return backup_from_manifest(manifest, a.out, sdirs, a.jobs, all_langs, langs, a.skip_streams, a.verify, a.skip_scenario, a.skip_skins)
 
 
 if __name__ == "__main__":

@@ -120,7 +120,7 @@ func (h *harness) installed() {
 
 func TestChooseTheGameFile(t *testing.T) {
 	h := open(t)
-	h.want(locales.FileHint(), locales.ContentDownload("12.0 GB"), "16.0 GB", locales.SpaceNote("38.0 GB"))
+	h.want(locales.FileHint(), locales.PartRequired(), "10.0 GB", locales.SpaceNote("38.4 GB"))
 	h.shot("setup")
 	h.click(locales.Install())
 	if h.app.Busy() {
@@ -139,8 +139,17 @@ func TestChooseTheGameFile(t *testing.T) {
 		t.Error("the old problem still shows")
 	}
 
-	h.click(locales.TexturesLater())
-	h.want(locales.SpaceNote("22.0 GB"))
+	h.click(locales.PartRequired())
+	h.click(locales.PartSkins())
+	h.want(locales.SpaceNote("31.1 GB"))
+	h.click(locales.PartTextures())
+	h.want(locales.SpaceNote("22.6 GB"))
+	if h.tt.HasText(locales.PartSkins()) {
+		t.Error("offers skins without textures")
+	}
+	h.click(locales.PartVerdansk())
+	h.want(locales.SpaceNote("20.0 GB"))
+	h.shot("setup-smallest")
 
 	h.folder = t.TempDir()
 	h.click(locales.ContentUse())
@@ -196,6 +205,19 @@ func TestPlayAndCrash(t *testing.T) {
 	h.click(locales.RepairRebuild())
 	h.want(locales.RebuildAsk())
 	h.shot("rebuild")
+}
+
+func TestReadyOffersWhatWasLeftOut(t *testing.T) {
+	h := open(t)
+	h.app.game.Settings.Parts = game.Parts{Textures: true}
+	h.installed()
+	h.app.page.Set(pageReady)
+	h.tt.Frame()
+	h.want(locales.MissingTitle(), locales.PartVerdansk(), locales.PartSkins())
+	if h.tt.HasText(locales.PartTextures()) {
+		t.Error("offers textures again")
+	}
+	h.shot("ready-missing")
 }
 
 func TestCloseStopsTheWork(t *testing.T) {
