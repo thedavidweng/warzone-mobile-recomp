@@ -49,7 +49,7 @@ python3 tools/cdn_backup.py --apk /path/to/warzone_mobile.apkm \
 
 The list of files comes from the APK. You can stop and run the command again; it skips files that are already complete. Add `--verify` to check the maps on disk and download damaged ones again, or `--skip-streams` to leave out the textures.
 
-`/path/to/cdn_backup` now contains `shard_cache/`, `cdn_cache/` and `manifest_decoded.json`. Pass it to the build with `--cdn-dir`. The build links to this folder instead of copying it, so keep it where it is.
+`/path/to/cdn_backup` now contains `shard_cache/`, `cdn_cache/` and `manifest_decoded.json`. Pass it to the build with `--cdn-dir`. The game reads it there, so keep it where it is.
 
 `--cdn-dir` is optional. Without it the game has to download what it needs while you play. A first start with no local copy has not been tested recently.
 

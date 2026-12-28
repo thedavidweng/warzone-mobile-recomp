@@ -528,11 +528,16 @@ def compile_one(args):
     return (src, 124, "compile timed out", "timeout")
 
 
-def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir, libs_dir=""):
+# The runtime opens the paths in these files with fopen, which takes the ANSI code page on Windows.
+PATHS_ENCODING = "mbcs" if os.name == "nt" else "utf-8"
+MAX_CONTENT_PATH = 380  # the runtime adds names of up to 130 bytes and has room for 511
+
+
+def setup_run_dir(run_dir, exe_path, apks, bins_dir, cdn_dir, libs_dir=""):
     os.makedirs(run_dir, exist_ok=True)
     sys_name = platform.system()
     if apks:
-        with open(os.path.join(run_dir, "apk_paths.txt"), "w", encoding="utf-8") as f:
+        with open(os.path.join(run_dir, "apk_paths.txt"), "w", encoding=PATHS_ENCODING) as f:
             for p in apks:
                 f.write(os.path.abspath(p) + "\n")
 
@@ -542,16 +547,7 @@ def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir, libs_d
         try:
             os.symlink(os.path.abspath(src), dst)
         except OSError:
-            if sys_name == "Windows" and os.path.isdir(src):
-                import _winapi  # Windows only; a junction needs no privilege, unlike a directory symlink
-                try:
-                    _winapi.CreateJunction(os.path.abspath(src), dst)
-                except OSError:
-                    if os.path.lexists(dst):
-                        os.rmdir(dst)  # a failed call can leave an empty folder, which the next run would take for the link
-                    raise
-            else:
-                shutil.copy2(src, dst)
+            shutil.copy2(src, dst)
 
     for so in glob.glob(os.path.join(bins_dir, "*.so")):
         link_or_copy(so, os.path.join(run_dir, os.path.basename(so)))
@@ -562,17 +558,10 @@ def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir, libs_d
             link_or_copy(p, os.path.join(run_dir, "lab_original_split.apk"))
             break
 
+    # runtime/content.c reads the content there.
     if cdn_dir:
-        for sub in ("cdn_cache", "manifest_decoded.json"):
-            src = os.path.join(cdn_dir, sub)
-            if os.path.exists(src):
-                link_or_copy(src, os.path.join(run_dir, sub))
-        shard_src = os.path.join(cdn_dir, "shard_cache")
-        if os.path.exists(shard_src):
-            pkg = target_cfg.get("package", "com.activision.callofduty.warzone")
-            guest_files = os.path.join(run_dir, "fs", "storage", "emulated", "0", "Android", "data", pkg, "files")
-            os.makedirs(guest_files, exist_ok=True)
-            link_or_copy(shard_src, os.path.join(guest_files, "shard_cache"))
+        with open(os.path.join(run_dir, "content_path.txt"), "w", encoding=PATHS_ENCODING) as f:
+            f.write(os.path.abspath(cdn_dir) + "\n")
 
     if sys_name == "Windows":
         bat = os.path.join(run_dir, "launch.bat")
@@ -626,6 +615,8 @@ def main():
     ap.add_argument("--libs", default="", help="macOS: folder with SDL2.framework and libMoltenVK.dylib, used instead of Homebrew's")
     ap.add_argument("--progress", action="store_true", help="print machine-readable progress lines")
     a = ap.parse_args()
+    if len(os.path.abspath(a.cdn_dir or ".").encode()) > MAX_CONTENT_PATH:
+        raise SystemExit(f"The path of the content folder is too long. Move it to one of at most {MAX_CONTENT_PATH} bytes.")
     global PROGRESS
     PROGRESS = a.progress
 
@@ -749,7 +740,7 @@ def main():
         "rt.c", "main.c", "shims_libc.c", "shims_core.c", "shims_pthread.c",
         "shims_libm_str.c", "shims_sys.c", "shims_proc.c", "shims_io.c",
         "shims_android.c", "shims_audio.c", "shims_misc.c", "shims_vulkan.c",
-        "shims_window.c", "inflate.c", "jni.c", "jni_table.c", "wzmnet.c",
+        "shims_window.c", "content.c", "inflate.c", "jni.c", "jni_table.c", "wzmnet.c",
         "settings.c", "console.c", "gfx_settings.c", "overlay_vk.c", "sl_pool.c", "bc7_encode.c", "fsr4.c",
         os.path.join("fsr", "fsr_cpu.c"),
     ]
@@ -894,7 +885,7 @@ def main():
         return 1
     print(f"[build] Linked {exe} in {time.time() - t2:.1f}s ({os.path.getsize(exe) / 1e6:.1f} MB)", flush=True)
 
-    setup_run_dir(run_dir, exe, apks, bins_dir, target_cfg, a.cdn_dir, a.libs)
+    setup_run_dir(run_dir, exe, apks, bins_dir, a.cdn_dir, a.libs)
     print(f"[done] Ready to run: {os.path.join(run_dir, 'launch.bat' if win else 'launch.sh')}", flush=True)
     return 0
 

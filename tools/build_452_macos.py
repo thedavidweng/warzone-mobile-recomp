@@ -127,7 +127,7 @@ def main():
         "rt.c", "main.c", "shims_libc.c", "shims_core.c", "shims_pthread.c",
         "shims_libm_str.c", "shims_sys.c", "shims_proc.c", "shims_io.c",
         "shims_android.c", "shims_audio.c", "shims_misc.c", "shims_vulkan.c", "pso_async.c",
-        "shims_window.c", "inflate.c", "jni.c", "jni_table.c", "wzmnet.c",
+        "shims_window.c", "content.c", "inflate.c", "jni.c", "jni_table.c", "wzmnet.c",
         "settings.c", "console.c", "gfx_settings.c", "overlay_vk.c", "sl_pool.c", "bc7_encode.c", "fsr4.c",
         os.path.join("fsr", "fsr_cpu.c"),
     ]
