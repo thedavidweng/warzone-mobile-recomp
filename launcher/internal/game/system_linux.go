@@ -37,9 +37,11 @@ func compiler(tools string) (string, []string, error) {
 	return "", nil, nil
 }
 
+var sdlDirs = []string{"/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib"}
+
 // linkSDL puts the system's SDL2 where the build looks for it.
 func linkSDL(link string) error {
-	for _, dir := range []string{"/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib"} {
+	for _, dir := range sdlDirs {
 		lib := filepath.Join(dir, "libSDL2-2.0.so.0")
 		if !exists(lib) {
 			continue

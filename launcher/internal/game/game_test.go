@@ -71,6 +71,7 @@ func newGame(t *testing.T) (*Game, func() string) {
 	g.Settings.APK = "game.apkm"
 	for _, c := range platformComponents() {
 		write(t, filepath.Join(root, "ready", c.name+".sha256"), c.sha256)
+		write(t, filepath.Join(root, "ready", c.name, "file"), "")
 	}
 	write(t, filepath.Join(root, "ready", "python", "bin", "python3"), fakePython)
 	if err := os.MkdirAll(g.Settings.Dir, 0o755); err != nil {
