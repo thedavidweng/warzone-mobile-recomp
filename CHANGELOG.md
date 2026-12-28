@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.7](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.6...v0.1.7) (2026-12-28)
+
+
+### Features
+
+* **launcher:** let the player choose what to download ([#38](https://github.com/thedavidweng/warzone-mobile-recomp/issues/38)) ([6e1b972](https://github.com/thedavidweng/warzone-mobile-recomp/commit/6e1b972dcf2eb1214d55345844456174fa491837))
+* **launcher:** show how much space the maps and textures take ([#37](https://github.com/thedavidweng/warzone-mobile-recomp/issues/37)) ([6f65292](https://github.com/thedavidweng/warzone-mobile-recomp/commit/6f65292f9a06055c3f58cce4429a3d05e0139c96))
+
+
+### Bug Fixes
+
+* **build:** find the game content without links, so exFAT works on Windows ([#36](https://github.com/thedavidweng/warzone-mobile-recomp/issues/36)) ([9a1fc8a](https://github.com/thedavidweng/warzone-mobile-recomp/commit/9a1fc8a888d924a0dec70e9dcfd9a338b43ef173))
+
 ## [0.1.6](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.5...v0.1.6) (2026-12-28)
 
 
