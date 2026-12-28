@@ -14,7 +14,7 @@
   "texturesNow": "现在下载",
   "texturesLater": "边玩边下载",
   "contentLabel": "游戏内容",
-  "contentDownload": "从官方服务器下载",
+  "contentDownload": "从官方服务器下载（{size}）",
   "contentUse": "使用已有副本…",
   "contentInvalid": "这个文件夹里没有游戏内容。请选择包含 shard_cache 的文件夹。",
   "contentReset": "改为下载",
