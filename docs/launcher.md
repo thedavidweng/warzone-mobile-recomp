@@ -10,6 +10,8 @@ The launcher installs, updates, repairs and starts the game. Download it from th
 
 ## Install
 
+macOS blocks the launcher the first time. [First start on macOS](../README.md#first-start-on-macos) explains how to open it.
+
 | Setting | Meaning |
 | --- | --- |
 | Game file | Your copy of the official 4.5.2 APK. Keep it: updates of the game are built from it |
