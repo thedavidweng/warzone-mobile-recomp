@@ -922,13 +922,13 @@ func (msgs Messages) RepairRebuild() string {
 	return Catalog.Format(msgs.locale, "repairRebuild", nil)
 }
 
-// RebuildAsk says "You cannot play meanwhile. Settings and saves are kept."
+// RebuildAsk says "You cannot play meanwhile. Your saves stay."
 // in the language the app shows.
 func RebuildAsk() string {
 	return Catalog.Say("rebuildAsk", nil)
 }
 
-// RebuildAsk says "You cannot play meanwhile. Settings and saves are kept."
+// RebuildAsk says "You cannot play meanwhile. Your saves stay."
 // in the language of msgs.
 func (msgs Messages) RebuildAsk() string {
 	return Catalog.Format(msgs.locale, "rebuildAsk", nil)

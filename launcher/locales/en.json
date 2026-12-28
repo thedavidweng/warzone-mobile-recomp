@@ -118,7 +118,7 @@
   "repairRebuildFor": "The game does not start",
   "repairRebuildHint": "Takes as long as the first build",
   "repairRebuild": "Rebuild",
-  "rebuildAsk": "You cannot play meanwhile. Settings and saves are kept.",
+  "rebuildAsk": "You cannot play meanwhile. Your saves stay.",
   "openFolder": "Open folder",
   "openLog": "Open log",
   "checkUpdates": "Check for updates…",

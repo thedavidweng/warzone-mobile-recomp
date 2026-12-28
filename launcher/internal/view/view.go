@@ -20,7 +20,11 @@ func (a *App) View() {
 	size := c.Size()
 	ui.Effect(func() {
 		in, zoom := size.Get(), c.Zoom()
-		if want := zoomFor(in.Width*zoom, in.Height*zoom); max(want-zoom, zoom-want) > 0.002 {
+		want := zoomFor(in.Width*zoom, in.Height*zoom)
+		if a.console { // a handheld's small screen, or a television across the room
+			want *= 1.2
+		}
+		if max(want-zoom, zoom-want) > 0.002 {
 			c.SetZoom(want)
 		}
 	})

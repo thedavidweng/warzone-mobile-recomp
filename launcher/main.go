@@ -63,6 +63,7 @@ func (d *desktop) open() error {
 	if err != nil {
 		return err
 	}
+	mygo.Theme.SetSource(mygo.ThemeDark)
 	d.app = view.New(g, d, mygo.App.Version(), d.console)
 	d.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:         locales.AppName(),
