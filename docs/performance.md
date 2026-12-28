@@ -51,14 +51,14 @@ The second build also compiles the largest translated files with `-O1` instead o
 
 ## Registers at a call
 
-The translator writes a register back to memory at a call only when some code can still read it. This needs less work per frame and makes the program smaller. The computer was busy with other programs during these runs, so the table counts work per frame instead of frames per second:
+The translator writes a register back to memory at a call only when some code can still read it. This makes the program smaller and needs a little less work per frame. The computer was busy with other programs, so the table counts work per frame instead of frames per second. The old and new builds ran in turns, three times in the lobby and twice in Nuketown. The new build also contains the runtime fixes of the same release:
 
-| Build | Lobby, instructions / cycles per frame | Nuketown, instructions per frame, two runs | Program size |
+| Build | Lobby, instructions / cycles per frame | Nuketown, instructions / cycles per frame | Program size |
 | --- | --- | --- | --- |
-| Every register | 141 M / 75 M | 391 M, 370 M | 387 MB |
-| Only registers that are read | 127 M / 73 M | 283 M, 143 M | 257 MB |
+| Every register | 101 M / 81 M | 364 M / 226 M | 387 MB |
+| Only registers that are read | 97 M / 76 M | 316 M / 209 M | 255 MB |
 
-The two Nuketown runs of the second build differ a lot because the scene differs from run to run. Read them as a direction, not as an exact gain.
+The lobby difference is smaller than the difference between two runs of the same build. In Nuketown both new runs needed fewer instructions than both old runs. Frames per second did not change measurably.
 
 ## Compiler optimization
 
