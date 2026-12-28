@@ -4,6 +4,8 @@ All results are for version 4.5.2.22729281 on one computer: an Apple M3 with 8 C
 
 With `fps_limit=60`, `render_scale=60` and `upscaler=fsr1` this computer holds about 60 FPS in normal use. Five matches in a row on four maps, without breaks, averaged 58.1 to 59.9 FPS, not counting the first 25 seconds of each. After hours of full load it no longer does, see [Heat](#heat).
 
+Other programs cost frames too. While macOS indexed files and other apps were busy, 60% scale averaged 51 to 59 FPS per match, with drops. `render_scale=45` then held 59.5 FPS, and no 5-second average fell below 58.
+
 These single runs are from a slightly older build. They had `fps_limit=60` and started from a cool computer:
 
 | Scene | Render scale | Median FPS | Average | Power per frame |
