@@ -898,30 +898,31 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
                     dispatch_lua_lines_452(fout);
                 }
                 if (in_match) {
-                    static uint64_t s_match_L;
-                    if (L != s_match_L) {
-                        s_match_L = L;
-                        run_lua_chunk_452(c, L, LUA_452_SKIP_FENCES, "wzm452_fences");
-                        if (wzm_surv_lua_len > 0) {
-                            char sout[1024] = {0};
-                            run_lua_chunk_452_out(c, L, (const char *)wzm_surv_lua, "wzmSurvival.lua", sout, sizeof sout);
-                            dispatch_lua_lines_452(sout);
-                        }
-                        if (wzm_shop_lua_len > 0) {
-                            char sout[1024] = {0};
-                            run_lua_chunk_452_out(c, L, (const char *)wzm_shop_lua, "wzmShop.lua", sout, sizeof sout);
-                            dispatch_lua_lines_452(sout);
-                        }
-                    }
                     /* Tick embedded Survival HUD, BO6 Shop, and Console HUD touch-widget filter */
                     {
                         char st_tbl[768], tsrc[1024], tout[4096] = {0};
                         wzm452_surv_state_lua(st_tbl, sizeof st_tbl);
                         snprintf(tsrc, sizeof tsrc,
                             "local S=rawget(_G,'WZMSurvival452') "
-                            "if type(S)=='table' and type(S.tick)=='function' then return S.tick(%s) end return ''",
+                            "if type(S)=='table' and type(S.tick)=='function' then return S.tick(%s) end return 'LOAD'",
                             st_tbl);
                         run_lua_chunk_452_out(c, L, tsrc, "wzm452_surv_tick", tout, sizeof tout);
+                        /* Ask the state, not its address: a UI restart or the next match can reuse the address. */
+                        if (!strcmp(tout, "LOAD")) {
+                            run_lua_chunk_452(c, L, LUA_452_SKIP_FENCES, "wzm452_fences");
+                            if (wzm_surv_lua_len > 0) {
+                                char sout[1024] = {0};
+                                run_lua_chunk_452_out(c, L, (const char *)wzm_surv_lua, "wzmSurvival.lua", sout, sizeof sout);
+                                dispatch_lua_lines_452(sout);
+                            }
+                            if (wzm_shop_lua_len > 0) {
+                                char sout[1024] = {0};
+                                run_lua_chunk_452_out(c, L, (const char *)wzm_shop_lua, "wzmShop.lua", sout, sizeof sout);
+                                dispatch_lua_lines_452(sout);
+                            }
+                            /* the snapshot already took the queued key presses: hand it to the new scripts */
+                            run_lua_chunk_452_out(c, L, tsrc, "wzm452_surv_tick", tout, sizeof tout);
+                        }
                         dispatch_lua_lines_452(tout);
                     }
                     char po[8] = {0};

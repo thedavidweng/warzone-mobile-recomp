@@ -3085,26 +3085,10 @@ void wzm452_poll_match_triggers(Ctx *c) {
         if (wzm452_is_in_match()) saw_in_match = 1;
         else if (saw_in_match && g_mp_active && !g_pending_match && !g_pending_lobby && cs0 < 5) {
             saw_in_match = 0;
-            g_mp_active = 0;
-            g_is_br = 0;
-            g_br_cfg[0] = 0;
-            bots452_reset(0);
-            surv452_reset(0);
-            g_human_entered = 0;
-            g_flow_active = 0;
-            g_connect_steer_on = 0;
-            g_class_sent = 0;
-            g_cl_state8_ms = 0;
-            g_bot_stage = 0;
-            /* Restore frontend hub mode (10) & FrontEndScene state machine */
-            st8(IMG(G_gameMode), 10);
-            st8(IMG(G_pendingGameMode), 10);
-            st64(IMG(G_gametypeList), 0);
-            if (!IsBadWritePtr((void *)(uintptr_t)IMG(G_frontEndState), 4))
-                st32(IMG(G_frontEndState), g_saved_fe_flag ? g_saved_fe_flag : 1);
-            uint64_t fep = ld64(IMG(GOT_frontEndEnabled));
-            if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1))
-                st8(fep, g_saved_fe_byte ? g_saved_fe_byte : 1);
+            /* The engine shows its menu but starts no 3D lobby by itself, and the next match can only start from there. */
+            int play = g_ov_play_pending;
+            wzm452_queue_lobby();
+            g_ov_play_pending = play;
             fprintf(stderr, "[452-match] match ended / left (clc0=%u) -> returned to frontend\n", cs0);
             fflush(stderr);
         }
@@ -3924,6 +3908,30 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 1;
     }
+    case FN_DB_LinkXAsset: { /* The link callbacks of asset types 165 and 167 take the streaming lock under the asset table's write
+                              * lock. The main thread takes them the other way round (streaming update, then an asset lookup),
+                              * so both froze when a map loaded at that moment: take the streaming lock first here too. */
+        static __thread int linking;
+        if (linking || ((uint32_t)c->x[0] != 165 && (uint32_t)c->x[0] != 167)) return 0;
+        uint64_t lock = ld64(IMG(GOT_streamingLock));
+        Ctx args = *c;
+        c->x[0] = lock;
+        rt_call(c, IMG(FN_RecursiveLock_Acquire));
+        *c = args;
+        linking = 1; rt_call(c, IMG(FN_DB_LinkXAsset)); linking = 0;
+        uint32_t *word = (uint32_t *)(uintptr_t)lock;
+        uint32_t held = __atomic_sub_fetch(word, 0x1000, __ATOMIC_SEQ_CST);
+        if (!(held & 0x3ffff000)) {
+            uint32_t no_waiters = (held & 0xfff) | 0x80000000u;
+            if (!__atomic_compare_exchange_n(word, &no_waiters, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+                Ctx result = *c;
+                c->x[0] = lock;
+                rt_call(c, IMG(FN_RecursiveLock_WakeNext));
+                *c = result;
+            }
+        }
+        return 1;
+    }
     case FN_Omnvar_IsRegistryActive: { /* Missing omnvar lookup guard */
         if (g_in_hook_fn || !g_flow_active || lr != 0x341db50ull) return 0;
         uint64_t name_h = c->x[22];
@@ -4191,6 +4199,11 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (c->x[0] == 0) return 1;
         return 0;
     }
+    case FN_SV_KickClient: /* The local player is the host: a kick (for giving no input) would end the match */
+        if ((uint32_t)c->x[0] != 0) return 0;
+        fprintf(stderr, "[452-match] kick of the local player ignored (reason=%#llx, lr=%#llx)\n",
+                (unsigned long long)ld64(c->x[1]), (unsigned long long)lr);
+        return 1;
     case FN_Com_Disconnect: /* Alternate fatal-error entry sharing the Com_Error longjmp tail */
         if (g_lobby_clean_return || (g_pending_lobby && c->x[0] == 1 && c->x[1] == 0x05a08cb6dbd090c0ull)) {
             g_lobby_clean_return = 0;

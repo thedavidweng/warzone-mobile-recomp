@@ -2,20 +2,60 @@
 
 All results are for version 4.5.2.22729281 on one computer: an Apple M3 with 8 CPU cores, 10 GPU cores and 16 GB of memory, without a fan. There are no measurements for other systems yet.
 
-| Scene | Preset | Median FPS |
-| --- | --- | --- |
-| Lobby | `native60` | 113.5 |
-| Nuketown, Team Deathmatch | `native60`, profile-guided build | 51.4 |
-| Nuketown, Team Deathmatch | `native60` | 50.8 |
-| Nuketown, Team Deathmatch | `ultra` | 48.6 |
-| Nuketown, Team Deathmatch | `balanced` | 46.7 |
-| Verdansk, battle royale | `balanced` | 32.4 |
+With `fps_limit=60`, `render_scale=60` and `upscaler=fsr1` this computer holds about 60 FPS in normal use. Five matches in a row on four maps, without breaks, averaged 58.1 to 59.9 FPS, not counting the first 25 seconds of each. After hours of full load it no longer does, see [Heat](#heat).
 
-Nuketown had 5 enemies and 2 allies, Verdansk 20 enemies. The window was 2876x1616 and the 3D scene 2720x1536.
+Other programs cost frames too. While macOS indexed files and other apps were busy, 60% scale averaged 51 to 59 FPS per match, with drops. `render_scale=45` then held 59.5 FPS, and no 5-second average fell below 58.
 
-The presets are close together because the CPU is the limit in Nuketown, mainly the engine's worker tasks and the game's Lua interpreter. Rendering at 75% scale with `ultra` gave a median of 42.8 FPS, which is no better than full resolution. A steady 60 FPS would need about 2 to 3 ms less CPU time per frame.
+These single runs are from a slightly older build. They had `fps_limit=60` and started from a cool computer:
 
-## Full results
+| Scene | Render scale | Median FPS | Average | Power per frame |
+| --- | --- | --- | --- | --- |
+| Nuketown, Team Deathmatch | 60% with `fsr1` | 60.0 | 57.9 | 238 mJ |
+| Nuketown, Team Deathmatch | 60% with `linear` | 59.9 | 57.0 | 242 mJ |
+| Nuketown, Team Deathmatch | 75% with `fsr1` | 59.5 | 56.5 | 298 mJ |
+| Nuketown, Team Deathmatch | 100% | 41.7 | 43.8 | 396 mJ |
+| Verdansk, battle royale | 60% with `linear` | 59.7 | 56.4 | not measured |
+
+With `fps_limit=120` and 60% render scale, Nuketown reached a median of 83.7 FPS, average 79.5. Nuketown had 5 enemies and 2 allies and was recorded for 75 seconds. Verdansk had 12 enemies and 1 ally, and its values cover the 2 minutes 45 seconds until the match ended, with the player standing still after landing. The window was 2876x1616.
+
+In the first 20 seconds of a match, expect about 40 FPS: the renderer then waits for each texture upload, because the lighting can otherwise be wrong for the whole match.
+
+## Heat
+
+A computer without a fan slows down when it gets warm, and the CPU and GPU share what is left. In every Nuketown run macOS reported thermal pressure by the end of the recording. So less work for the GPU also leaves more for the CPU, and a frame rate limit you can hold is better than a high one: at 60% scale, 60 FPS took 13.8 W and 80 FPS took 17.3 W.
+
+The hotter it gets, the lower the scale has to be. After several hours of testing without a break, the CPU and GPU together had only 7 to 8 W left:
+
+| Settings | Average FPS in Nuketown |
+| --- | --- |
+| `render_scale=60`, `balanced` | 46 |
+| `render_scale=60`, `native60` | 49 |
+| `render_scale=45`, `balanced` | 56 |
+| `render_scale=45`, `native60` | 55 |
+| `render_scale=40`, `native60` | 58 |
+
+At 45% edges look jagged, but the HUD stays sharp. After 25 minutes of rest, 60% held 59.4 FPS again.
+
+To see the thermal pressure, run `notifyutil -g com.apple.system.thermalpressurelevel`. 0 is normal.
+
+## Translated SIMD instructions
+
+On Apple Silicon the translated code runs the game's SIMD and floating-point instructions as they are, instead of C code that models them. Other systems use the C code. Both runs: Nuketown, `fps_limit=60`, 60% render scale, 75 seconds.
+
+| Build | Median FPS | Average | CPU power | Power per frame | Program size |
+| --- | --- | --- | --- | --- | --- |
+| C code | 59.1 | 53.7 | 7.8 W | 280 mJ | 555 MB |
+| Original instructions | 59.9 | 57.0 | 6.4 W | 242 mJ | 401 MB |
+
+The second build also compiles the largest translated files with `-O1` instead of `-O0`.
+
+## Compiler optimization
+
+On Apple Silicon most translated code is compiled with `-O2`, frequently used files with `-O3` and the largest with `-O1`. On the same hot computer, `-O2` for the first group gave 44 FPS instead of the 41 to 42 FPS of `-O1`, with 10% less energy per frame. A profile-guided build on top of it was not faster.
+
+## Earlier results
+
+These builds are older than the sections above, and the temperature of the computer was not controlled. Compare the rows with each other only.
 
 Settings: `vsync=0`, `fps_limit=120`, `render_scale=100`, `humanlike=1`, with a warm shader cache. macOS 27.2, MoltenVK 1.4.2. FPS values are median / average / maximum, or a range where only that was recorded.
 
@@ -55,6 +95,8 @@ With an empty cache, the frame waited for the compiler for 5.1 seconds in total 
 ## How to measure
 
 Use a normal build, not `--dev`, and the same `wzm_settings.ini` for every run: `vsync=0`, `fps_limit=120`, `render_scale=100`, `fov=90`, a fixed `preset` and `anisotropy`, `hud_style=console`, `humanlike=1`. Close other heavy programs and keep the game window in front.
+
+On a computer without a fan, let it cool down before each run: wait until the thermal pressure has been 0 for 3 minutes. Do not start the game from a shell job with lowered priority. zsh lowers it for commands that end in `&`, unless you run `setopt no_bg_nice` first.
 
 **Lobby**
 

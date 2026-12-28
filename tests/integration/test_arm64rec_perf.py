@@ -158,6 +158,19 @@ class TestComputedGotoDispatch(unittest.TestCase):
         self.assertIn('rt_trap(c, ijt_, "indirect jump outside its jump table"); else rt_call(c, ijt_); return;', code)
         self.assertIn("#else\nijump_dispatch_:\n  switch (ijt_ - IMG(0))", code)
 
+    def test_listed_targets_limit_the_dispatch_of_a_sparse_function(self):
+        insns = [(0x2000 + i * 4, "nop", "") for i in range(1000)]
+        insns[10] = (0x2028, "br", "x8")
+        insns[-1] = (0x2000 + 999 * 4, "ret", "")
+        tr = _make_translator([(0x2000, 0x2000 + 4000)])
+        tr.listed_br_targets[0x2000] = {0x2000, 0x2100}
+        buf = io.StringIO()
+        arm64rec.emit_function(tr, 0x2000, 0x2000 + 4000, insns, buf)
+        code = buf.getvalue()
+        self.assertEqual(code.count("\nL_"), 2)
+        self.assertIn("goto *ijt_tbl_[ijo_ >> 2];", code)
+        self.assertIn("indirect jump outside its jump table", code)
+
     def test_unrestricted_small_br_emits_cgoto_with_rt_call_miss(self):
         insns = [
             (0x2000, "br", "x8"),

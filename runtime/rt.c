@@ -442,12 +442,12 @@ void rt_callset_bad(Ctx *c, uint64_t at, int reg) {
             (unsigned long long)(at - rt_img_base), reg >= 32 ? "v" : "x", reg >= 32 ? reg - 32 : reg);
     fflush(stderr); (void)c;
 }
-static __thread struct { uint64_t t; void (*fn)(Ctx *); } rt_call_cache[1024];   /* indirect-call targets seen by this thread */
+static __thread struct { uint64_t t; void (*fn)(Ctx *); } rt_call_cache[4096];   /* indirect-call targets seen by this thread */
 /* [callfast] (2026-12-12): the cache hit is a compare and a jump. With the slow path in the same function the compiler
  * set up its whole frame (8 pushes, 0x88 bytes) before the compare, on every indirect call. */
 static __attribute__((noinline)) void rt_call_slow(Ctx *c, uint64_t target, unsigned ci);
 void rt_call(Ctx *c, uint64_t target) {
-    unsigned ci = (unsigned)(target >> 2) & 1023;
+    unsigned ci = (unsigned)(target >> 2 ^ target >> 14) & 4095;
     if (__builtin_expect(rt_call_cache[ci].t == target, 1)) { rt_call_cache[ci].fn(c); return; }
     rt_call_slow(c, target, ci);
 }

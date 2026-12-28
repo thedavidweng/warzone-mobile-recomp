@@ -91,7 +91,7 @@ Keep `--out` outside this repository: it will contain game files. Start the game
 | `--toolchain` | LLVM or llvm-mingw folder, if it is not found automatically |
 | `--jobs` | Number of parallel compile jobs. Use fewer if you run out of memory |
 | `--skip-translate` | Reuse the C code from an earlier run. Saves time when you change only the runtime |
-| `--opt` | Optimization for ordinary translated code. The default is `O1` |
+| `--opt` | Optimization for ordinary translated code. The default is `O2` on Apple Silicon and `O1` elsewhere |
 | `--dev` | Include developer tools such as [diagnostic screenshots](troubleshooting.md#diagnostic-screenshots) |
 | `--pgo-gen`, `--pgo-use` | [Profile-guided build](#profile-guided-build) |
 
@@ -104,9 +104,9 @@ Compiling all of the generated C at full optimization takes too long, and some f
 | Files | Level |
 | --- | --- |
 | Copy-protection virtual machine (`m1_rec_*.c`) | `-O2`, needed for its tail calls |
-| Files with a function listed in `slow_files.txt`, or of 3.5 MB and more | `-O0` |
+| Files with a function listed in `slow_files.txt`, or of 3.5 MB and more | `-O0`; `-O1` on Apple Silicon |
 | Files that define a function listed in `hot_functions.txt` | `-O3`, plus `-mcpu=native` on Apple Silicon |
-| Everything else | `-O1`, or the value of `--opt` |
+| Everything else | `-O1` (`-O2` on Apple Silicon), or the value of `--opt` |
 
 Both lists live in `targets/<version>/`. If a function is in both, `slow_files.txt` wins. Each object file remembers its flags, so changing a list recompiles only the affected files.
 

@@ -242,7 +242,7 @@ _FLAG_BARRIER_MN = frozenset((
     'bl', 'blr', 'blraa', 'blrab', 'blraaz', 'blrabz', 'svc', 'brk', 'hlt', 'udf',
     'br', 'braa', 'brab', 'braaz', 'brabz', 'ret', 'retaa', 'retab',
 ))
-_FUSABLE_PROD_MN = frozenset(('cmp', 'cmn', 'tst', 'adds', 'subs', 'negs', 'ands', 'bics'))
+_FUSABLE_PROD_MN = frozenset(('cmp', 'cmn', 'tst', 'adds', 'subs', 'negs', 'ands', 'bics', 'fcmp', 'fcmpe'))
 _FUSABLE_CONS_MN = frozenset(('csel', 'csinc', 'csinv', 'csneg', 'cset', 'csetm', 'cinc', 'cinv', 'cneg', 'fcsel'))
 _SP_MEM_MN = frozenset((
     'ldr', 'str', 'ldur', 'stur', 'ldtr', 'sttr',
@@ -348,6 +348,8 @@ def _build_cfg(fc, insns):
     return idx, succs, exits, direct_targets, has_br, br_sites
 
 def _restricted_br_targets(tr, start, fc_addrs, direct_targets, br_sites):
+    listed = tr.listed_br_targets.get(start)
+    if listed: return listed
     bt = getattr(tr, 'br_targets', {})
     if not br_sites or not all(b in bt for b in br_sites):
         return None
@@ -506,6 +508,7 @@ class Translator:
             set(d['value'] for d in elf.dynsyms() if d['type'] == 2 and d['shndx'] != 0)
         self.code_lo = min([s for s, _ in self.funcs] + list(plt_map)) if self.funcs else 0
         self.code_hi = max([e for _, e in self.funcs] + [a + 16 for a in plt_map]) if self.funcs else 0   # PLT sits after .text
+        self.listed_br_targets = {}  # --br-targets: function start -> set of addresses
         self.extra_entries = collections.defaultdict(set)  # containing func start -> set(entry addrs)
         self.entry_owner = {}                          # entry addr -> containing func start
         starts = [s for s, _ in self.funcs]
@@ -679,12 +682,30 @@ class Translator:
 
     def _fused_cond_expr(self, kind, w, cc):
         """Return exact C boolean expression for ARM64 condition cc given producer kind
-        ('sub', 'add', 'and') and temps fa_, fb_, fr_ of unsigned width w, or None."""
+        ('sub', 'add', 'and', 'fp') and temps fa_, fb_, fr_ of unsigned width w, or None."""
         cc = {'cs': 'hs', 'cc': 'lo'}.get(cc.strip(), cc.strip())
         if cc not in COND:
             return None
         if cc in ('al', 'nv'):
             return '1'
+        if kind == 'fp':
+            # unordered sets C and V only, so the "not less" and "not greater" forms must stay true for a NaN
+            return {
+                'eq': '(fa_ == fb_)',
+                'ne': '(fa_ != fb_)',
+                'hs': '(!(fa_ < fb_))',
+                'lo': '(fa_ < fb_)',
+                'mi': '(fa_ < fb_)',
+                'pl': '(!(fa_ < fb_))',
+                'vs': '(fa_ != fa_ || fb_ != fb_)',
+                'vc': '(fa_ == fa_ && fb_ == fb_)',
+                'hi': '(!(fa_ <= fb_))',
+                'ls': '(fa_ <= fb_)',
+                'ge': '(fa_ >= fb_)',
+                'lt': '(!(fa_ >= fb_))',
+                'gt': '(fa_ > fb_)',
+                'le': '(!(fa_ > fb_))',
+            }[cc]
         sw = S(w)
         if kind == 'sub':
             # awc(fa_, ~fb_, 1): r = fa_ - fb_, Z=(fa_==fb_), C=(fa_>=fb_), N=(sign(r)), N==V <=> (S)fa_>=(S)fb_
@@ -759,18 +780,25 @@ class Translator:
                 kind, d, n, op2, inv = 'and', o1[0], o1[1], o1[2:], False
             elif mn1 == 'bics':
                 kind, d, n, op2, inv = 'and', o1[0], o1[1], o1[2:], True
+            elif mn1 in ('fcmp', 'fcmpe'):
+                kind = 'fp'
             else:
                 return None
-            w = width(d)
+            w = 32 if kind == 'fp' else width(d)
             ce = self._fused_cond_expr(kind, w, cc)
             if ce is None:
                 return None
-            uw = U(w)
-            an = rd(n)
-            b = operand2(op2, w)
-            writes_d = gpr(d)[0] is not None
             stmts = []
-            if kind == 'sub':
+            if kind != 'fp':
+                uw = U(w)
+                an = rd(n)
+                b = operand2(op2, w)
+                writes_d = gpr(d)[0] is not None
+            if kind == 'fp':
+                _, t, an, _ = self._fsc(o1[0])
+                b = '0.0' if is_imm(o1[1]) else self._fsc(o1[1])[2]
+                stmts.append('%s fa_ = %s, fb_ = %s;' % ('double' if t == 'd' else 'float', an, b))
+            elif kind == 'sub':
                 stmts.append('%s fa_ = %s, fb_ = %s;' % (uw, an, b))
                 if writes_d or 'fr_' in ce:
                     stmts.append('%s fr_ = (%s)(fa_ - fb_);' % (uw, uw))
@@ -819,6 +847,11 @@ class Translator:
 
     # ------------------------------------------------------------------
     def emit(self, fc, a, mn, ops):
+        lines = self.emit_c(fc, a, mn, ops)
+        native = native_simd(mn, split_ops(ops))
+        return lines if native is None else ['RT_SIMD((%s), %s)' % (native, ' '.join(lines))]
+
+    def emit_c(self, fc, a, mn, ops):
         o = split_ops(ops)
         h = getattr(self, 'i_' + mn.replace('.', '_'), None)
         if h is None:
@@ -1391,14 +1424,14 @@ class Translator:
         ea, wb, _ = self.addr(o, 1)
         if wb: raise Unsupported('ldar wb')
         T = UT[size]
-        v = '__atomic_load_n((%s *)HP(ea_), __ATOMIC_ACQUIRE)' % T
+        v = '__atomic_load_n((%s *)HP(ea_), __ATOMIC_SEQ_CST)' % T   # LDAR never passes an earlier STLR; an acquire load may
         if sgn:
             w = width(o[0]); v = '(%s)(%s)(%s)%s' % (U(w), S(w), ST[size], v)
         return ['{ uint64_t ea_ = %s; %s }' % (ea, wr(o[0], v))]
     def _strel(self, o, size):
         ea, wb, _ = self.addr(o, 1)
         if wb: raise Unsupported('stlr wb')
-        return ['{ uint64_t ea_ = %s; __atomic_store_n((%s *)HP(ea_), (%s)%s, __ATOMIC_RELEASE); }' % (ea, UT[size], UT[size], rd64(o[0]))]
+        return ['{ uint64_t ea_ = %s; __atomic_store_n((%s *)HP(ea_), (%s)%s, __ATOMIC_SEQ_CST); }' % (ea, UT[size], UT[size], rd64(o[0]))]
     def i_ldar(self, fc, a, o): return self._ldacq(o, width(o[0]))
     def i_ldarb(self, fc, a, o): return self._ldacq(o, 8)
     def i_ldarh(self, fc, a, o): return self._ldacq(o, 16)
@@ -1648,8 +1681,8 @@ VBIN_INT = {
     'ushl': ('vshl_u(a_.{u}[i], (int8_t)b_.{u}[i], {es})', False), 'sshl': ('vshl_s(a_.{s}[i], (int8_t)b_.{u}[i], {es})', True),
     'urshl': ('vrshl_u(a_.{u}[i], (int8_t)b_.{u}[i], {es})', False), 'srshl': ('vrshl_s(a_.{s}[i], (int8_t)b_.{u}[i], {es})', True),
     'uqshl': ('vqshl_u(a_.{u}[i], (int8_t)b_.{u}[i], {es})', False), 'sqshl': ('vqshl_s(a_.{s}[i], (int8_t)b_.{u}[i], {es})', True),
-    'sqdmulh': ('sat_s(((int64_t)a_.{s}[i] * b_.{s}[i] * 2) >> {es}, {es})', True),
-    'sqrdmulh': ('sat_s((((int64_t)a_.{s}[i] * b_.{s}[i] * 2) + (1ll << ({es} - 1))) >> {es}, {es})', True),
+    'sqdmulh': ('sat_s(((int64_t)a_.{s}[i] * b_.{s}[i]) >> ({es} - 1), {es})', True),
+    'sqrdmulh': ('sat_s((((int64_t)a_.{s}[i] * b_.{s}[i]) + (1ll << ({es} - 2))) >> ({es} - 1), {es})', True),
     'pmul': ('pmul8(a_.b[i], b_.b[i])', False),
     'uaba': ('d_.{u}[i] + (a_.{u}[i] > b_.{u}[i] ? a_.{u}[i] - b_.{u}[i] : b_.{u}[i] - a_.{u}[i])', False),
     'saba': ('d_.{u}[i] + (a_.{s}[i] > b_.{s}[i] ? (uint64_t)((int64_t)a_.{s}[i] - b_.{s}[i]) : (uint64_t)((int64_t)b_.{s}[i] - a_.{s}[i]))', False),
@@ -1996,7 +2029,8 @@ def vec_movi(tr, fc, a, mn, o):
         else: raise Unsupported('movi ' + k)
     if mn == 'mvni': v = ~v
     v &= (1 << es) - 1
-    return ['{ V128 t_ = vzero(); for (int i = 0; i < %d; i++) t_.%s[i] = 0x%xull; %s }' % (n, UF[es], v, vfinish(vd, es, n))]
+    v *= ((1 << 64) - 1) // ((1 << es) - 1)
+    return ['{ V128 t_; t_.d[0] = 0x%xull; t_.d[1] = 0x%xull; %s = t_; }' % (v, v if es * n == 128 else 0, vd)]
 
 def vec_ins(tr, fc, a, mn, o):
     return Translator.i_mov(tr, fc, a, o)
@@ -2211,6 +2245,52 @@ def crypto(tr, fc, a, mn, o):
 
 def vec_scalar_add(tr, fc, a, mn, o):
     return scalar_int_bin(o, '+' if mn == 'add' else '-')
+
+# RT_SIMD (rt.h) runs the original instruction on an arm64 host instead of the C that models it, one instruction for
+# a loop over the lanes. Only instructions whose result depends on nothing but their operands are listed. In the
+# second set the destination is also an input; a "2" form of a narrowing instruction keeps the lower half.
+_SIMD_WRITE = frozenset('''fadd fsub fmul fdiv fnmul fmax fmin fmaxnm fminnm fabd frecps frsqrts fsqrt fneg fabs frecpe
+    frsqrte frintn frintp frintm frintz frinta frintx frinti fmadd fmsub fnmadd fnmsub fcvt fcvtzs fcvtzu fcvtms fcvtmu
+    fcvtps fcvtpu fcvtns fcvtnu fcvtas fcvtau scvtf ucvtf fcvtl fcvtl2 fcvtn fcvtxn fcmeq fcmge fcmgt fcmle fcmlt facge
+    facgt faddp fmaxp fminp fmaxnmp fminnmp fmaxv fminv fmaxnmv fminnmv
+    add sub mul neg abs mvn not cnt clz cls rbit rev16 rev32 rev64 and orr eor bic orn umax umin smax smin uabd sabd
+    urhadd uhadd srhadd shadd uhsub shsub uqadd uqsub sqadd sqsub ushl sshl urshl srshl uqshl sqshl sqdmulh sqrdmulh
+    pmul cmeq cmhi cmhs cmgt cmge cmtst cmle cmlt sqabs sqneg umull smull umull2 smull2 uaddl saddl uaddl2 saddl2
+    usubl ssubl usubl2 ssubl2 uabdl sabdl uabdl2 sabdl2 uaddw saddw uaddw2 saddw2 usubw ssubw usubw2 ssubw2 ushll sshll
+    ushll2 sshll2 uxtl sxtl uxtl2 sxtl2 shll shll2 xtn sqxtn uqxtn sqxtun shrn rshrn sqshrn uqshrn sqshrun sqrshrun
+    sqrshrn uqrshrn addhn subhn raddhn rsubhn shl ushr sshr urshr srshr sqshlu zip1 zip2 uzp1 uzp2 trn1 trn2 ext dup
+    addv umaxv uminv smaxv sminv uaddlv saddlv addp umaxp uminp smaxp sminp uaddlp saddlp tbl'''.split())
+_SIMD_UPDATE = frozenset('''fmla fmls mla mls uaba saba umlal smlal umlal2 smlal2 umlsl smlsl umlsl2 smlsl2 uabal sabal
+    uabal2 sabal2 bsl bit bif usra ssra ursra srsra sli sri uadalp sadalp xtn2 sqxtn2 uqxtn2 sqxtun2 shrn2 rshrn2
+    sqshrn2 uqshrn2 sqshrun2 sqrshrun2 sqrshrn2 uqrshrn2 addhn2 subhn2 raddhn2 rsubhn2 fcvtn2 fcvtxn2 tbx'''.split())
+
+def native_simd(mn, o):
+    """The operands of an asm statement that runs this SIMD or FP instruction as it is, or None to use the C model."""
+    update = mn in _SIMD_UPDATE
+    if not (update or mn in _SIMD_WRITE) or not any(t[0] == 'v' or is_fpr(t) for t in o): return None
+    if mn in ('orr', 'bic') and is_imm(o[1]): update = True
+    # encrypted words can decode to forms of newer extensions, which the assembler refuses
+    if mn.startswith('fcvt') and len(o) > 2 and not is_imm(o[2]): return None
+    if mn != 'fcvt' and mn[:4] in ('fcvt', 'scvt', 'ucvt') and is_fpr(o[0]) and is_fpr(o[1]) and o[0][0] != o[1][0] and mn != 'fcvtxn': return None
+    text, args = [], []
+    for i, t in enumerate(o):
+        if i and (is_imm(t) or t in ('wzr', 'xzr') or re.match(r'(lsl|msl) #', t)):
+            text.append(t); continue
+        if is_vec(t.strip('{ }')) or is_vel(t):   # a list of one register is the table of tbl
+            m = re.match(r'(\{ ?)?v(\d+)(\..+)', t); reg = 'V%s.n' % m.group(2)
+            text.append('%s%%%d%s' % (m.group(1) or '', len(args), m.group(3)))
+            # an indexed halfword multiplier can only be v0-v15
+            cons = 'x' if is_vel(t) and '.h[' in t and mn != 'dup' else 'w'
+        elif is_fpr(t):
+            # half-precision arithmetic is an extension that the baseline arm64 of other hosts lacks
+            if t[0] == 'h' and mn != 'fcvt' and (mn[0] == 'f' or mn in ('scvtf', 'ucvtf')): return None
+            reg = 'V%s.n' % t[1:]; text.append('%%%s%d' % (t[0], len(args))); cons = 'w'
+        elif GPR_RE.match(t) and gpr(t)[0]:
+            reg = gpr(t)[0]; text.append('%%%s%d' % (t[0], len(args))); cons = 'r'
+        else:
+            return None
+        args.append('"%s"(%s)' % (cons if i else ('+' if update else '=') + cons, reg))
+    return '"%s %s" : %s : %s' % (mn, ', '.join(text), args[0], ', '.join(args[1:]))
 
 GENERIC = {}
 for _m in ['uaba', 'saba', 'umax', 'umin', 'smax', 'smin', 'uabd', 'sabd', 'urhadd', 'uhadd', 'srhadd', 'shadd', 'uhsub', 'shsub',
@@ -2545,17 +2625,12 @@ def emit_function(tr, start, end, insns, out):
         return EncFunc()
     fc, body = tr.translate_function(start, end, insns)
     if fc.has_br:
-        # every br of the function is a bounded jump table whose targets are instructions of this function: dispatch
-        # over those targets only. Otherwise every instruction is a possible target, the dispatch switch turns the
+        # every br of the function is a bounded jump table whose targets are instructions of this function, or its
+        # targets are listed (--br-targets): dispatch over those only. Otherwise every instruction is a possible target, the dispatch switch turns the
         # whole function into single-instruction blocks, and big ones must be compiled unoptimised (optnone_fn).
-        bt = getattr(tr, 'br_targets', {}); tg = set()
-        if all(b in bt for b in fc.br_sites):
-            for b in fc.br_sites: tg |= bt[b][0]
-            entries = fc.targets | tg | set(tr.extra_entries.get(start, ()))
-            # the bound was found scanning in address order: it holds only if nothing can enter the code between the
-            # range check and the br (no branch target, extra entry or table target in between)
-            straight = all(bt[b][1] < b and not any(x in entries for x in fc.addrs if bt[b][1] < x <= b) for b in fc.br_sites)
-            if tg and straight and all(x in fc.addrs for x in tg): fc.restricted = tg
+        # The bound of a jump table was found scanning in address order: it holds only if nothing can enter the code
+        # between the range check and the br (no branch target, extra entry or table target in between).
+        fc.restricted = _restricted_br_targets(tr, start, fc.addrs, fc.targets, fc.br_sites)
         tr.stats['info:br-functions-%s' % ('table-dispatch' if fc.restricted is not None else 'full-dispatch')] += 1
     xs, vs = fc.xs, fc.vs   # regs_used(insns) plus the registers of inlined leaves
     extra = sorted(tr.extra_entries.get(start, ()))
@@ -2621,7 +2696,7 @@ def emit_function(tr, start, end, insns, out):
         if CGOTO and disp_targets and all((a & 3) == 0 for a in disp_targets):
             lo, hi = disp_targets[0], disp_targets[-1]
             span = ((hi - lo) >> 2) + 1
-            dense_ok = span <= 8192 and (fc.restricted is None or span <= max(len(disp_targets) * 4, 64))
+            dense_ok = span <= 8192 and (fc.restricted is None or start in tr.listed_br_targets or span <= max(len(disp_targets) * 4, 64))
             # Guard against LLVM indirectbr compile-time blowup on >512-target optimized functions;
             # RT_OPTNONE (-O0) functions skip optimization passes so computed goto compiles instantly.
             target_budget_ok = is_optnone or len(disp_targets) <= CGOTO_MAX_TARGETS
@@ -2712,6 +2787,7 @@ def parse_args(argv=None):
     ap.add_argument('--ins-per-file', type=int, default=120000)
     ap.add_argument('--only', help='comma list of hex function starts')
     ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--br-targets', help='file with the possible targets of the indirect jumps of a function ("<start>: <address> ...", hex)')
     ap.add_argument('--known-entries', help='file of extra entry addresses (hex, one per line) found at run time')
     ap.add_argument('--hooks', help='file of function starts (hex or m<N>:<hex>, one per line) that call rt_fn_hook/rt_mod_fn_hook on entry')
     ap.add_argument('--insn-hooks', help='file of instruction addresses (hex or m<N>:<hex>, one per line) that call rt_insn_hook before executing')
@@ -2777,6 +2853,12 @@ def setup(args, pre=None, quiet=False):
     tr = Translator(elf, funcs, plt, extra)
     tr.br_targets = getattr(elf, 'br_targets', {})
     tr.plt_slot = elf.plt_slots() if MODULE else {}
+    if args.br_targets and not MODULE:
+        for line in open(args.br_targets):
+            line = line.split('#')[0].strip()
+            if line:
+                fn, tg = line.split(':')
+                tr.listed_br_targets[int(fn, 16)] = {int(x, 16) for x in tg.split()}
     tr.hooks = set()
     if args.hooks and os.path.exists(args.hooks):
         for line in open(args.hooks):

@@ -67,7 +67,7 @@ The detailed files are missing. Allow [downloads](playing.md#downloads) or compl
 - Keep the game window in front. macOS slows down windows in the background.
 - Try a [profile-guided build](building.md#profile-guided-build).
 
-In multiplayer matches the CPU is the limit, so a lower render scale makes little difference.
+Computers without a fan slow down as they get warm. There, a lower render scale and an `fps_limit` you can hold help most. See [Heat](performance.md#heat).
 
 ## Touch buttons are visible
 

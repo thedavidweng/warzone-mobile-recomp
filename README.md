@@ -107,7 +107,7 @@ Controllers work too. [Playing](docs/playing.md) lists every key and setting.
 ## Known issues
 
 - The first time you load a map, its shaders are compiled. Expect a low frame rate for a minute or two. On macOS, parts of the map stay invisible until their shaders are ready.
-- Multiplayer matches are limited by the CPU, so lowering the render scale barely helps.
+- Computers without a fan slow down as they get warm. On an M3 MacBook Air, limit the game to 60 FPS and lower the render scale to 60%. [Performance](docs/performance.md) has the measurements.
 - With the console HUD on, battle royale keeps the armor plate button, because it is also the plate counter. Buttons for rarer situations, such as stairs or scopes, may still appear.
 - LAN play has only been tested with two copies on one Mac, not between two computers.
 

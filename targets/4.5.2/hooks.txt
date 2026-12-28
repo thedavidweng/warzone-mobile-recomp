@@ -32,6 +32,7 @@
 138456c  # UI restart omnvar re-seed
 1730230  # NetConstStrings deserializer: retain global_stream_cfwd across LAN level loading
 19a9930  # DB_FindXAssetHeader (Lua asset cache type 0x4b)
+19ab1f8  # DB_LinkXAsset (take the streaming lock before the asset table's write lock)
 2b0cdf4  # omnvar lookup missing guard
 341db10  # Lua omnvar int fallback
 341dd78  # Lua omnvar bool fallback
@@ -48,6 +49,7 @@
 333ae2c  # null entity resolver guard
 3cf10e0  # SV_Frame (one-shot gamestate + server-thread bot queue)
 3cd0a00  # clientEnterWorld (human enter + bot arm + UI restart arm)
+3cc9fbc  # SV_KickClient (never kick the local player)
 3cd7598  # team assignment (human=2, enemy bots=1, ally bots=2)
 3b9eab4  # bot party guard (return 0 if x0 == 0)
 3baa1c4  # bot pointer sanity return guard

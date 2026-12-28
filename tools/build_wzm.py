@@ -198,6 +198,7 @@ def translate_module(elf_path, dis_path, out_dir, module_id, target_dir, target_
         for key, flag in (
             ("insn_hooks", "--insn-hooks"),
             ("known_entries", "--known-entries"),
+            ("br_targets", "--br-targets"),
             ("sl_access_sites", "--sl-sites"),
         ):
             rel = target_cfg.get(key)
@@ -212,7 +213,7 @@ def translate_module(elf_path, dis_path, out_dir, module_id, target_dir, target_
     subprocess.check_call(cmd)
 
 
-LARGE_CHUNK_O0_BYTES = 3_500_000
+LARGE_CHUNK_BYTES = 3_500_000
 HOT_OPT_FLAG = "-O3"
 _OPT_FLAGS = frozenset(("-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"))
 
@@ -222,6 +223,20 @@ def native_cpu_flags():
     if platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64"):
         return ["-mcpu=native"]
     return []
+
+
+def translated_cpu_flags():
+    """Return native_cpu_flags for translated code, without LLVM's machine scheduler there: its cost is quadratic in the
+    length of a basic block, which is what makes the longest translated functions take minutes, and an out-of-order CPU
+    gains next to nothing from it."""
+    flags = native_cpu_flags()
+    return flags + ["-mllvm", "-enable-misched=false"] if flags else flags
+
+
+# Level for files that time out or need several GB at the normal one; without the scheduler -O1 is affordable.
+SLOW_OPT_FLAG = "-O1" if native_cpu_flags() else "-O0"
+# Level for ordinary translated files. On a warm MacBook Air, -O2 gives 7 % more frames than -O1.
+BASELINE_OPT_FLAG = "-O2" if native_cpu_flags() else "-O1"
 
 
 def _file_sha256_prefix(path, length=12):
@@ -304,9 +319,9 @@ def resolve_chunk_opt_flags(
     hot_addrs=frozenset(),
     slow_addrs=frozenset(),
     allow_o0_fallback=True,
-    large_bytes=LARGE_CHUNK_O0_BYTES,
+    large_bytes=LARGE_CHUNK_BYTES,
 ):
-    """Resolve tiered (-O3 hot / baseline / -O0 slow or oversized) flags for a translated C file."""
+    """Resolve tiered (-O3 hot / baseline / SLOW_OPT_FLAG slow or oversized) flags for a translated C file."""
     base = os.path.basename(src)
     if base.startswith("m1_rec_"):
         # Protector VM uses direct-threaded tail calls; -O2 enables sibling tail-call optimization.
@@ -318,9 +333,9 @@ def resolve_chunk_opt_flags(
         if slow_addrs and is_rec:
             defined = scan_defined_addrs(src)
             if defined & slow_addrs:
-                return replace_opt_flag(base_flags, "-O0"), "O0(slow)"
+                return replace_opt_flag(base_flags, SLOW_OPT_FLAG), SLOW_OPT_FLAG[1:] + "(slow)"
         if os.path.getsize(src) >= large_bytes:
-            return replace_opt_flag(base_flags, "-O0"), "O0(large)"
+            return replace_opt_flag(base_flags, SLOW_OPT_FLAG), SLOW_OPT_FLAG[1:] + "(large)"
 
     if hot_addrs and is_rec and os.path.isfile(src):
         if defined is None:
@@ -339,7 +354,7 @@ def plan_translated_jobs(
     hot_addrs=frozenset(),
     slow_addrs=frozenset(),
     max_workers=1,
-    large_bytes=LARGE_CHUNK_O0_BYTES,
+    large_bytes=LARGE_CHUNK_BYTES,
     hot_extra_flags=(),
     hot_obj_dir="",
 ):
@@ -384,9 +399,9 @@ def plan_translated_jobs(
             if slow_addrs and is_rec:
                 defined = _defined_for(src)
                 if defined & slow_addrs:
-                    return replace_opt_flag(base_flags, "-O0"), "O0(slow)"
+                    return replace_opt_flag(base_flags, SLOW_OPT_FLAG), SLOW_OPT_FLAG[1:] + "(slow)"
             if os.path.getsize(src) >= large_bytes:
-                return replace_opt_flag(base_flags, "-O0"), "O0(large)"
+                return replace_opt_flag(base_flags, SLOW_OPT_FLAG), SLOW_OPT_FLAG[1:] + "(large)"
             if hot_addrs and is_rec:
                 if defined is None:
                     defined = _defined_for(src)
@@ -423,9 +438,9 @@ def plan_translated_jobs(
         objs.append(dst)
         if note == "O3(hot)":
             counts["hot"] += 1
-        elif note == "O0(slow)":
+        elif note.endswith("(slow)"):
             counts["slow"] += 1
-        elif note == "O0(large)":
+        elif note.endswith("(large)"):
             counts["large"] += 1
         elif note == "O2(m1)":
             counts["m1"] += 1
@@ -580,7 +595,7 @@ def main():
     ap.add_argument("--cdn-dir", default="", help="Optional local offline CDN backup directory (cdn_cache/, shard_cache/, manifest_decoded.json)")
     ap.add_argument("--toolchain", default="", help="Optional LLVM / llvm-mingw toolchain directory")
     ap.add_argument("--jobs", type=int, default=max(1, min(os.cpu_count() or 4, 8)), help="Parallel workers")
-    ap.add_argument("--opt", default="O1", choices=("O0", "O1", "O2", "O3", "-O0", "-O1", "-O2", "-O3"), help="Optimization level for translated C (default: O1)")
+    ap.add_argument("--opt", default=BASELINE_OPT_FLAG, choices=("O0", "O1", "O2", "O3", "-O0", "-O1", "-O2", "-O3"), help="Optimization level for translated C (default: O2 on Apple Silicon, else O1)")
     ap.add_argument("--ins-per-file", type=int, default=15000, help="Instructions per generated C chunk")
     ap.add_argument("--skip-translate", action="store_true", help="Reuse existing translated C under <out>/translated")
     ap.add_argument("--dev", action="store_true", help="development build: omit -DWZM_RELEASE and compile in diagnostic capture (wzm_shot.flag, WZM_DIAG_SHOT)")
@@ -687,7 +702,7 @@ def main():
         common_cflags.append("-DWZM_TARGET_452")
     opt_flag = a.opt if a.opt.startswith("-") else "-" + a.opt
     rt_cflags = common_cflags + ["-O2"] + pgo_cflags + sdl_cflags
-    gen_cflags = common_cflags + [opt_flag]
+    gen_cflags = common_cflags + translated_cpu_flags() + [opt_flag]
 
     is_arm64 = arch in ("arm64", "aarch64")
     cxxflags = [
@@ -801,7 +816,7 @@ def main():
     print(
         f"[build] Compiling {len(gjobs)} translated C files "
         f"(baseline {opt_flag}: {tier_counts['baseline']}, hot {HOT_OPT_FLAG}: {tier_counts['hot']}, "
-        f"slow -O0: {tier_counts['slow']}, large -O0: {tier_counts['large']}, "
+        f"slow {SLOW_OPT_FLAG}: {tier_counts['slow']}, large {SLOW_OPT_FLAG}: {tier_counts['large']}, "
         f"m1 -O2: {tier_counts['m1']}; {a.jobs} workers)...",
         flush=True,
     )

@@ -48,7 +48,7 @@ When the runtime needs something from the target, it calls a weak function decla
 | File | Purpose |
 | --- | --- |
 | `elfmodel.py` | Loads ARM64 ELF libraries |
-| `arm64rec.py` | Translates them to C. Takes hook tables (`--hooks`, `--insn-hooks`), extra entry points (`--known-entries`), the thread-local storage function (`--emutls-fn`) and string pool accesses to rewrite (`--sl-sites`) |
+| `arm64rec.py` | Translates them to C. Takes hook tables (`--hooks`, `--insn-hooks`), extra entry points (`--known-entries`), known jump targets (`--br-targets`), the thread-local storage function (`--emutls-fn`) and string pool accesses to rewrite (`--sl-sites`) |
 | `gen_lab_lua.py` | Turns the target's Lua files into C headers in the output folder. Unchanged headers keep their timestamps, so they do not trigger a rebuild |
 | `build.py` | Older build script for 3.10 |
 
@@ -82,6 +82,7 @@ MoltenVK needs help with four things:
 | `hooks.txt`, `insn_hooks.txt` | Functions and single instructions to hook |
 | `code_patches.txt` | Small changes to the machine code |
 | `known_entries.txt` | Function starts the translator cannot find by itself |
+| `br_targets.txt` | Where the indirect jumps of a function can go, if the translator cannot tell. Used for the Lua interpreter |
 | `sl_access_sites.txt` | Code that reads the string pool |
 | `hot_functions.txt`, `slow_files.txt` | [Optimization levels](building.md#optimization-levels) |
 | `symbols_452.h` | [Symbol table](reverse-engineering.md) |

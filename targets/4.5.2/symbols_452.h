@@ -23,6 +23,7 @@
 /* Errors */
 #define FN_Com_FatalError                              0x12a1104ull
 #define FN_Com_Error                                   0x3a55cc4ull
+#define FN_SV_KickClient                               0x3cc9fbcull  /* x0 = client slot, x1 = &reason hash */
 #define FN_Com_Disconnect                              0x3a55818ull  /* shares the Com_Error longjmp tail */
 #define G_comErrorText                                 0xbeb489cull
 #define G_errorNotice                                  0xc04d7e0ull  /* banner shown after returning to the lobby */
@@ -215,6 +216,10 @@
 
 /* Assets */
 #define FN_DB_FindXAssetHeader                         0x19a9930ull
+#define FN_DB_LinkXAsset                               0x19ab1f8ull  /* w0 = asset type; holds the asset table's write lock */
+#define GOT_streamingLock                              0x54befa8ull  /* -> recursive lock word: owner | depth << 12 | waiters << 30 | held << 31 */
+#define FN_RecursiveLock_Acquire                       0x4395998ull
+#define FN_RecursiveLock_WakeNext                      0x4395ad8ull
 #define FN_DB_LoadZonesForMap                          0x199efacull
 #define FN_DB_LoadXAssets                              0x1aafb68ull
 #define FN_Load_XAsset                                 0x17a7880ull

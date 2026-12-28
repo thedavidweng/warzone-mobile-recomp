@@ -94,6 +94,25 @@ local function matchesAny(s, list)
   return false
 end
 
+-- 'own' (the port's widgets), 'touch' or false. Widget ids repeat and matching is slow (a full scan took 500 ms), so results are kept per id.
+local idKind = {}
+local function kindOf(rawId)
+  local kind = idKind[rawId]
+  if kind ~= nil then return kind end
+  local id = tostring(rawId):lower()
+  if id:find('wzmsurv', 1, true) or id:find('wzmshop', 1, true) then
+    kind = 'own'
+  elseif matchesAny(id, KEEP_PATTERNS) then
+    kind = false
+  elseif matchesAny(id, TOUCH_PATTERNS) then
+    kind = 'touch'
+  else   -- MobileTouch / VirtualGamepad child containers
+    kind = (id:find('touch', 1, true) or id:find('virtual', 1, true)) and not id:find('hud', 1, true) and 'touch' or false
+  end
+  idKind[rawId] = kind
+  return kind
+end
+
 local function childById(e, id)
   local c = e and e.getFirstChild and e:getFirstChild()
   while c and tostring(c.id) ~= id do c = c:getNextSibling() end
@@ -136,32 +155,25 @@ function S.applyHudStyle(style, out)
   local touched = 0
   local function walk(e, depth, maxDepth)
     if not e or depth > maxDepth then return end
-    local id = tostring(e.id or ''):lower()
-    if id:find('wzmsurv', 1, true) or id:find('wzmshop', 1, true) then return end
-    if id ~= '' and not matchesAny(id, KEEP_PATTERNS) then
-      local isTouch = matchesAny(id, TOUCH_PATTERNS)
-      -- Detect MobileTouch / VirtualGamepad child containers by name or touch handler flags
-      if not isTouch and (id:find('touch', 1, true) or id:find('virtual', 1, true)) and not id:find('hud', 1, true) then
-        isTouch = true
-      end
-      if isTouch then
-        if wantConsole then
-          if e._wzm452OrigAlpha == nil then
-            local okA, a = pcall(function() return e:GetAlpha() end)
-            -- BR creates some wrappers at alpha 0 and fades them in later: restoring 0 would keep them invisible
-            e._wzm452OrigAlpha = (okA and type(a) == 'number' and a > 0) and a or 1
-          end
-          pcall(e.SetAlpha, e, 0)
-          if e.SetHandleTouchInput then pcall(e.SetHandleTouchInput, e, false) end
-          e._wzm452Hidden = true
-          touched = touched + 1
-          return
-        elseif e._wzm452Hidden then
-          pcall(e.SetAlpha, e, e._wzm452OrigAlpha or 1)
-          if e.SetHandleTouchInput then pcall(e.SetHandleTouchInput, e, true) end
-          e._wzm452Hidden = false
-          touched = touched + 1
+    local kind = kindOf(e.id or '')
+    if kind == 'own' then return end
+    if kind == 'touch' then
+      if wantConsole then
+        if e._wzm452OrigAlpha == nil then
+          local okA, a = pcall(function() return e:GetAlpha() end)
+          -- BR creates some wrappers at alpha 0 and fades them in later: restoring 0 would keep them invisible
+          e._wzm452OrigAlpha = (okA and type(a) == 'number' and a > 0) and a or 1
         end
+        pcall(e.SetAlpha, e, 0)
+        if e.SetHandleTouchInput then pcall(e.SetHandleTouchInput, e, false) end
+        e._wzm452Hidden = true
+        touched = touched + 1
+        return
+      elseif e._wzm452Hidden then
+        pcall(e.SetAlpha, e, e._wzm452OrigAlpha or 1)
+        if e.SetHandleTouchInput then pcall(e.SetHandleTouchInput, e, true) end
+        e._wzm452Hidden = false
+        touched = touched + 1
       end
     end
     local c = e.getFirstChild and e:getFirstChild() or nil
@@ -180,8 +192,7 @@ function S.applyHudStyle(style, out)
       if out then out[#out + 1] = 'log:hud_style=' .. tostring(style) .. ' (touch widgets updated=' .. tostring(touched) .. ')' end
     end
   elseif wantConsole then
-    -- Battle royale adds its touch buttons later (plane, drop, ground), as direct children of static.fullscreen.
-    -- Each one is matched only once: the pattern lists are too slow to run over every child on every tick.
+    -- Battle royale adds its touch buttons later (plane, drop, ground), as direct children of static.fullscreen. Each one is matched once.
     local fs = childById(childById(hudRoot, 'static'), 'fullscreen')
     local c = fs and fs:getFirstChild()
     while c do
