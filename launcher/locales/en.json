@@ -24,7 +24,14 @@
   "texturesNow": "Download now",
   "texturesLater": "Download while playing",
   "contentLabel": "Game content",
-  "contentDownload": "Download from the official servers",
+  "contentDownload": "Download from the official servers ({size})",
+  "@contentDownload": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
   "contentUse": "Use a copy…",
   "contentInvalid": "That folder has no game content. Choose the one that contains shard_cache.",
   "contentReset": "Download instead",

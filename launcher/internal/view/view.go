@@ -209,7 +209,7 @@ func (a *App) setup() {
 			field(locales.ContentLabel, func() {
 				ui.Text(func() string {
 					if a.content.Get() == "" {
-						return locales.ContentDownload()
+						return locales.ContentDownload(gigabytes(game.MapSpace(a.drive())))
 					}
 					return a.content.Get()
 				}).Style(s.SingleLine(true))
@@ -223,7 +223,9 @@ func (a *App) setup() {
 			})
 			ui.Show(func() bool { return a.content.Get() == "" }, func() {
 				ui.Divider()
-				field(locales.TexturesLabel, func() {}, func() {
+				field(locales.TexturesLabel, func() {
+					ui.Text(func() string { return gigabytes(game.TextureSpace(a.drive())) })
+				}, func() {
 					ui.Segmented(a.textures, locales.TexturesNow(), locales.TexturesLater()).Label(locales.TexturesLabel())
 				})
 			})
@@ -244,10 +246,15 @@ func (a *App) setup() {
 			if a.unfinished.Get() {
 				return ""
 			}
-			drive, _ := game.DriveOf(a.dir.Get())
-			return locales.SpaceNote(gigabytes(game.SpaceNeeded(a.content.Get() != "", a.textures.Get() == 0, drive)))
+			return locales.SpaceNote(gigabytes(game.SpaceNeeded(a.content.Get() != "", a.textures.Get() == 0, a.drive())))
 		}).Style(small)
 	})
+}
+
+// drive is where the game goes. An unknown drive counts as an ordinary one.
+func (a *App) drive() game.Drive {
+	d, _ := game.DriveOf(a.dir.Get())
+	return d
 }
 
 type stage struct {

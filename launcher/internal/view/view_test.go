@@ -120,7 +120,7 @@ func (h *harness) installed() {
 
 func TestChooseTheGameFile(t *testing.T) {
 	h := open(t)
-	h.want(locales.FileHint(), locales.SpaceNote("38.0 GB"))
+	h.want(locales.FileHint(), locales.ContentDownload("12.0 GB"), "16.0 GB", locales.SpaceNote("38.0 GB"))
 	h.shot("setup")
 	h.click(locales.Install())
 	if h.app.Busy() {

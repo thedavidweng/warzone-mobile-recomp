@@ -202,16 +202,16 @@ func (msgs Messages) ContentLabel() string {
 	return Catalog.Format(msgs.locale, "contentLabel", nil)
 }
 
-// ContentDownload says "Download from the official servers"
+// ContentDownload says "Download from the official servers ({size})"
 // in the language the app shows.
-func ContentDownload() string {
-	return Catalog.Say("contentDownload", nil)
+func ContentDownload(size string) string {
+	return Catalog.Say("contentDownload", map[string]any{"size": size})
 }
 
-// ContentDownload says "Download from the official servers"
+// ContentDownload says "Download from the official servers ({size})"
 // in the language of msgs.
-func (msgs Messages) ContentDownload() string {
-	return Catalog.Format(msgs.locale, "contentDownload", nil)
+func (msgs Messages) ContentDownload(size string) string {
+	return Catalog.Format(msgs.locale, "contentDownload", map[string]any{"size": size})
 }
 
 // ContentUse says "Use a copy…"

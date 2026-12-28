@@ -21,6 +21,17 @@ macOS blocks the launcher the first time. [First start on macOS](../README.md#fi
 
 Building keeps most of the processor busy. You can close the window meanwhile. If you quit the launcher, the work stops, and **Continue installing** goes on from there.
 
+A full installation takes about 34 GB on a drive with 4 KB clusters, the usual size for APFS, NTFS and ext4. The launcher asks for 38 GB to have some room:
+
+| Part | Size |
+| --- | --- |
+| Textures, 453,000 files | 16 GB |
+| Maps and other content, 27,000 files | 12 GB |
+| Generated C code and compiled parts | 4.7 GB |
+| Your APK, unpacked | 1.9 GB |
+
+The APK is small because the original game downloads its maps and textures after you install it. The launcher does the same.
+
 The launcher downloads Python, SDL and MoltenVK into the game's folder and checks them against fixed SHA-256 sums. The compiler comes from Apple's command line tools.
 
 ### Drives

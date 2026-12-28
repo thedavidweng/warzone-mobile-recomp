@@ -60,14 +60,19 @@ const (
 	textureFiles = 453_000
 )
 
+// MapSpace and TextureSpace are the room the downloads take on a drive, in bytes.
+func MapSpace(d Drive) uint64     { return mapSpace + mapFiles*clusterRest(d) }
+func TextureSpace(d Drive) uint64 { return textureSpace + textureFiles*clusterRest(d) }
+
+func clusterRest(d Drive) uint64 { return max(d.Cluster, usualCluster) - usualCluster }
+
 // SpaceNeeded is the room a first installation takes on a drive, in bytes.
 func SpaceNeeded(ownContent, textures bool, d Drive) uint64 {
 	need := uint64(buildSpace)
-	extra := max(d.Cluster, usualCluster) - usualCluster
 	if !ownContent {
-		need += mapSpace + mapFiles*extra
+		need += MapSpace(d)
 		if textures {
-			need += textureSpace + textureFiles*extra
+			need += TextureSpace(d)
 		}
 	}
 	return need
