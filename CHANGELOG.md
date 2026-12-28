@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.5](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.4...v0.1.5) (2026-12-28)
+
+
+### Features
+
+* **build:** reuse objects by content and build without Homebrew ([9035a8c](https://github.com/thedavidweng/warzone-mobile-recomp/commit/9035a8c47629a0762bfabff62aa311ddb4d89bcc))
+* **launcher:** add a desktop launcher that installs, repairs and starts the game ([615c5dd](https://github.com/thedavidweng/warzone-mobile-recomp/commit/615c5dd0f91fe003d1e07d21ff22849d89c45965))
+* **launcher:** install, repair and start the game from a desktop app ([5249878](https://github.com/thedavidweng/warzone-mobile-recomp/commit/52498782da6cf2665ed8f6060ee1093e30e01b23))
+
+
+### Bug Fixes
+
+* **launcher:** keep Python cache files out of the signed app ([1dab4f7](https://github.com/thedavidweng/warzone-mobile-recomp/commit/1dab4f786136908129365935a6ce0ac77a85a2df))
+* **launcher:** quit while working and rebuild when settings or shaders change ([0fd6ee2](https://github.com/thedavidweng/warzone-mobile-recomp/commit/0fd6ee22f2327b01eaf0820308ac6f1760e0208b))
+* **runtime:** read the GPU memory without the Vulkan loader ([0f4b694](https://github.com/thedavidweng/warzone-mobile-recomp/commit/0f4b69476238bf79d0ac6659128e84a5fa7c224a))
+
 ## [0.1.4](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.3...v0.1.4) (2026-12-28)
 
 
