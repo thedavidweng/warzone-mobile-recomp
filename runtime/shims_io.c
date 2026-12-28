@@ -81,6 +81,8 @@ static int io_log = -1;
 static int want_log(void) { if (io_log < 0) io_log = getenv("WZM_IO_LOG") ? 1 : 0; return io_log; }
 
 /* ---------------- path mapping ---------------- */
+const char *rt_content_path(const char *rel, char *out, size_t n);   /* content.c */
+const char *rt_content_shards(const char *guest, const char *pkg, char *out, size_t n);
 static char fs_root[1024];
 static void root_init(void) {
     if (fs_root[0]) return;
@@ -168,7 +170,8 @@ const char *rt_host_path(const char *g, char *out, size_t n) {
             if (h) { snprintf(out, n, "%s", h); return out; }
         }
     }
-    if (!strncmp(g, "/sdcard/", 8)) snprintf(out, n, "%s/storage/emulated/0/%s", fs_root, g + 8);   /* same folder, as on Android */
+    if (rt_content_shards(g, IO_PKG, out, n)) ;
+    else if (!strncmp(g, "/sdcard/", 8)) snprintf(out, n, "%s/storage/emulated/0/%s", fs_root, g + 8);   /* same folder, as on Android */
     else if (!strcmp(g, "/sdcard")) snprintf(out, n, "%s/storage/emulated/0", fs_root);
     else if (g[0] == '/') snprintf(out, n, "%s%s", fs_root, g); else snprintf(out, n, "%s", g);
 #ifdef _WIN32
@@ -1764,7 +1767,7 @@ static int texture_dl_on(void) {
 static int cdn_file(const char *up, char *out, size_t n) {
     if ((strncmp(up, "/android/wzm_", 13) && strncmp(up, "/android/iw9_", 13)) || strstr(up, "..")) return 0;
     for (const char *p = up; *p; p++) if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '/' || *p == '-' || *p == '.')) return 0;
-    snprintf(out, n, "cdn_cache%s", up);
+    char rel[1024]; snprintf(rel, sizeof rel, "cdn_cache%s", up); rt_content_path(rel, out, n);
 #ifdef _WIN32
     for (char *p = out; *p; p++) if (*p == '/') *p = '\\';
 #endif
@@ -1935,10 +1938,11 @@ static int cdn_srv_port;
 static pthread_mutex_t cdn_miss_mu = PTHREAD_MUTEX_INITIALIZER;
 static void cdn_srv_note_miss(const char *host, const char *path) {
     pthread_mutex_lock(&cdn_miss_mu);
-    int seen = 0; FILE *f = fopen("cdn_cache/_missing.txt", "rb");
+    char list[1100]; rt_content_path("cdn_cache/_missing.txt", list, sizeof list);
+    int seen = 0; FILE *f = fopen(list, "rb");
     if (f) { char l[1200], want[1200]; snprintf(want, sizeof want, "%s %s\n", host, path);
         while (fgets(l, sizeof l, f)) if (!strcmp(l, want)) { seen = 1; break; } fclose(f); }
-    if (!seen && (f = fopen("cdn_cache/_missing.txt", "ab")) != NULL) { fprintf(f, "%s %s\n", host, path); fclose(f); }
+    if (!seen && (f = fopen(list, "ab")) != NULL) { fprintf(f, "%s %s\n", host, path); fclose(f); }
     pthread_mutex_unlock(&cdn_miss_mu);
 }
 /* Stream fill: a streamed file (texture / model detail) that is not saved yet is fetched once from the game's own CDN,
@@ -2163,8 +2167,8 @@ static int cdn_file_ok(const char *path, const char *fn) {
 /* [mfcheck] the same manifest also lies in the content folder as the game's content index: use that copy when cdn_cache/ has
  * none (no internet needed). 1 = fn exists now. */
 static int cdn_mf_from_index(const char *path, const char *fn) {
-    static const char idx[] = "fs/storage/emulated/0/Android/data/com.activision.callofduty.wzm310x/files/shard_cache/abb52c86314bfe23h09d1370ab70f589d1682ec5";
     const char *sl = strrchr(path, '/'); if (!sl || strcmp(sl, "/cdni_manifest_23701125.manifest.bb867be4")) return 0;
+    char idx[2048]; rt_host_path("/storage/emulated/0/Android/data/com.activision.callofduty.wzm310x/files/shard_cache/abb52c86314bfe23h09d1370ab70f589d1682ec5", idx, sizeof idx);
     FILE *f = fopen(idx, "rb"); if (!f) return 0;
     char tmp[1500]; snprintf(tmp, sizeof tmp, "%s.idx%lu", fn, (unsigned long)(uintptr_t)pthread_self());
     char *b = malloc(1264785); size_t n = b ? fread(b, 1, 1264785, f) : 0; fclose(f);
@@ -2205,7 +2209,8 @@ static int cdn_srv_answer(hsock_t k, char *req) {   /* 0 = close the connection 
     }
     int safe = (head || get) && path[0] == '/' && host[0] && !strstr(path, "..") && !strchr(path, '\\') && !strchr(host, '/') && !strstr(host, "..");
     char fn[1400]; FILE *f = NULL; const AggPack *ap = NULL; long long qos = 0;
-    if (safe) { if (strcmp(host, CDN_HOST)) snprintf(fn, sizeof fn, "cdn_cache/%s%s", host, path); else snprintf(fn, sizeof fn, "cdn_cache%s", path);
+    if (safe) { char rel[1400]; if (strcmp(host, CDN_HOST)) snprintf(rel, sizeof rel, "cdn_cache/%s%s", host, path); else snprintf(rel, sizeof rel, "cdn_cache%s", path);
+        rt_content_path(rel, fn, sizeof fn);
         struct stat st;
         if (!strcmp(path, "/wzm")) ;   /* the game's "is the CDN there" question: the CDN has no such file, so the answer is 404 without asking it (a slow or blocked connection held the boot up here) */
         else if (!stat(fn, &st) && (st.st_mode & S_IFMT) == S_IFREG && (cdn_file_ok(path, fn) || remove(fn) != 0)) f = fopen(fn, "rb");
