@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.5...v0.1.6) (2026-12-28)
+
+
+### Bug Fixes
+
+* **launcher:** warn about drive formats and count the space their clusters take ([#34](https://github.com/thedavidweng/warzone-mobile-recomp/issues/34)) ([126f59d](https://github.com/thedavidweng/warzone-mobile-recomp/commit/126f59dc275e0057b91d2d43e6b23e9578c632f0))
+
 ## [0.1.5](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.4...v0.1.5) (2026-12-28)
 
 
