@@ -49,6 +49,17 @@ On Apple Silicon the translated code runs the game's SIMD and floating-point ins
 
 The second build also compiles the largest translated files with `-O1` instead of `-O0`.
 
+## Registers at a call
+
+The translator writes a register back to memory at a call only when some code can still read it. This needs less work per frame and makes the program smaller. The computer was busy with other programs during these runs, so the table counts work per frame instead of frames per second:
+
+| Build | Lobby, instructions / cycles per frame | Nuketown, instructions per frame, two runs | Program size |
+| --- | --- | --- | --- |
+| Every register | 141 M / 75 M | 391 M, 370 M | 387 MB |
+| Only registers that are read | 127 M / 73 M | 283 M, 143 M | 257 MB |
+
+The two Nuketown runs of the second build differ a lot because the scene differs from run to run. Read them as a direction, not as an exact gain.
+
 ## Compiler optimization
 
 On Apple Silicon most translated code is compiled with `-O2`, frequently used files with `-O3` and the largest with `-O1`. On the same hot computer, `-O2` for the first group gave 44 FPS instead of the 41 to 42 FPS of `-O1`, with 10% less energy per frame. A profile-guided build on top of it was not faster.
