@@ -455,7 +455,7 @@ class TestJumpTableEntries(unittest.TestCase):
         tr = _make_translator([(0x2000, 0x2500)])
         tr.elf = types.SimpleNamespace(
             phdrs=[{"type": 1, "flags": 4, "va": 0, "filesz": 0x1000}],
-            read=lambda va, n: bytes([entry]) * n,
+            read=lambda _, n: bytes([entry]) * n,
         )
         return arm64rec.JtFlow(tr, 0x2000, 0x2500, insns, [0x2014]).solve()
 
