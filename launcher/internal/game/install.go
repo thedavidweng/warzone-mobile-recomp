@@ -54,15 +54,20 @@ const (
 	buildSpace      = 10_000_000_000
 	mapSpace        = 12_000_000_000
 	textureSpace    = 16_000_000_000
+	// The sizes above are for drives with clusters of 4 KB. Larger clusters add their rest for each file.
+	usualCluster = 4096
+	mapFiles     = 27_000
+	textureFiles = 453_000
 )
 
-// SpaceNeeded is the room a first installation takes, in bytes.
-func SpaceNeeded(ownContent, textures bool) uint64 {
+// SpaceNeeded is the room a first installation takes on a drive, in bytes.
+func SpaceNeeded(ownContent, textures bool, d Drive) uint64 {
 	need := uint64(buildSpace)
+	extra := max(d.Cluster, usualCluster) - usualCluster
 	if !ownContent {
-		need += mapSpace
+		need += mapSpace + mapFiles*extra
 		if textures {
-			need += textureSpace
+			need += textureSpace + textureFiles*extra
 		}
 	}
 	return need
@@ -71,12 +76,12 @@ func SpaceNeeded(ownContent, textures bool) uint64 {
 // Install does what is missing: build tools, game content, build. It can be stopped and run again.
 func (g *Game) Install(ctx context.Context, report func(Progress)) error {
 	if g.State() == NotInstalled {
-		free, err := freeSpace(g.Settings.Dir)
+		drive, err := DriveOf(g.Settings.Dir)
 		if err != nil {
 			return err
 		}
-		if need := SpaceNeeded(g.Settings.Content != "", g.Settings.Textures); free < need {
-			return &SpaceError{Need: need, Free: free}
+		if need := SpaceNeeded(g.Settings.Content != "", g.Settings.Textures, drive); drive.Free < need {
+			return &SpaceError{Need: need, Free: drive.Free}
 		}
 	}
 	return g.run(ctx, report, func(r *runner) error {
