@@ -73,7 +73,9 @@ func (d *desktop) open() error {
 		FullScreen:    d.console,
 		StateKey:      "main",
 		TitleBarStyle: mygo.TitleBarHidden,
-		Content:       ui.View(d.app.View),
+		// The header's height in a window of this size.
+		TitleBarHeight: 57,
+		Content:        ui.View(d.app.View),
 	})
 	if !d.console {
 		d.setMenu()
