@@ -20,6 +20,7 @@ sys.path.insert(0, str(REPO / "recompiler"))
 sys.path.insert(0, str(REPO / "tools"))
 import arm64rec  # noqa: E402
 import build_wzm  # noqa: E402
+import reglive  # noqa: E402
 
 
 def _make_translator(funcs, br_targets=None):
@@ -172,14 +173,20 @@ class TestComputedGotoDispatch(unittest.TestCase):
 
     def test_unrestricted_small_br_emits_cgoto_with_rt_call_miss(self):
         insns = [
-            (0x2000, "br", "x8"),
-            (0x2004, "mov", "x0, #1"),
+            (0x2000, "eor", "x9, x0, x1"),
+            (0x2004, "br", "x9"),
             (0x2008, "ret", ""),
         ]
         _, code = _emit_single(0x2000, 0x200C, insns)
         self.assertIn("static const void *const ijt_tbl_[] = { &&L_2000, &&L_2004, &&L_2008 };", code)
         self.assertIn("ijump_miss_:\n  STORE_ALL(); rt_call(c, ijt_); return;", code)
         self.assertNotIn("rt_trap", code)
+
+    def test_br_through_an_argument_is_a_tail_call(self):
+        insns = [(0x2000, "br", "x8"), (0x2004, "mov", "x0, #1"), (0x2008, "ret", "")]
+        _, code = _emit_single(0x2000, 0x200C, insns)
+        self.assertNotIn("ijt_tbl_", code)
+        self.assertIn("else rt_call(c, ijt_); return;", code)
 
     def test_large_non_optnone_br_uses_switch_to_avoid_indirectbr_blowup(self):
         # Between CGOTO_MAX_TARGETS (512) and optnone_fn threshold (4000): keep switch
@@ -352,6 +359,64 @@ class TestFlagElisionAndFusion(unittest.TestCase):
         _, code = _emit_single(0x1000, 0x101C, insns)
         self.assertIn("V0 = vU64((fa_ == fb_) ? V1.d[0] : V2.d[0]);", code)
         self.assertIn("if (1) { goto L_1014; }", code)
+
+
+class TestRegisterLiveness(unittest.TestCase):
+    CALLER = [
+        (0x1000, "stp", "x29, x30, [sp, #-0x20]!"),
+        (0x1004, "str", "x19, [sp, #0x10]"),
+        (0x1008, "mov", "x19, x0"),
+        (0x100C, "mov", "x9, #7"),
+        (0x1010, "mov", "x2, #5"),
+        (0x1014, "bl", "0x2000"),
+        (0x1018, "add", "x0, x0, x19"),
+        (0x101C, "ldr", "x19, [sp, #0x10]"),
+        (0x1020, "ldp", "x29, x30, [sp], #0x20"),
+        (0x1024, "ret", ""),
+    ]
+
+    def emit_caller(self, callee, hooks=()):
+        funcs = {(0x1000, 0x1028): self.CALLER, (0x2000, 0x2000 + 4 * len(callee)): callee}
+        tr = _make_translator(list(funcs))
+        summ = {}
+        for (start, end), insns in funcs.items():
+            plan = lambda brs, s=start, e=end, i=insns: arm64rec.br_plan(tr, s, e, i, brs, arm64rec.direct_targets(s, e, i))  # noqa: E731
+            summ.update(reglive.summarize(tr, start, end, insns, False, plan))
+        reads, after_calls, returned = reglive.close_c(tr, summ)
+        may_read, changed = reglive.close_m(tr, summ, set(hooks), tr.listed_br_targets, reads)
+        tr.live = reglive.Live(may_read, after_calls, returned, changed)
+        buf = io.StringIO()
+        arm64rec.emit_function(tr, 0x1000, 0x1028, self.CALLER, buf)
+        code = buf.getvalue()
+        macros = dict(re.findall(r"#define (\w+)\(\) (.*)", code))
+        call = next(line for line in code.splitlines() if "f_2000(c)" in line)
+        return re.sub(r"\b((?:ST|LD)_\d+_)\(\)", lambda m: macros[m.group(1)], call)
+
+    def test_only_registers_the_callee_reads_are_written_back(self):
+        call = self.emit_caller([(0x2000, "add", "x0, x0, x2"), (0x2004, "ret", "")])
+        self.assertIn("c->x[2] = R2", call)
+        self.assertNotIn("c->x[9] = R9", call)
+        self.assertNotIn("LOAD_ALL", call)
+        self.assertNotIn("R19 = c->x[19]", call)
+
+    def test_a_callee_that_changes_a_saved_register_is_reloaded(self):
+        call = self.emit_caller([(0x2000, "mov", "x19, #1"), (0x2004, "ret", "")])
+        self.assertIn("R19 = c->x[19]", call)
+
+    def test_a_hooked_callee_gets_every_register(self):
+        call = self.emit_caller([(0x2000, "add", "x0, x0, x2"), (0x2004, "ret", "")], hooks=[0x2000])
+        self.assertIn("c->x[9] = R9", call)
+        self.assertIn("R19 = c->x[19]", call)
+
+    def test_an_instruction_hook_sees_every_register(self):
+        tr = _make_translator([(0x1000, 0x1028), (0x2000, 0x2008)])
+        tr.insn_hooks = {0x1010}
+        tr.live = reglive.Live({}, {}, {}, {})
+        buf = io.StringIO()
+        arm64rec.emit_function(tr, 0x1000, 0x1028, self.CALLER, buf)
+        hook = next(line for line in buf.getvalue().splitlines() if "rt_insn_hook" in line)
+        self.assertIn("STORE_ALL()", hook)
+        self.assertIn("LOAD_ALL()", hook)
 
 
 class TestNonVolatileStackAccess(unittest.TestCase):
