@@ -15,3 +15,9 @@ updates:
           - "patch"
     cooldown:
       default-days: 7
+  - package-ecosystem: "gomod"
+    directory: "/launcher"
+    schedule:
+      interval: "daily"
+    commit-message:
+      prefix: "chore(deps)"

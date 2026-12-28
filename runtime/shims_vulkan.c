@@ -91,7 +91,9 @@ int rt_vk_init(void) {
 #elif defined(__APPLE__)
     /* MoltenVK reads NSProcessInfo environment snapshotted at process launch, so runtime
      * MVK_CONFIG_* tuning is passed via VK_EXT_layer_settings in h_create_instance(). */
-    vk_lib = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
+    /* WZM_VULKAN_LIB names the library of a build made with --libs, whose computer may have no Homebrew. */
+    const char *own = getenv("WZM_VULKAN_LIB");
+    vk_lib = dlopen(own ? own : "libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!vk_lib) vk_lib = dlopen("/opt/homebrew/opt/vulkan-loader/lib/libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!vk_lib) vk_lib = dlopen("libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!vk_lib) vk_lib = dlopen("/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
