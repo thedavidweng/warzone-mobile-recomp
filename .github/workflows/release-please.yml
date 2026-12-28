@@ -33,7 +33,7 @@ jobs:
     name: Publish the launcher
     needs: release-please
     if: needs.release-please.outputs.release_created
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
@@ -42,6 +42,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.release-please.outputs.tag_name }}
 
       - name: Set up Go
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
@@ -49,12 +50,72 @@ jobs:
           install_args: go
           cache: false
 
-      - name: Build and upload
+      - name: Set up macOS signing tools without Apple SDK
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          skip-sdk: "true"
+
+      - name: Build and upload launcher archive and manifests
+        id: build
         working-directory: launcher
         env:
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: go tool mygo build -platform darwin/arm64 -upload
+          MYGO_MACOS_SIGN_COMMAND: "rcodesign sign %1"
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          out="$RUNNER_TEMP/launcher-dist"
+          go tool mygo build -platform darwin/arm64 -skip-dmg -o "$out" -upload
+          {
+            echo "version=$version"
+            echo "app_bundle=$out/darwin-arm64/Warzone Mobile Recompiled.app"
+            echo "dmg_path=$out/darwin-arm64/wzm-launcher-${version}-arm64.dmg"
+            echo "sums_path=$out/SHA256SUMS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify signed app bundle
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          path: ${{ steps.build.outputs.app_bundle }}
+          arches: arm64
+          require-signed: "true"
+
+      - name: Package and verify macOS DMG
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          app-name: Warzone Mobile Recompiled
+          bundle-id: com.thedavidweng.warzone-mobile-recomp
+          version: ${{ steps.build.outputs.version }}
+          min-macos-version: "14.4"
+          app-bundle: ${{ steps.build.outputs.app_bundle }}
+          codesign-identity: adhoc
+          build-dmg: "true"
+          dmg-out: ${{ steps.build.outputs.dmg_path }}
+          out-dir: ${{ runner.temp }}/launcher-pkg
+          verify: "true"
+
+      - name: Upload DMG and updated checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          DMG_PATH: ${{ steps.build.outputs.dmg_path }}
+          SUMS_PATH: ${{ steps.build.outputs.sums_path }}
+        run: |
+          set -euo pipefail
+          dmg_name="$(basename "$DMG_PATH")"
+          dmg_dir="$(dirname "$DMG_PATH")"
+          dmg_line="$(cd "$dmg_dir" && sha256sum "$dmg_name")"
+          merged="$RUNNER_TEMP/SHA256SUMS"
+          {
+            if [ -f "$SUMS_PATH" ]; then
+              grep -Fv "  $dmg_name" "$SUMS_PATH" || true
+            fi
+            printf '%s\n' "$dmg_line"
+          } | LC_ALL=C sort -k2,2 > "$merged"
+          (cd "$dmg_dir" && sha256sum -c --ignore-missing "$merged")
+          gh release upload "$TAG" "$DMG_PATH" "$merged" --clobber
 
       - name: Put the download instructions on the release page
         env:

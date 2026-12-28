@@ -11,5 +11,10 @@ export default {
     publicKey: "IqMEPML/H1AKMs5z5lMqTpXrB3XGqfUuDoqfq9+aguM=",
     changelog: "../CHANGELOG.md",
   },
-  macos: { minimumSystemVersion: "14.4" },
+  macos: {
+    minimumSystemVersion: "14.4",
+    ...(process.env.MYGO_MACOS_SIGN_COMMAND
+      ? { signCommand: process.env.MYGO_MACOS_SIGN_COMMAND }
+      : {}),
+  },
 };
