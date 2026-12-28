@@ -38,6 +38,7 @@ type Progress struct {
 
 var (
 	ErrNoCompiler     = errors.New("no C compiler")
+	ErrNoSDL          = errors.New("no SDL2")
 	ErrUnsupportedAPK = errors.New("unsupported game version")
 	ErrContent        = errors.New("some game content could not be downloaded")
 	ErrBuild          = errors.New("the build failed")
@@ -298,7 +299,7 @@ func (r *runner) build() error {
 	if toolchain != "" {
 		args = append(args, "--toolchain", toolchain)
 	}
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" && toolchain != "" {
 		args = append(args, "--libs", r.path("tools"))
 	}
 	cmd := r.python("build_wzm.py", args...)

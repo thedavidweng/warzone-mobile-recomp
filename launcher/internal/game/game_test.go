@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ulikunitz/xz"
 )
 
 // fakePython stands in for the scripts in tools/: it records its arguments and leaves what they would leave.
@@ -207,14 +210,29 @@ func TestPlayReportsHowTheGameEnded(t *testing.T) {
 }
 
 func TestComponentDownload(t *testing.T) {
+	t.Run("gzip", func(t *testing.T) {
+		testComponentDownload(t, func(w io.Writer) (io.WriteCloser, error) { return gzip.NewWriter(w), nil })
+	})
+	t.Run("xz", func(t *testing.T) {
+		testComponentDownload(t, func(w io.Writer) (io.WriteCloser, error) { return xz.NewWriter(w) })
+	})
+}
+
+func testComponentDownload(t *testing.T, compress func(io.Writer) (io.WriteCloser, error)) {
 	var archive bytes.Buffer
-	gz := gzip.NewWriter(&archive)
+	gz, err := compress(&archive)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tw := tar.NewWriter(gz)
 	for name, data := range map[string]string{"top/keep/file": "data", "top/other": "no"} {
 		if err := tw.WriteHeader(&tar.Header{Name: name, Size: int64(len(data)), Mode: 0o755, Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)
 		}
 		_, _ = tw.Write([]byte(data))
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: "top/keep/same", Linkname: "top/keep/file", Typeflag: tar.TypeLink}); err != nil {
+		t.Fatal(err)
 	}
 	if err := errors.Join(tw.Close(), gz.Close()); err != nil {
 		t.Fatal(err)
@@ -226,7 +244,7 @@ func TestComponentDownload(t *testing.T) {
 	}))
 	defer srv.Close()
 	sum := sha256.Sum256(archive.Bytes())
-	good := component{"tool", srv.URL + "/tool.tar.gz", hex.EncodeToString(sum[:]), int64(archive.Len()), "top/keep"}
+	good := component{"tool", srv.URL + "/tool", hex.EncodeToString(sum[:]), int64(archive.Len()), "top/keep"}
 	dir := t.TempDir()
 	var done int64
 	for range 2 {
@@ -234,7 +252,7 @@ func TestComponentDownload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if data, _ := os.ReadFile(filepath.Join(dir, "tool", "file")); string(data) != "data" || requests != 1 || done != good.size {
+	if data, _ := os.ReadFile(filepath.Join(dir, "tool", "same")); string(data) != "data" || requests != 1 || done != good.size {
 		t.Errorf("file %q, %d requests, %d bytes reported", data, requests, done)
 	}
 
