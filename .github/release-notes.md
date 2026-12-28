@@ -14,3 +14,7 @@ If macOS says that the launcher is damaged, or **Open Anyway** is missing, run t
 xattr -dr com.apple.quarantine "/Applications/Warzone Mobile Recompiled.app"
 ```
 
+## Download for Linux and Steam Deck
+
+For x86-64 with GTK 4.14 or later and SDL2: download the `.AppImage` below, make it executable and open it. [Steam Deck](https://github.com/thedavidweng/warzone-mobile-recomp/blob/main/docs/launcher.md#steam-deck) explains how to add it to Game Mode. Nobody has reported playing on Linux yet.
+

@@ -1,6 +1,6 @@
 # Building
 
-The [launcher](launcher.md) does all of this for you on a Mac with Apple Silicon. This guide is for other systems and for working on the code.
+The [launcher](launcher.md) does all of this for you on a Mac with Apple Silicon and on x86-64 Linux. This guide is for other systems and for working on the code.
 
 One script, `tools/build_wzm.py`, does the whole job: it reads your APK, translates the game's libraries to C, compiles them together with the runtime, and prepares a folder you can run.
 

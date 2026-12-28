@@ -67,7 +67,7 @@ jobs:
           set -euo pipefail
           version="${TAG#v}"
           out="$RUNNER_TEMP/launcher-dist"
-          go tool mygo build -platform darwin/arm64 -skip-dmg -o "$out" -upload
+          go tool mygo build -platform darwin/arm64,linux/amd64 -skip-dmg -o "$out" -upload
           {
             echo "version=$version"
             echo "app_bundle=$out/darwin-arm64/Warzone Mobile Recompiled.app"
