@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.8](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.7...v0.1.8) (2026-12-28)
+
+
+### Features
+
+* **play:** Resurgence, Mini Royale and Buyback in the F10 menu ([#51](https://github.com/thedavidweng/warzone-mobile-recomp/issues/51)) ([4047ebe](https://github.com/thedavidweng/warzone-mobile-recomp/commit/4047ebe6cdaa1e2b94032ee6c64676d85910f574))
+
+
+### Bug Fixes
+
+* **runtime:** lock-free engine events, safer settings, online and file fixes ([#47](https://github.com/thedavidweng/warzone-mobile-recomp/issues/47)) ([1a84a1d](https://github.com/thedavidweng/warzone-mobile-recomp/commit/1a84a1d529d1bda4f59855a0c8fcd5e3ee581d5c))
+
+
+### Performance Improvements
+
+* **recompiler:** keep only the registers somebody reads at a call ([#46](https://github.com/thedavidweng/warzone-mobile-recomp/issues/46)) ([8f40982](https://github.com/thedavidweng/warzone-mobile-recomp/commit/8f4098200c667654dd32f28cf36eec3caa9c6cb4))
+
 ## [0.1.7](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.6...v0.1.7) (2026-12-28)
 
 
