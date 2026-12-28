@@ -163,9 +163,12 @@ static void lx_pads_snapshot(void) {
         { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 0x0200 }, { SDL_CONTROLLER_BUTTON_A, 0x1000 }, { SDL_CONTROLLER_BUTTON_B, 0x2000 },
         { SDL_CONTROLLER_BUTTON_X, 0x4000 }, { SDL_CONTROLLER_BUTTON_Y, 0x8000 } };
     LxPad p[4]; memset(p, 0, sizeof p);
+    /* another program is in front: the controller belongs to it (as pad_front_ in shims_window.c) */
+    static int bg = -1, seen; if (bg < 0) bg = atoi(rt_setting("input", "pad_background", "0")) != 0;
+    int front = lx_win && (SDL_GetWindowFlags(lx_win) & SDL_WINDOW_INPUT_FOCUS); seen |= front; if (bg || !seen) front = 1;
     for (int i = 0; i < 4; i++) {
         SDL_GameController *g = lx_gc[i]; if (!g) continue;
-        p[i].on = 1;
+        p[i].on = 1; if (!front) continue;
         for (unsigned k = 0; k < sizeof BM / sizeof BM[0]; k++) if (SDL_GameControllerGetButton(g, (SDL_GameControllerButton)BM[k].sdl)) p[i].b |= BM[k].bit;
         float lx = SDL_GameControllerGetAxis(g, SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f, ly = SDL_GameControllerGetAxis(g, SDL_CONTROLLER_AXIS_LEFTY) / 32767.0f;
         float rx = SDL_GameControllerGetAxis(g, SDL_CONTROLLER_AXIS_RIGHTX) / 32767.0f, ry = SDL_GameControllerGetAxis(g, SDL_CONTROLLER_AXIS_RIGHTY) / 32767.0f;
@@ -218,9 +221,10 @@ static int lx_mouse_code(int sdl_button) {   /* binding code of a mouse button (
                           case SDL_BUTTON_X1: return KC_MOUSE + 3; case SDL_BUTTON_X2: return KC_MOUSE + 4; }
     return 0;
 }
-static void lx_client_size(void) {   /* the real drawable size (the Vulkan surface size) */
+static void lx_client_size(void) {   /* the real drawable size (the Vulkan surface size); a change counts like F11, also when the desktop
+                                      * made it (another screen or resolution): Wayland never says by itself that the old frames are out of date */
     int dw = 0, dh = 0; SDL_Vulkan_GetDrawableSize(lx_win, &dw, &dh);
-    if (dw > 0 && dh > 0 && (dw != cl_w || dh != cl_h)) { cl_w = dw; cl_h = dh; fprintf(stderr, "[window] drawable area %dx%d\n", dw, dh); fflush(stderr); }
+    if (dw > 0 && dh > 0 && (dw != cl_w || dh != cl_h)) { fs_prev_w = cl_w; fs_prev_h = cl_h; cl_w = dw; cl_h = dh; win_resize_gen++; fprintf(stderr, "[window] drawable area %dx%d\n", dw, dh); fflush(stderr); }
 }
 /* F11: SDL's desktop fullscreen <-> the normal window. The game is not told: it keeps its size, Vulkan scales its
  * frames (the game makes a new swapchain for the new window size, shims_vulkan.c). */
@@ -334,24 +338,23 @@ static void lx_event(const SDL_Event *e) {
           if (btn_down[1] && (e->motion.state & SDL_BUTTON_RMASK)) tq_touch(2, 1, mx, my, 0); }
         break;
     case SDL_MOUSEWHEEL: {
-        int n = e->wheel.y; if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) n = -n;
-        if (!n) break;
+        int n = e->wheel.y, fine = n * WHEEL_ONE;   /* n = whole notches (SDL adds small steps up), fine = 1/120 of one */
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+        if (e->wheel.preciseY != 0) fine = (int)lroundf(e->wheel.preciseY * WHEEL_ONE);
+#endif
+        if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) { n = -n; fine = -fine; }
+        if (!n && (kbm_cap || kbm_capreq >= 0 || rt_overlay_vk_menu_open())) break;
+        if (!fine) break;
         if (rt_overlay_vk_menu_open()) { rt_overlay_vk_mouse_wheel(n); break; }
         if (kbm_cap) { if (kbm_try_capture(n > 0 ? KC_WHEEL_UP : KC_WHEEL_DOWN)) break; mouse_wheel_(n); break; }
         if (kbm_capreq >= 0 && kbm_try_capture(n > 0 ? KC_WHEEL_UP : KC_WHEEL_DOWN)) break;
         if (btn_down[0] || btn_down[1]) break;
-        if (wheel_nav_on && pad_nav_on) { int nn = n > 3 ? 3 : n < -3 ? -3 : n;
+        if (wheel_nav_on && pad_nav_on) { int nn = wheel_whole(fine); if (nn > 3) nn = 3; if (nn < -3) nn = -3;
             for (; nn > 0; nn--) pad_nav_push('w'); for (; nn < 0; nn++) pad_nav_push('W'); break; }
-        int px0, py0; SDL_GetMouseState(&px0, &py0);   /* one notch = a short swipe at the cursor */
+        int px0, py0; SDL_GetMouseState(&px0, &py0);
         float fx0 = (float)px0, fy0 = (float)py0;
         lx_win_to_drawable(&fx0, &fy0);
-        float x = clampf_(fx0, cl_W() - 1), y0 = clampf_(fy0, cl_H() - 1);
-        static int px = -1; if (px < 0) { const char *ev = getenv("WZM_WHEEL_PX"); px = ev && atoi(ev) > 0 ? atoi(ev) : 90; }
-        float d = (float)(n * px), y1 = clampf_(y0 + d, cl_H() - 1);
-        int64_t t = now_ms_();
-        tq_touch(0, 2, x, y0, t);
-        for (int k = 1; k <= 4; k++) tq_touch(2, 2, x, y0 + (y1 - y0) * k / 4, t + 16 * k);
-        tq_touch(1, 2, x, y1, t + 100);
+        wheel_scroll(fine, clampf_(fx0, cl_W() - 1), clampf_(fy0, cl_H() - 1));
         break; }
     case SDL_KEYDOWN: case SDL_KEYUP: {
         int down = e->type == SDL_KEYDOWN, vk = lx_sc_to_vk(e->key.keysym.scancode); if (!vk) break;

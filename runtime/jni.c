@@ -25,8 +25,12 @@ static JObj *jnew(int kind, JObj *cls, const char *name, const char *sig) {
 static JObj *J(uint64_t h) { JObj *o = (JObj *)(uintptr_t)h; return (o && o->magic == JMAGIC) ? o : NULL; }
 static JObj *classes[4096]; static int nclasses;
 static JObj *find_class(const char *name) {
-    for (int i = 0; i < nclasses; i++) if (!strcmp(classes[i]->name, name)) return classes[i];
-    JObj *k = jnew(K_CLASS, NULL, name, NULL); if (nclasses < 4096) classes[nclasses++] = k; return k;
+    static volatile int lk;   /* the game's threads ask at the same time: without it one could read a place that is counted but still empty, or make a class twice */
+    for (int i = 0, n = __atomic_load_n(&nclasses, __ATOMIC_ACQUIRE); i < n; i++) if (!strcmp(classes[i]->name, name)) return classes[i];
+    while (__atomic_exchange_n(&lk, 1, __ATOMIC_ACQUIRE)) { }
+    JObj *k = NULL; int n = nclasses; for (int i = 0; i < n && !k; i++) if (!strcmp(classes[i]->name, name)) k = classes[i];
+    if (!k) { k = jnew(K_CLASS, NULL, name, NULL); if (n < 4096) { classes[n] = k; __atomic_store_n(&nclasses, n + 1, __ATOMIC_RELEASE); } }
+    __atomic_store_n(&lk, 0, __ATOMIC_RELEASE); return k;
 }
 /* Classes that do not exist on a stock phone: hooking/instrumentation frameworks. Runtime-protection code probes
  * for them with FindClass; there, a missing class is NULL plus a pending ClassNotFoundException. Fabricating them
@@ -60,6 +64,8 @@ static uint64_t env_table[233], vm_table[8];
 static uint64_t env_obj, vm_obj;      /* JNIEnv* points to env_obj, whose value is &env_table */
 uint64_t rt_jni_env, rt_java_vm;
 static int jni_log = 1;
+/* names asked for thousands of times while content is installed (a log line is a file write each): the first 20 only */
+static int jni_often(const char *name) { static volatile int n; return name && !strcmp(name, "getExternalStorageDirectory") && __atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) > 20; }
 
 static void vm_GetEnv(Ctx *c) { st64(A(1), rt_jni_env); RET(0); }
 static void vm_Attach(Ctx *c) { if (A(1)) st64(A(1), rt_jni_env); RET(0); }
@@ -502,7 +508,7 @@ void jni_dispatch(Ctx *c, int idx) {
     case 32: RET(1); return;                                                         /* IsInstanceOf */
     case 33: case 113: case 94: case 144: {                                           /* Get(Static)MethodID / FieldID */
         JObj *k = J(A(1)); int st = idx == 113 || idx == 144; int kind = (idx == 33 || idx == 113) ? K_METHOD : K_FIELD;
-        if (jni_log) fprintf(stderr, "[jni] %s %s.%s %s\n", n, k ? k->name : "?", (char *)P(2), (char *)P(3));
+        if (jni_log && !jni_often(P(2))) fprintf(stderr, "[jni] %s %s.%s %s\n", n, k ? k->name : "?", (char *)P(2), (char *)P(3));
         RET((uintptr_t)member(kind, k, P(2), P(3), st)); return; }
     case 167: { JObj *s = jnew(K_STRING, find_class("java/lang/String"), P(1), NULL); RET((uintptr_t)s); return; } /* NewStringUTF */
     case 168: { JObj *s = J(A(1)); RET(s && s->name ? strlen(s->name) : 0); return; }
@@ -565,7 +571,7 @@ void jni_dispatch(Ctx *c, int idx) {
         /* diagnostic: the protector finishes the app's task and exits when its environment check fails; log who asks */
         if (m && m->name && (!strcmp(m->name, "finishAndRemoveTask") || !strcmp(m->name, "finish") || !strcmp(m->name, "onBackPressed")))
             rt_report_caller(c, m->name);
-        if (jni_log) fprintf(stderr, "[jni] %s %s.%s %s -> default\n", n, m && m->cls ? m->cls->name : "?", m ? m->name : "?", m && m->sig ? m->sig : "");
+        if (jni_log && !jni_often(m ? m->name : NULL)) fprintf(stderr, "[jni] %s %s.%s %s -> default\n", n, m && m->cls ? m->cls->name : "?", m ? m->name : "?", m && m->sig ? m->sig : "");
         ret_default_for_call(c, idx); return;
     }
     if ((idx == 95 || idx == 96 || idx == 100 || idx == 101 || idx == 102 || idx == 150) && java_field(c, idx, J(A(1)), J(A(2)))) return;

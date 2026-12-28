@@ -2,6 +2,7 @@
  * third-person camera, and live graphics dvar controls for Warzone Mobile 4.5.2 (build 22729281). */
 #include "rt.h"
 #include "symbols_452.h"
+#include "rt_event.h"
 #ifndef _WIN32
 #include "linux_compat.h"
 #include <arpa/inet.h>
@@ -4554,30 +4555,13 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         c->x[0] = 0;
         return 1;
     }
-    /* Engine event set / wait (4.5.2 equiv of 3.10 0x1709d34 / 0x1709fa0) */
-    case FN_Sys_SetEvent: {
-        extern void rt_guest_event_set(uint64_t ev);
-        static int on = -1;
-        if (on < 0) { const char *e = getenv("WZM_EVENT_SIGNAL"); on = !(e && !strcmp(e, "0")); }
-        if (!on) return 0;
-        rt_guest_event_set(c->x[0]);
-        return 1;
-    }
-    case FN_Sys_WaitEvent: {
-        extern void rt_guest_event_wait(Ctx *c, uint64_t ev);
-        extern int rt_event_spin, rt_event_signal_one;
-        extern int rt_setting_int(const char *, const char *, int);
-        static int on = -1;
-        if (on < 0) {
-            const char *e = getenv("WZM_EVENT_SIGNAL");
-            on = !(e && !strcmp(e, "0"));
-            rt_event_spin = rt_setting_int("perf", "event_spin", 1000);
-            rt_event_signal_one = rt_setting_int("perf", "event_signal_one", 0);
-        }
-        if (!on) return 0;
-        rt_guest_event_wait(c, c->x[0]);
-        return 1;
-    }
+    /* Engine events: every function that touches one, see shims_pthread.c */
+    case FN_Sys_SetEvent: rt_guest_event_set(c->x[0]); return 1;
+    case FN_Sys_ResetEvent: rt_guest_event_reset(c->x[0]); return 1;
+    case FN_Sys_CreateEvent: rt_guest_event_init(c->x[2], (int)c->x[0], (int)c->x[1]); return 1;
+    case FN_Sys_DestroyEvent: return 1;
+    case FN_Sys_WaitEventTimeout: c->x[0] = (uint64_t)rt_guest_event_wait(c, c->x[0], (uint32_t)c->x[1]); return 1;
+    case FN_Sys_WaitEvent: rt_guest_event_wait(c, c->x[0], 0xffffffffu); return 1;
     default:
         return 0;
     }

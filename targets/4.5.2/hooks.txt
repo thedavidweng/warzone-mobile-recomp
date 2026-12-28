@@ -89,6 +89,10 @@
 
 # --- Engine Threading / Synchronization & Multi-Core Workers ---
 3ed2c04  # engine event set (rt_guest_event_set)
+3ed2c58  # engine event reset
+3ed2c88  # engine event init
+3ed2cdc  # engine event destroy
+3ed2d04  # engine event timed wait
 3ed2ea4  # engine event wait (rt_guest_event_wait)
 3bdb63c  # Sys_InitWorkers (spawn extra engine workers 2..5 on contexts 40..43)
 3bdb79c  # Sys_WorkerThread (remap extra worker contexts 40..43 -> indices 2..5)

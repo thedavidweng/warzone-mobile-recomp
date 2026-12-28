@@ -3,8 +3,10 @@
  * The game opens AAudio output streams with a data callback and never writes itself. Each stream gets a host thread
  * that owns a shared-mode, event-driven WASAPI client in exactly the stream's format (sample rate, channels, float or
  * 16-bit; Windows converts to the device's mix format) and calls the game's callback whenever the device wants more.
- * Input streams (microphone) report "unavailable". If the device goes away the game's error callback gets
- * AAUDIO_ERROR_DISCONNECTED, as on Android, and the game reopens its stream.
+ * Input streams (microphone) report "unavailable". A stream outlives its device: when the default output changes (headphones
+ * plugged in) or goes away, the thread moves to the new one. While there is none the callback runs on by the clock and the
+ * sound is dropped. The game itself is not told: it tried once to open a new stream, and without a device at that moment (a
+ * Bluetooth headset that comes back a second later) it stayed silent until its next start.
  * Settings: [audio] enabled (1), latency_ms (WASAPI buffer, 30), volume (0-100, 100).
  * Linux: the same with SDL2 audio (PipeWire / PulseAudio / ALSA through SDL). */
 #include "rt.h"
@@ -12,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <stddef.h>
 #ifdef _WIN32
 #define COBJMACROS
 #include <windows.h>
@@ -63,6 +66,7 @@ DEFINE_GUID(WZ_CLSID_MMDeviceEnumerator, 0xBCDE0395, 0xE52F, 0x467C, 0x8E, 0x3D,
 DEFINE_GUID(WZ_IID_IMMDeviceEnumerator, 0xA95664D2, 0x9614, 0x4F35, 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6);
 DEFINE_GUID(WZ_IID_IAudioClient, 0x1CB9AD4C, 0xDBFA, 0x4c32, 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2);
 DEFINE_GUID(WZ_IID_IAudioRenderClient, 0xF294ACFC, 0x3146, 0x4483, 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2);
+DEFINE_GUID(WZ_IID_IMMNotificationClient, 0x7991EEC9, 0x7E89, 0x4D85, 0x83, 0x90, 0x6C, 0x70, 0x3C, 0xEC, 0x60, 0xC0);
 DEFINE_GUID(WZ_KSDATAFORMAT_SUBTYPE_PCM, 0x00000001, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 DEFINE_GUID(WZ_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, 0x00000003, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 
@@ -75,22 +79,37 @@ typedef struct {
     volatile LONG64 written, played_pos, played_ns, xruns;
     HANDLE thread, wake, ready; DWORD tid; HRESULT init_hr;
     volatile float volume;
+    IMMNotificationClient note; volatile LONG moved;   /* the default output may have changed */
 } Stream;
 
-static void call_error_cb(Ctx *c, Stream *s, int err) {
-    if (!s->b.err_cb) return;
-    c->x[0] = (uint64_t)(uintptr_t)s; c->x[1] = s->b.err_ud; c->x[2] = (uint64_t)(int64_t)err; c->x[30] = 0;
-    rt_call(c, s->b.err_cb);
+/* Windows tells us when the default output changes */
+#define NOTE_STREAM(p) ((Stream *)((char *)(p) - offsetof(Stream, note)))
+static HRESULT STDMETHODCALLTYPE nt_query(IMMNotificationClient *t, REFIID iid, void **o) {
+    if (!o) return E_POINTER;
+    static const GUID unk = { 0, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };   /* IID_IUnknown */
+    if (!memcmp(iid, &unk, sizeof unk) || !memcmp(iid, &WZ_IID_IMMNotificationClient, sizeof unk)) { *o = t; return S_OK; }
+    *o = NULL; return E_NOINTERFACE;
 }
+static ULONG STDMETHODCALLTYPE nt_ref(IMMNotificationClient *t) { (void)t; return 1; }   /* lives in the stream, taken off the list before the stream's thread ends */
+static HRESULT STDMETHODCALLTYPE nt_state(IMMNotificationClient *t, LPCWSTR id, DWORD st) { (void)t; (void)id; (void)st; return S_OK; }
+static HRESULT STDMETHODCALLTYPE nt_device(IMMNotificationClient *t, LPCWSTR id) { (void)t; (void)id; return S_OK; }
+static HRESULT STDMETHODCALLTYPE nt_default(IMMNotificationClient *t, EDataFlow flow, ERole role, LPCWSTR id) {
+    (void)id; if (flow == eRender && role == eConsole) { Stream *s = NOTE_STREAM(t); InterlockedExchange(&s->moved, 1); SetEvent(s->wake); }
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE nt_prop(IMMNotificationClient *t, LPCWSTR id, const PROPERTYKEY key) { (void)t; (void)id; (void)key; return S_OK; }
+static IMMNotificationClientVtbl nt_vtbl = { nt_query, nt_ref, nt_ref, nt_state, nt_device, nt_device, nt_default, nt_prop };
 
-static DWORD WINAPI stream_thread(LPVOID arg) {
-    Stream *s = arg;
-    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    IMMDeviceEnumerator *en = NULL; IMMDevice *dev = NULL; IAudioClient *ac = NULL; IAudioRenderClient *rc = NULL;
-    HANDLE ev = CreateEventA(NULL, FALSE, FALSE, NULL);
-    hr = CoCreateInstance(&WZ_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &WZ_IID_IMMDeviceEnumerator, (void **)&en);
-    if (SUCCEEDED(hr)) hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &dev);
-    if (SUCCEEDED(hr)) hr = IMMDevice_Activate(dev, &WZ_IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&ac);
+typedef struct { IMMDevice *dev; IAudioClient *ac; IAudioRenderClient *rc; UINT32 frames; LPWSTR id; } Out;
+static void out_close(Out *o) {
+    if (o->rc) IAudioRenderClient_Release(o->rc); if (o->ac) IAudioClient_Release(o->ac); if (o->dev) IMMDevice_Release(o->dev);
+    if (o->id) CoTaskMemFree(o->id); memset(o, 0, sizeof *o);
+}
+static HRESULT out_open(Stream *s, IMMDeviceEnumerator *en, HANDLE ev, int lat_ms, Out *o) {   /* the default output in the stream's format */
+    memset(o, 0, sizeof *o);
+    HRESULT hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &o->dev);
+    if (SUCCEEDED(hr)) IMMDevice_GetId(o->dev, &o->id);
+    if (SUCCEEDED(hr)) hr = IMMDevice_Activate(o->dev, &WZ_IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&o->ac);
     WAVEFORMATEXTENSIBLE wf; memset(&wf, 0, sizeof wf);
     wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE; wf.Format.nChannels = (WORD)s->ch; wf.Format.nSamplesPerSec = (DWORD)s->rate;
     wf.Format.wBitsPerSample = s->fmt == FMT_FLOAT ? 32 : 16; wf.Format.nBlockAlign = (WORD)s->frame_bytes;
@@ -99,52 +118,84 @@ static DWORD WINAPI stream_thread(LPVOID arg) {
     static const DWORD masks[9] = { 0, 0x4, 0x3, 0x7, 0x33, 0x37, 0x3f, 0x13f, 0x63f };
     wf.dwChannelMask = s->ch >= 1 && s->ch <= 8 ? masks[s->ch] : 0;
     wf.SubFormat = s->fmt == FMT_FLOAT ? WZ_KSDATAFORMAT_SUBTYPE_IEEE_FLOAT : WZ_KSDATAFORMAT_SUBTYPE_PCM;
-    int lat_ms = atoi(rt_setting("audio", "latency_ms", "30")); if (lat_ms < 5) lat_ms = 5; if (lat_ms > 500) lat_ms = 500;
-    UINT32 dev_frames = 0;
-    if (SUCCEEDED(hr)) hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_SHARED,
+    if (SUCCEEDED(hr)) hr = IAudioClient_Initialize(o->ac, AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
             (REFERENCE_TIME)lat_ms * 10000, 0, (WAVEFORMATEX *)&wf, NULL);
-    if (SUCCEEDED(hr)) hr = IAudioClient_SetEventHandle(ac, ev);
-    if (SUCCEEDED(hr)) hr = IAudioClient_GetBufferSize(ac, &dev_frames);
-    if (SUCCEEDED(hr)) hr = IAudioClient_GetService(ac, &WZ_IID_IAudioRenderClient, (void **)&rc);
-    REFERENCE_TIME per = 0, mper = 0; if (SUCCEEDED(hr)) IAudioClient_GetDevicePeriod(ac, &per, &mper);
+    if (SUCCEEDED(hr)) hr = IAudioClient_SetEventHandle(o->ac, ev);
+    if (SUCCEEDED(hr)) hr = IAudioClient_GetBufferSize(o->ac, &o->frames);
+    if (SUCCEEDED(hr)) hr = IAudioClient_GetService(o->ac, &WZ_IID_IAudioRenderClient, (void **)&o->rc);
+    if (SUCCEEDED(hr) && !o->frames) hr = E_FAIL;
+    if (FAILED(hr)) out_close(o);
+    return hr;
+}
+static int out_moved(IMMDeviceEnumerator *en, Out *o) {   /* is another device the default now? */
+    IMMDevice *d = NULL; LPWSTR id = NULL; int r = 0;
+    if (SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &d)) && d) {
+        if (SUCCEEDED(IMMDevice_GetId(d, &id)) && id) { r = !o->id || wcscmp(id, o->id) != 0; CoTaskMemFree(id); }
+        IMMDevice_Release(d); }
+    return r;
+}
+static DWORD WINAPI stream_thread(LPVOID arg) {
+    Stream *s = arg;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IMMDeviceEnumerator *en = NULL; Out o; memset(&o, 0, sizeof o);
+    HANDLE ev = CreateEventA(NULL, FALSE, FALSE, NULL);
+    int lat_ms = atoi(rt_setting("audio", "latency_ms", "30")); if (lat_ms < 5) lat_ms = 5; if (lat_ms > 500) lat_ms = 500;
+    HRESULT hr = CoCreateInstance(&WZ_CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &WZ_IID_IMMDeviceEnumerator, (void **)&en);
     s->init_hr = hr;
-    if (SUCCEEDED(hr)) {
-        s->buf_frames = (int32_t)dev_frames; s->buf_size = (int32_t)dev_frames;
-        s->burst = per > 0 ? (int32_t)((per * s->rate + 5000000) / 10000000) : s->rate / 100;
-        if (s->burst < 32) s->burst = 32; if (s->burst > s->buf_frames) s->burst = s->buf_frames;
-    }
-    SetEvent(s->ready);
     if (FAILED(hr)) {
         fprintf(stderr, "[audio] WASAPI output failed (hr %#lx): %d Hz, %d channels, %s\n", (unsigned long)hr, s->rate, s->ch, s->fmt == FMT_FLOAT ? "float" : "16-bit");
-        if (rc) IAudioRenderClient_Release(rc); if (ac) IAudioClient_Release(ac); if (dev) IMMDevice_Release(dev); if (en) IMMDeviceEnumerator_Release(en);
-        CloseHandle(ev); CoUninitialize(); return 1;
+        SetEvent(s->ready); CloseHandle(ev); CoUninitialize(); return 1;
     }
+    hr = out_open(s, en, ev, lat_ms, &o);
+    int have = SUCCEEDED(hr), told = 0;   /* have: there is a device; told: its loss is in the log */
+    REFERENCE_TIME per = 0, mper = 0; if (have) IAudioClient_GetDevicePeriod(o.ac, &per, &mper);
+    s->buf_frames = have ? (int32_t)o.frames : s->rate * lat_ms / 1000; if (s->buf_frames < 64) s->buf_frames = 64;
+    s->buf_size = s->buf_frames;
+    s->burst = per > 0 ? (int32_t)((per * s->rate + 5000000) / 10000000) : s->rate / 100;
+    if (s->burst < 32) s->burst = 32; if (s->burst > s->buf_frames) s->burst = s->buf_frames;
+    if (!have) { told = 1; fprintf(stderr, "[audio] no sound output yet (hr %#lx): %d Hz, %d channels, %s, waiting for a device\n", (unsigned long)hr, s->rate, s->ch, s->fmt == FMT_FLOAT ? "float" : "16-bit"); }
+    s->note.lpVtbl = &nt_vtbl; int noted = SUCCEEDED(IMMDeviceEnumerator_RegisterEndpointNotificationCallback(en, &s->note));
+    SetEvent(s->ready);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     Ctx *c = rt_new_thread_ctx();
-    uint8_t *tmp = calloc((size_t)s->buf_frames + 4096, (size_t)s->frame_bytes);
-    int running = 0, ncb = 0, disconnected = 0;
+    int32_t most = s->b.frames_per_cb > s->buf_frames ? s->b.frames_per_cb : s->buf_frames;
+    uint8_t *tmp = calloc((size_t)most + 4096, (size_t)s->frame_bytes);
+    int running = 0, started = 0, ncb = 0; int64_t next_try = mono_ns() + 1000000000, t0 = mono_ns(), dropped = 0;
+    #define LOST(wait_ns) do { out_close(&o); have = started = 0; t0 = mono_ns(); dropped = 0; next_try = t0 + (wait_ns); } while (0)
     for (;;) {
         LONG want = s->want;
         if (want < 0) break;
-        if (want == 1 && !running) {
-            /* prime the buffer with one burst of game audio, then start the device */
-            if (SUCCEEDED(IAudioClient_Start(ac))) { running = 1; InterlockedExchange(&s->state, ST_STARTED); }
-            else { disconnected = 1; break; }
-        } else if (want == 0 && running) {
-            IAudioClient_Stop(ac); IAudioClient_Reset(ac); running = 0; InterlockedExchange(&s->state, ST_STOPPED);
+        if (InterlockedExchange(&s->moved, 0)) { if (!have) next_try = 0; else if (out_moved(en, &o)) { if (started) IAudioClient_Stop(o.ac); LOST(0); } }
+        if (!have && running && mono_ns() >= next_try) {
+            hr = out_open(s, en, ev, lat_ms, &o);
+            if (SUCCEEDED(hr)) { have = 1; told = 0; fprintf(stderr, "[audio] the sound goes to the new output device\n"); fflush(stderr); }
+            else { next_try = mono_ns() + 1000000000; if (!told) { told = 1; fprintf(stderr, "[audio] output device lost (hr %#lx): waiting for one\n", (unsigned long)hr); fflush(stderr); } }
         }
+        if (want == 1 && !running) { running = 1; t0 = mono_ns(); dropped = 0; InterlockedExchange(&s->state, ST_STARTED); }
+        else if (want == 0 && running) {
+            if (started) { IAudioClient_Stop(o.ac); IAudioClient_Reset(o.ac); started = 0; }
+            running = 0; InterlockedExchange(&s->state, ST_STOPPED);
+        } else if (want == 0) InterlockedCompareExchange(&s->state, ST_STOPPED, ST_STOPPING);   /* stopped before it ran: it said "stopping" for ever */
+        if (running && have && !started) { if (SUCCEEDED(IAudioClient_Start(o.ac))) started = 1; else LOST(1000000000); }
         HANDLE hs[2] = { ev, s->wake };
-        WaitForMultipleObjects(2, hs, FALSE, running ? 200 : INFINITE);
+        WaitForMultipleObjects(2, hs, FALSE, !running ? INFINITE : have ? 200 : 10);
         if (!running || s->want != 1) continue;
-        UINT32 pad = 0; hr = IAudioClient_GetCurrentPadding(ac, &pad);
-        if (hr == AUDCLNT_E_DEVICE_INVALIDATED || FAILED(hr)) { disconnected = 1; break; }
-        if (pad == 0 && ncb > 0) InterlockedIncrement64(&s->xruns);
-        int32_t room = (int32_t)dev_frames - (int32_t)pad;
+        int32_t room; UINT32 pad = 0;
+        if (have) {
+            hr = IAudioClient_GetCurrentPadding(o.ac, &pad);
+            if (FAILED(hr)) { LOST(0); continue; }   /* unplugged, or its format was changed */
+            if (pad == 0 && ncb > 0) InterlockedIncrement64(&s->xruns);
+            room = (int32_t)o.frames - (int32_t)pad;
+        } else {   /* no device: as many frames as time went by */
+            int64_t due = (mono_ns() - t0) / 1000 * s->rate / 1000000 - dropped;
+            if (due > s->rate / 5) { dropped += due - s->rate / 5; due = s->rate / 5; }
+            room = (int32_t)due;
+        }
         /* timestamp: frames that reached the device ~ written - queued */
         InterlockedExchange64(&s->played_pos, s->written - pad); InterlockedExchange64(&s->played_ns, mono_ns());
-        int32_t n = s->b.frames_per_cb > 0 ? s->b.frames_per_cb : s->burst;
-        if (n > (int32_t)dev_frames) n = (int32_t)dev_frames;
+        int32_t n = s->b.frames_per_cb > 0 ? s->b.frames_per_cb : s->burst, top = have ? (int32_t)o.frames : s->buf_frames;
+        if (n > top) n = top;
         int stop_cb = 0;
         while (room >= n && !stop_cb) {
             int32_t r = 0;
@@ -158,31 +209,36 @@ static DWORD WINAPI stream_thread(LPVOID arg) {
                 if (s->fmt == FMT_FLOAT) { float *f = (float *)tmp; for (int i = 0; i < n * s->ch; i++) f[i] *= vol; }
                 else { int16_t *q = (int16_t *)tmp; for (int i = 0; i < n * s->ch; i++) q[i] = (int16_t)(q[i] * vol); }
             }
-            BYTE *dst = NULL; hr = IAudioRenderClient_GetBuffer(rc, (UINT32)n, &dst);
-            if (FAILED(hr)) { if (hr == AUDCLNT_E_DEVICE_INVALIDATED) disconnected = 1; break; }
-            memcpy(dst, tmp, (size_t)n * s->frame_bytes);
-            IAudioRenderClient_ReleaseBuffer(rc, (UINT32)n, 0);
+            if (have) {
+                BYTE *dst = NULL; hr = IAudioRenderClient_GetBuffer(o.rc, (UINT32)n, &dst);
+                if (SUCCEEDED(hr)) { memcpy(dst, tmp, (size_t)n * s->frame_bytes); IAudioRenderClient_ReleaseBuffer(o.rc, (UINT32)n, 0); }
+                else if (hr == AUDCLNT_E_DEVICE_INVALIDATED) { LOST(0); room = 0; }
+                else room = 0;
+            } else dropped += n;
             InterlockedExchangeAdd64(&s->written, n); room -= n;
             if (r == 1) stop_cb = 1;          /* AAUDIO_CALLBACK_RESULT_STOP */
         }
-        if (disconnected) break;
-        if (stop_cb) { IAudioClient_Stop(ac); running = 0; InterlockedExchange(&s->want, 0); InterlockedExchange(&s->state, ST_STOPPED); }
+        if (stop_cb) { if (started) IAudioClient_Stop(o.ac); started = running = 0; InterlockedExchange(&s->want, 0); InterlockedExchange(&s->state, ST_STOPPED); }
     }
-    if (running) IAudioClient_Stop(ac);
-    if (disconnected) {
-        InterlockedExchange(&s->state, ST_DISCONNECTED);
-        fprintf(stderr, "[audio] output device lost: telling the game (it reopens its stream)\n"); fflush(stderr);
-        call_error_cb(c, s, AAUDIO_ERROR_DISCONNECTED);
-    }
+    #undef LOST
+    if (started) IAudioClient_Stop(o.ac);
+    if (noted) IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(en, &s->note);
     free(tmp);
     rt_release_thread_ctx(c);
-    IAudioRenderClient_Release(rc); IAudioClient_Release(ac); IMMDevice_Release(dev); IMMDeviceEnumerator_Release(en);
+    out_close(&o); IMMDeviceEnumerator_Release(en);
     CloseHandle(ev); CoUninitialize();
     return 0;
 }
 
 static Stream *S(Ctx *c) { Stream *s = P(0); return s && s->magic == SMAGIC ? s : NULL; }
 
+/* the stream's thread gets ms to end. A sound driver that hangs (a device that goes away) can hold it longer: then its memory stays, it was freed
+ * while the thread still used it */
+static void stream_free(Stream *s, DWORD ms) {
+    s->magic = 0;
+    if (WaitForSingleObject(s->thread, ms) != WAIT_OBJECT_0) { CloseHandle(s->thread); fprintf(stderr, "[audio] the sound thread did not end in time: left alone\n"); fflush(stderr); return; }
+    CloseHandle(s->thread); CloseHandle(s->wake); CloseHandle(s->ready); free(s);
+}
 void imp_AAudioStreamBuilder_openStream(Ctx *c) {
     Builder *b = P(0); if (A(1)) st64(A(1), 0);
     static int enabled = -1; if (enabled < 0) enabled = atoi(rt_setting("audio", "enabled", "1"));
@@ -200,7 +256,7 @@ void imp_AAudioStreamBuilder_openStream(Ctx *c) {
     if (!s->thread) { RET(AAUDIO_ERROR_UNAVAILABLE); free(s); return; }
     WaitForSingleObject(s->ready, 5000);
     if (FAILED(s->init_hr) || !s->buf_frames) {
-        WaitForSingleObject(s->thread, 2000); CloseHandle(s->thread); CloseHandle(s->wake); CloseHandle(s->ready); s->magic = 0; free(s);
+        InterlockedExchange(&s->want, -1); stream_free(s, 2000);
         RET(AAUDIO_ERROR_UNAVAILABLE); return; }
     s->state = ST_OPEN;
     fprintf(stderr, "[audio] output stream open: %d Hz, %d channels, %s, %d frames per callback, buffer %d frames (WASAPI shared)\n",
@@ -224,8 +280,8 @@ void imp_AAudioStream_requestStop(Ctx *c) {
 void imp_AAudioStream_close(Ctx *c) {
     Stream *s = S(c); if (!s) { RET(AAUDIO_ERROR_INVALID_STATE); return; }
     InterlockedExchange(&s->state, ST_CLOSING); InterlockedExchange(&s->want, -1); SetEvent(s->wake);
-    if (GetCurrentThreadId() != s->tid) { WaitForSingleObject(s->thread, 3000); CloseHandle(s->thread); CloseHandle(s->wake); CloseHandle(s->ready); s->magic = 0; free(s); }
-    /* closed from its own callback: the thread ends by itself; the small block stays allocated */
+    if (GetCurrentThreadId() != s->tid) stream_free(s, 3000);
+    else s->magic = 0;   /* closed from its own callback: the thread ends by itself; the small block stays allocated */
     RET(AAUDIO_OK);
 }
 void imp_AAudioStream_getState(Ctx *c) { Stream *s = S(c); RET(s ? s->state : ST_CLOSED); }
@@ -258,7 +314,7 @@ void imp_AAudioStream_waitForStateChange(Ctx *c) {   /* (stream, inputState, *ne
 }
 #else   /* Linux: SDL2 audio. Same design as WASAPI above: one host thread per stream owns an SDL output device in the
          * stream's format (SDL converts to the device), keeps about latency_ms of sound queued and calls the game's data
-         * callback for more. A lost device reports AAUDIO_ERROR_DISCONNECTED and the game reopens its stream. */
+         * callback for more. A lost device is opened again, the callback runs on by the clock meanwhile. */
 #include <pthread.h>
 #include <unistd.h>
 #include <SDL.h>
@@ -283,41 +339,53 @@ static int sdl_audio_up(void) {
     pthread_mutex_unlock(&mx);
     return st > 0;
 }
-static void call_error_cb(Ctx *c, Stream *s, int err) {
-    if (!s->b.err_cb) return;
-    c->x[0] = (uint64_t)(uintptr_t)s; c->x[1] = s->b.err_ud; c->x[2] = (uint64_t)(int64_t)err; c->x[30] = 0;
-    rt_call(c, s->b.err_cb);
+static SDL_AudioDeviceID out_open(Stream *s) {   /* the default output in the stream's format */
+    SDL_AudioSpec want, have; memset(&want, 0, sizeof want); memset(&have, 0, sizeof have);
+    want.freq = s->rate; want.format = s->fmt == FMT_FLOAT ? AUDIO_F32SYS : AUDIO_S16SYS; want.channels = (Uint8)s->ch;
+    want.samples = 512; want.callback = NULL;   /* queue mode: the stream's thread feeds it */
+    return SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
 }
 static void *stream_thread(void *arg) {
     Stream *s = arg;
     s->self = pthread_self(); s->have_self = 1;
     int lat_ms = atoi(rt_setting("audio", "latency_ms", "30")); if (lat_ms < 5) lat_ms = 5; if (lat_ms > 500) lat_ms = 500;
-    SDL_AudioSpec want, have; memset(&want, 0, sizeof want); memset(&have, 0, sizeof have);
-    want.freq = s->rate; want.format = s->fmt == FMT_FLOAT ? AUDIO_F32SYS : AUDIO_S16SYS; want.channels = (Uint8)s->ch;
-    want.samples = 512; want.callback = NULL;   /* queue mode: this thread feeds it */
-    s->dev = sdl_audio_up() ? SDL_OpenAudioDevice(NULL, 0, &want, &have, 0) : 0;
-    if (s->dev) {
+    int up = sdl_audio_up(), told = 0; s->dev = up ? out_open(s) : 0;
+    if (up) {
         s->burst = s->b.frames_per_cb > 0 ? s->b.frames_per_cb : s->rate / 100;
         if (s->burst < 32) s->burst = 32;
         s->buf_frames = s->rate * lat_ms / 1000; if (s->buf_frames < 2 * s->burst) s->buf_frames = 2 * s->burst;
         s->buf_size = s->buf_frames; s->ok = 1;
+        if (!s->dev) { told = 1; fprintf(stderr, "[audio] no sound output yet (%s): waiting for a device\n", SDL_GetError()); }
     } else fprintf(stderr, "[audio] SDL output failed (%s): %d Hz, %d channels, %s\n", SDL_GetError(), s->rate, s->ch, s->fmt == FMT_FLOAT ? "float" : "16-bit");
     __atomic_store_n(&s->ready, 1, __ATOMIC_SEQ_CST);
-    if (!s->dev) return NULL;
+    if (!up) return NULL;
     Ctx *c = rt_new_thread_ctx();
     uint8_t *tmp = calloc((size_t)s->burst + 4096, (size_t)s->frame_bytes);
-    int running = 0, ncb = 0, disconnected = 0;
+    int running = 0, ncb = 0; int64_t next_try = mono_ns() + 1000000000, t0 = mono_ns(), dropped = 0;
+    #define LOST() do { SDL_CloseAudioDevice(s->dev); s->dev = 0; t0 = mono_ns(); dropped = 0; next_try = 0; } while (0)
     for (;;) {
         int32_t w = s->want;
         if (w < 0) break;
-        if (w == 1 && !running) { SDL_PauseAudioDevice(s->dev, 0); running = 1; s->state = ST_STARTED; }
-        else if (w == 0 && running) { SDL_PauseAudioDevice(s->dev, 1); SDL_ClearQueuedAudio(s->dev); running = 0; s->state = ST_STOPPED; }
+        if (!s->dev && running && mono_ns() >= next_try) {
+            s->dev = out_open(s);
+            if (s->dev) { SDL_PauseAudioDevice(s->dev, 0); told = 0; fprintf(stderr, "[audio] the sound goes to the new output device\n"); fflush(stderr); }
+            else { next_try = mono_ns() + 1000000000; if (!told) { told = 1; fprintf(stderr, "[audio] output device lost (%s): waiting for one\n", SDL_GetError()); fflush(stderr); } }
+        }
+        if (w == 1 && !running) { if (s->dev) SDL_PauseAudioDevice(s->dev, 0); running = 1; t0 = mono_ns(); dropped = 0; s->state = ST_STARTED; }
+        else if (w == 0 && running) { if (s->dev) { SDL_PauseAudioDevice(s->dev, 1); SDL_ClearQueuedAudio(s->dev); } running = 0; s->state = ST_STOPPED; }
         if (!running) { usleep(2000); continue; }
-        if (SDL_GetAudioDeviceStatus(s->dev) == SDL_AUDIO_STOPPED) { disconnected = 1; break; }
-        int32_t queued = (int32_t)(SDL_GetQueuedAudioSize(s->dev) / (Uint32)s->frame_bytes);
-        if (queued == 0 && ncb > 0) s->xruns++;
-        s->played_pos = s->written - queued; s->played_ns = mono_ns();
-        int32_t n = s->burst; int stop_cb = 0;
+        if (s->dev && SDL_GetAudioDeviceStatus(s->dev) == SDL_AUDIO_STOPPED) { LOST(); continue; }
+        int32_t n = s->burst, queued, stop_cb = 0;
+        if (s->dev) {
+            queued = (int32_t)(SDL_GetQueuedAudioSize(s->dev) / (Uint32)s->frame_bytes);
+            if (queued == 0 && ncb > 0) s->xruns++;
+            s->played_pos = s->written - queued;
+        } else {   /* no device: as many frames as time went by */
+            int64_t due = (mono_ns() - t0) / 1000 * s->rate / 1000000 - dropped;
+            if (due > s->rate / 5) { dropped += due - s->rate / 5; due = s->rate / 5; }
+            queued = s->buf_size + n / 2 - (int32_t)due; s->played_pos = s->written;
+        }
+        s->played_ns = mono_ns();
         while (queued + n <= s->buf_size + n / 2 && !stop_cb && s->want == 1) {
             int32_t r = 0;
             if (s->b.data_cb) {
@@ -330,21 +398,16 @@ static void *stream_thread(void *arg) {
                 if (s->fmt == FMT_FLOAT) { float *f = (float *)tmp; for (int i = 0; i < n * s->ch; i++) f[i] *= vol; }
                 else { int16_t *q = (int16_t *)tmp; for (int i = 0; i < n * s->ch; i++) q[i] = (int16_t)(q[i] * vol); }
             }
-            if (SDL_QueueAudio(s->dev, tmp, (Uint32)(n * s->frame_bytes)) != 0) { disconnected = 1; break; }
+            if (!s->dev) dropped += n;
+            else if (SDL_QueueAudio(s->dev, tmp, (Uint32)(n * s->frame_bytes)) != 0) { LOST(); break; }
             s->written += n; queued += n;
             if (r == 1) stop_cb = 1;          /* AAUDIO_CALLBACK_RESULT_STOP */
         }
-        if (disconnected) break;
-        if (stop_cb) { SDL_PauseAudioDevice(s->dev, 1); running = 0; s->want = 0; s->state = ST_STOPPED; continue; }
+        if (stop_cb) { if (s->dev) SDL_PauseAudioDevice(s->dev, 1); running = 0; s->want = 0; s->state = ST_STOPPED; continue; }
         usleep(1000);
     }
-    if (running) SDL_PauseAudioDevice(s->dev, 1);
-    if (disconnected) {
-        s->state = ST_DISCONNECTED;
-        fprintf(stderr, "[audio] output device lost: telling the game (it reopens its stream)\n"); fflush(stderr);
-        call_error_cb(c, s, AAUDIO_ERROR_DISCONNECTED);
-    }
-    SDL_CloseAudioDevice(s->dev); s->dev = 0;
+    #undef LOST
+    if (s->dev) { SDL_PauseAudioDevice(s->dev, 1); SDL_CloseAudioDevice(s->dev); s->dev = 0; }
     free(tmp);
     rt_release_thread_ctx(c);
     return NULL;

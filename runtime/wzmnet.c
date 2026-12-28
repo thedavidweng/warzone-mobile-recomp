@@ -18,6 +18,16 @@
  *      in/<id>     each player's inbox: join (player -> host), welcome (host -> player), member (host -> the others),
  *                  nope (host -> player: not hosting any more)
  *    Addresses ("candidates") are only in inbox messages, never in the list.
+ *  - [private] Inbox messages are encrypted from player to player, the brokers (anyone can read along there)
+ *    see no address, name or password. Every start makes a new X25519 key; a player's id is the hash of it, and the list
+ *    entry carries the host's key ("k"), so an entry or message with another key is noticed. Wire format:
+ *    {"v":2,"k":"<sender's key>","x":"<nonce + box>"}, inside it the JSON from before plus "to". Builds with
+ *    addresses in the clear are not talked to.
+ *  - [section] a hosted game's list entry says which side it belongs to ("sec": wz / mp / dmz; lan:net_host=...|<sec>),
+ *    so Warzone, Multiplayer and DMZ lists show only their own games (DMZ and Resurgence share the Rebirth map).
+ *    A game with a password (lan:net_pw=, kept until the game closes, never saved or logged) is listed with "pw":1. A join
+ *    carries a proof of the password, tied to both keys; without it the host sends no address and punches no path, doesn't
+ *    answer ping requests, and ignores game packets from players who connected another way (same network, typed address).
  *  - Candidates: the carrier's LAN IPv4 and global IPv6 address (UDP connect trick, no packet sent) and its public IPv4
  *    address:port from STUN ([net] stun, default stun.l.google.com:19302,stun.cloudflare.com:3478), asked on the carrier.
  *  - Punching: both sides send HELLO to all of the other side's candidates every 100 ms for 20 s; the first answer opens
@@ -26,8 +36,8 @@
  *    list can't join the virtual LAN.
  *  - LAN: a HELLO beacon (UDP broadcast to [net] p2p_beacon, default 26101, every 3 s; the port is shared) connects p2p players on the same network by
  *    themselves, so LAN play keeps working in p2p mode.
- *  - Menu: wzmnet_cmd() (lan:net_host=mode|map|n|max|state, lan:net_host=0, lan:net_join=<id>, lan:net_cancel,
- *    lan:net_p2p=0|1) and wzmnet_cfg() (net_* fields in the menu cfg: net_games, net_join, ...). Once net_join is
+ *  - Menu: wzmnet_cmd() (lan:net_host=mode|map|n|max|state, lan:net_host=0, lan:net_join=<id>[|<password>],
+ *    lan:net_pw=[<password>], lan:net_cancel, lan:net_p2p=0|1) and wzmnet_cfg() (net_* fields in the menu cfg: net_games, net_join, ...). Once net_join is
  *    'connected' the menu joins the host's 10.77 address with the normal JOIN BY IP flow. */
 #ifdef WZM_CMODULE
 /* ---- Android: compiled by Frida's CModule (TinyCC) from wzm_android.js. No system socket headers there: the types and
@@ -164,6 +174,7 @@ static void ms_sleep(int ms) { usleep((unsigned)ms * 1000u); }
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>
 typedef SOCKET nsock_t;
 #define NS_BAD INVALID_SOCKET
 #define ns_close closesocket
@@ -175,7 +186,7 @@ static void ms_sleep(int ms) { Sleep((DWORD)ms); }
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/socket.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -223,10 +234,194 @@ extern int rt_settings_save(void);
 #define T_PROBE_ACK 9
 #define MAXPROBE  32
 #define PAYLOAD_BUDGET 1268          /* 1280 (IPv6 minimum MTU) - header */
-#define COMPAT    "310-1"            /* network protocol version: builds with another value don't see each other */
-#define TOPIC     "wzm-recomp/" COMPAT "/"
+#define TOPIC     "wzm-recompiled/1/"   /* the number is the network protocol: builds with another one do not see each other */
 #define PUNCH_S   20.0
 #define STUN_COOKIE 0x2112A442u
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * [private] encryption of the inbox messages: X25519 + XSalsa20-Poly1305 (NaCl "crypto_box"), SHA-512 for
+ * player ids and passwords. Plain C in the style of TweetNaCl (public domain): no tables, no secret-dependent branches,
+ * no 128-bit integers, so the phones' TinyCC compiles it too. Test vectors: tests/integration/net_crypto_harness.c. */
+typedef int64_t cg[16];
+typedef uint8_t cu8;
+static int c_ver(const cu8 *x, const cu8 *y, int n) { uint32_t d = 0; for (int i = 0; i < n; i++) d |= x[i] ^ y[i]; return d == 0; }   /* constant time */
+static uint32_t c_l32(const cu8 *x) { return (uint32_t)x[3] << 24 | (uint32_t)x[2] << 16 | (uint32_t)x[1] << 8 | x[0]; }
+static void c_s32(cu8 *x, uint32_t u) { for (int i = 0; i < 4; i++) { x[i] = (cu8)u; u >>= 8; } }
+static uint32_t c_rotl(uint32_t x, int c) { return x << c | x >> (32 - c); }
+static void c_salsa(cu8 *out, const cu8 *in, const cu8 *k, int h) {   /* h: HSalsa20 (32 bytes out), else Salsa20 (64) */
+    static const char sg[17] = "expand 32-byte k";
+    uint32_t w[16], x[16], y[16], t[4]; int i, j, m;
+    for (i = 0; i < 4; i++) { x[5 * i] = c_l32((const cu8 *)sg + 4 * i); x[1 + i] = c_l32(k + 4 * i); x[6 + i] = c_l32(in + 4 * i); x[11 + i] = c_l32(k + 16 + 4 * i); }
+    for (i = 0; i < 16; i++) y[i] = x[i];
+    for (i = 0; i < 20; i++) {
+        for (j = 0; j < 4; j++) {
+            for (m = 0; m < 4; m++) t[m] = x[(5 * j + 4 * m) % 16];
+            t[1] ^= c_rotl(t[0] + t[3], 7); t[2] ^= c_rotl(t[1] + t[0], 9); t[3] ^= c_rotl(t[2] + t[1], 13); t[0] ^= c_rotl(t[3] + t[2], 18);
+            for (m = 0; m < 4; m++) w[4 * j + (j + m) % 4] = t[m];
+        }
+        for (m = 0; m < 16; m++) x[m] = w[m];
+    }
+    if (h) for (i = 0; i < 4; i++) { c_s32(out + 4 * i, x[5 * i]); c_s32(out + 16 + 4 * i, x[6 + i]); }
+    else for (i = 0; i < 16; i++) c_s32(out + 4 * i, x[i] + y[i]);
+}
+/* XSalsa20: xor m (or zeros) into c, the stream starts `skip` bytes in */
+static void c_xor(cu8 *c, const cu8 *m, size_t n, const cu8 *nonce, const cu8 *k, size_t skip) {
+    cu8 s[32], z[16], b[64]; size_t o = 0, pos = 0; uint32_t ctr = 0;
+    c_salsa(s, nonce, k, 1);
+    for (int i = 0; i < 16; i++) z[i] = i < 8 ? nonce[16 + i] : 0;
+    while (o < n) {
+        c_s32(z + 8, ctr++); c_salsa(b, z, s, 0);
+        for (int i = 0; i < 64 && o < n; i++, pos++) if (pos >= skip) { c[o] = (m ? m[o] : 0) ^ b[i]; o++; }
+    }
+}
+static void c_add1305(uint32_t *h, const uint32_t *c) { uint32_t u = 0; for (int j = 0; j < 17; j++) { u += h[j] + c[j]; h[j] = u & 255; u >>= 8; } }
+static void c_poly(cu8 *out, const cu8 *m, size_t n, const cu8 *k) {
+    static const uint32_t minusp[17] = {5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 252};
+    uint32_t s, u, x[17], r[17], h[17], c[17], g[17]; int i, j;
+    for (j = 0; j < 17; j++) r[j] = h[j] = 0;
+    for (j = 0; j < 16; j++) r[j] = k[j];
+    r[3] &= 15; r[4] &= 252; r[7] &= 15; r[8] &= 252; r[11] &= 15; r[12] &= 252; r[15] &= 15;
+    while (n > 0) {
+        for (j = 0; j < 17; j++) c[j] = 0;
+        for (j = 0; j < 16 && (size_t)j < n; j++) c[j] = m[j];
+        c[j] = 1; m += j; n -= (size_t)j;
+        c_add1305(h, c);
+        for (i = 0; i < 17; i++) { x[i] = 0; for (j = 0; j < 17; j++) x[i] += h[j] * ((j <= i) ? r[i - j] : 320 * r[i + 17 - j]); }
+        for (i = 0; i < 17; i++) h[i] = x[i];
+        u = 0;
+        for (j = 0; j < 16; j++) { u += h[j]; h[j] = u & 255; u >>= 8; }
+        u += h[16]; h[16] = u & 3; u = 5 * (u >> 2);
+        for (j = 0; j < 16; j++) { u += h[j]; h[j] = u & 255; u >>= 8; }
+        u += h[16]; h[16] = u;
+    }
+    for (j = 0; j < 17; j++) g[j] = h[j];
+    c_add1305(h, minusp);
+    s = (uint32_t)-(int32_t)(h[16] >> 7);
+    for (j = 0; j < 17; j++) h[j] ^= s & (g[j] ^ h[j]);
+    for (j = 0; j < 16; j++) c[j] = k[j + 16];
+    c[16] = 0; c_add1305(h, c);
+    for (j = 0; j < 16; j++) out[j] = (cu8)h[j];
+}
+/* out = 16-byte tag + ciphertext (NaCl's secretbox without the zero padding) */
+static void c_seal(cu8 *out, const cu8 *m, size_t n, const cu8 *nonce, const cu8 *k) {
+    cu8 pk[32]; c_xor(pk, NULL, 32, nonce, k, 0); c_xor(out + 16, m, n, nonce, k, 32); c_poly(out, out + 16, n, pk);
+}
+static int c_open(cu8 *m, const cu8 *in, size_t n, const cu8 *nonce, const cu8 *k) {   /* n = with the tag */
+    cu8 pk[32], tag[16]; if (n < 16) return 0;
+    c_xor(pk, NULL, 32, nonce, k, 0); c_poly(tag, in + 16, n - 16, pk);
+    if (!c_ver(tag, in, 16)) return 0;
+    c_xor(m, in + 16, n - 16, nonce, k, 32); return 1;
+}
+static void c_car(int64_t *o) { for (int i = 0; i < 16; i++) { o[i] += (int64_t)1 << 16; int64_t c = o[i] >> 16; o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15); o[i] -= c * 65536; } }
+static void c_sel(int64_t *p, int64_t *q, int b) { int64_t c = ~((int64_t)b - 1); for (int i = 0; i < 16; i++) { int64_t t = c & (p[i] ^ q[i]); p[i] ^= t; q[i] ^= t; } }
+static void c_pack(cu8 *o, const int64_t *n) {
+    cg m, t; int i, j, b;
+    for (i = 0; i < 16; i++) t[i] = n[i];
+    c_car(t); c_car(t); c_car(t);
+    for (j = 0; j < 2; j++) {
+        m[0] = t[0] - 0xffed;
+        for (i = 1; i < 15; i++) { m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1); m[i - 1] &= 0xffff; }
+        m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1); b = (int)((m[15] >> 16) & 1); m[14] &= 0xffff;
+        c_sel(t, m, 1 - b);
+    }
+    for (i = 0; i < 16; i++) { o[2 * i] = (cu8)(t[i] & 0xff); o[2 * i + 1] = (cu8)(t[i] >> 8); }
+}
+static void c_M(int64_t *o, const int64_t *a, const int64_t *b) {
+    int64_t t[31]; int i, j;
+    for (i = 0; i < 31; i++) t[i] = 0;
+    for (i = 0; i < 16; i++) for (j = 0; j < 16; j++) t[i + j] += a[i] * b[j];
+    for (i = 0; i < 15; i++) t[i] += 38 * t[i + 16];
+    for (i = 0; i < 16; i++) o[i] = t[i];
+    c_car(o); c_car(o);
+}
+static void c_A(int64_t *o, const int64_t *a, const int64_t *b) { for (int i = 0; i < 16; i++) o[i] = a[i] + b[i]; }
+static void c_Z(int64_t *o, const int64_t *a, const int64_t *b) { for (int i = 0; i < 16; i++) o[i] = a[i] - b[i]; }
+/* q = n * p (X25519); p NULL = the base point. 0 = the result is zero (a bad key) */
+static int c_x25519(cu8 *q, const cu8 *n, const cu8 *p) {
+    static const int64_t k121665[16] = {0xDB41, 1};
+    cu8 z[32]; cg x, a, b, c, d, e, f, g; int i, r; uint32_t nz = 0;
+    for (i = 0; i < 32; i++) z[i] = n[i];
+    z[31] = (n[31] & 127) | 64; z[0] &= 248;
+    for (i = 0; i < 16; i++) x[i] = p ? p[2 * i] + ((int64_t)p[2 * i + 1] << 8) : (i ? 0 : 9);
+    x[15] &= 0x7fff;
+    for (i = 0; i < 16; i++) { b[i] = x[i]; d[i] = a[i] = c[i] = 0; }
+    a[0] = d[0] = 1;
+    for (i = 254; i >= 0; i--) {
+        r = (z[i >> 3] >> (i & 7)) & 1;
+        c_sel(a, b, r); c_sel(c, d, r);
+        c_A(e, a, c); c_Z(a, a, c); c_A(c, b, d); c_Z(b, b, d);
+        c_M(d, e, e); c_M(f, a, a); c_M(a, c, a); c_M(c, b, e);
+        c_A(e, a, c); c_Z(a, a, c); c_M(b, a, a); c_Z(c, d, f);
+        c_M(a, c, k121665); c_A(a, a, d); c_M(c, c, a); c_M(a, d, f); c_M(d, b, x); c_M(b, e, e);
+        c_sel(a, b, r); c_sel(c, d, r);
+    }
+    for (i = 0; i < 16; i++) g[i] = c[i];      /* 1 / c */
+    for (i = 253; i >= 0; i--) { c_M(g, g, g); if (i != 2 && i != 4) c_M(g, g, c); }
+    c_M(a, a, g); c_pack(q, a);
+    for (i = 0; i < 32; i++) nz |= q[i];
+    return nz != 0;
+}
+/* the NaCl box key of two players (the same on both sides) */
+static int c_shared(cu8 *k, const cu8 *their_pub, const cu8 *my_sec) {
+    static const cu8 z[16] = {0}; cu8 s[32];
+    if (!c_x25519(s, my_sec, their_pub)) return 0;
+    c_salsa(k, z, s, 1); return 1;
+}
+static uint64_t c_r64(uint64_t x, int c) { return x >> c | x << (64 - c); }
+static void c_sha512(cu8 *out, const cu8 *m, size_t n) {
+    static const uint64_t K[80] = {
+        0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL, 0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL,
+        0xd807aa98a3030242ULL, 0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL, 0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL, 0xc19bf174cf692694ULL,
+        0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL, 0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
+        0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL, 0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL, 0x06ca6351e003826fULL, 0x142929670a0e6e70ULL,
+        0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL, 0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
+        0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL, 0xd192e819d6ef5218ULL, 0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
+        0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL, 0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL,
+        0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL, 0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL,
+        0xca273eceea26619cULL, 0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL, 0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
+        0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL, 0x431d67c49c100d4cULL, 0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL };
+    uint64_t h[8] = { 0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL, 0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL };
+    cu8 b[128]; size_t o = 0, tot = (n + 17 + 127) / 128 * 128;
+    for (; o < tot; o += 128) {
+        uint64_t w[80], a[8]; int i;
+        for (i = 0; i < 128; i++) { size_t p = o + (size_t)i; b[i] = p < n ? m[p] : p == n ? 0x80 : (p >= tot - 8) ? (cu8)((uint64_t)n * 8 >> (8 * (tot - 1 - p))) : 0; }
+        for (i = 0; i < 16; i++) { w[i] = 0; for (int j = 0; j < 8; j++) w[i] = w[i] << 8 | b[8 * i + j]; }
+        for (i = 16; i < 80; i++) w[i] = w[i - 16] + (c_r64(w[i - 15], 1) ^ c_r64(w[i - 15], 8) ^ w[i - 15] >> 7) + w[i - 7] + (c_r64(w[i - 2], 19) ^ c_r64(w[i - 2], 61) ^ w[i - 2] >> 6);
+        for (i = 0; i < 8; i++) a[i] = h[i];
+        for (i = 0; i < 80; i++) {
+            uint64_t t1 = a[7] + (c_r64(a[4], 14) ^ c_r64(a[4], 18) ^ c_r64(a[4], 41)) + ((a[4] & a[5]) ^ (~a[4] & a[6])) + K[i] + w[i];
+            uint64_t t2 = (c_r64(a[0], 28) ^ c_r64(a[0], 34) ^ c_r64(a[0], 39)) + ((a[0] & a[1]) ^ (a[0] & a[2]) ^ (a[1] & a[2]));
+            for (int j = 7; j > 0; j--) a[j] = a[j - 1];
+            a[4] += t1; a[0] = t1 + t2;
+        }
+        for (i = 0; i < 8; i++) h[i] += a[i];
+    }
+    for (int i = 0; i < 64; i++) out[i] = (cu8)(h[i / 8] >> (56 - 8 * (i % 8)));
+}
+static void c_hex(char *out, const cu8 *b, size_t n) { static const char d[17] = "0123456789abcdef"; for (size_t i = 0; i < n; i++) { out[2 * i] = d[b[i] >> 4]; out[2 * i + 1] = d[b[i] & 15]; } out[2 * n] = 0; }
+static int c_unhex(cu8 *out, const char *s, size_t n) {   /* exactly 2n hex digits first */
+    for (size_t i = 0; i < 2 * n; i++) {
+        int c = s[i], v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; if (v < 0) return 0;
+        out[i / 2] = (cu8)(i & 1 ? out[i / 2] | v : v << 4);
+    }
+    return 1;
+}
+/* a player id is the hash of their key: a list entry or message with somebody else's key is noticed */
+static uint64_t c_key_id(const cu8 *pub) { cu8 h[64]; c_sha512(h, pub, 32); uint64_t r = 0; for (int i = 0; i < 8; i++) r = r << 8 | h[i]; return r ? r : 1; }
+/* slow on purpose, and tied to one host's key: what a fake host collects is no use at the real one, and guessing the
+ * password from it costs this much per try */
+#define PW_ROUNDS 16384
+static void c_pw_key(cu8 *out32, const char *pw, const cu8 *host_pub) {
+    cu8 b[64 + 32 + 16 + 8], h[64]; size_t l = strlen(pw); if (l > 16) l = 16;
+    memset(b, 0, sizeof b); memcpy(b, "wzm-pw-1", 8); memcpy(b + 8, host_pub, 32); memcpy(b + 40, pw, l); b[56] = (cu8)l;
+    c_sha512(h, b, 57);
+    for (int i = 0; i < PW_ROUNDS; i++) { memcpy(b, h, 64); memcpy(b + 64, host_pub, 32); memcpy(b + 96, pw, l); c_sha512(h, b, 96 + l); }
+    memcpy(out32, h, 32);
+}
+static void c_pw_proof(cu8 *out16, const cu8 *pwkey, const cu8 *joiner_pub, const cu8 *host_pub) {
+    cu8 b[96], h[64]; memcpy(b, pwkey, 32); memcpy(b + 32, joiner_pub, 32); memcpy(b + 64, host_pub, 32);
+    c_sha512(h, b, 96); memcpy(out16, h, 16);
+}
 
 typedef struct {
     uint32_t vip;                    /* 0 = free slot */
@@ -238,13 +433,15 @@ typedef struct {
     /* stats since the last stats line */
     uint64_t tx_n, tx_b, rx_n, rx_b; uint32_t tx_max, rx_max;
     uint32_t tx_port_n[4], rx_port_n[4];   /* 3074 / 26016-26025 / other / broadcast fan-out */
+    double game_t;                   /* [private] last packet to / from the game port 3074 */
+    double born;                     /* [fullpeers] connected since */
     int rtt_ms; double rtt_t;        /* [ping] round trip over the carrier (smoothed), when it was last measured */
 } Peer;
-typedef struct { int peer; uint16_t src_port; nsock_t s; uint16_t lport; } Proxy;
+typedef struct { int peer; uint16_t src_port; nsock_t s; uint16_t lport; double used; } Proxy;   /* used: last packet ([fullpeers]) */
 typedef struct { struct sockaddr_in6 ep; double until; } Call;   /* an introduced address: HELLO every 100 ms until `until` */
-typedef struct { uint64_t id; char name[24], mode[24], map[32], st[8]; int n, max; double seen; int ping; double ping_t, ask_t; } Game;
+typedef struct { uint64_t id; char name[24], mode[24], map[32], st[8], sec[4]; int n, max; double seen; int ping; double ping_t, ask_t; int pw; cu8 pub[32]; int im; } Game;   /* pw: needs a password; im: in a match ([inmatch]) */
 typedef struct { struct sockaddr_in6 ep; uint64_t game; double until; } Probe;   /* [ping] game 0 = a player asking us (host) */
-typedef struct { uint64_t id; char c[240]; } Mem;                  /* host: players who asked to join, and their candidates */
+typedef struct { uint64_t id; char c[240]; cu8 pub[32]; } Mem;                  /* host: players who asked to join, and their candidates */
 typedef struct { char host[96]; int port; nsock_t s; volatile int up; pthread_mutex_t wmu; } Broker;
 
 enum { J_IDLE, J_ASK, J_PUNCH, J_OK, J_FAIL };
@@ -269,11 +466,18 @@ typedef struct {
     Game games[MAXGAME];
     Mem mems[MAXMEM]; int nmem;
     int g_hosting; char g_ad[160]; volatile int g_ad_dirty, g_ad_gone;
+    volatile int g_im;   /* [inmatch] we are in a match (lan:net_im from the menu script of every Lua state) */
     char g_name[24];
     uint64_t g_join_id; int g_join_st; double g_join_t, g_join_sent; char g_join_msg[80];
     char seen_m[64][12]; int nseen_m;
     Probe probes[MAXPROBE]; int nprobe; volatile double g_ping_until; double ping_win; int ping_n;   /* [ping] */
+    /* [private] our key pair (new at every start), box keys already worked out, the hosted game's password */
+    cu8 g_sec[32], g_pub[32];
+    struct { uint64_t id; cu8 k[32]; } bk[32]; int nbk;
+    char g_pw[16]; cu8 g_pwkey[32]; int g_pwkey_ok; double pw_win; int pw_bad;
+    cu8 g_join_pub[32]; char g_join_pw[16]; int g_join_priv; char g_join_proof[40]; char g_join_why[8];
     /* rate limits and timers that were static locals */
+    uint16_t own_ports[16]; int nown;   /* [ownports] ports the game itself has sent from, besides the usual ones */
     int said[16]; double stats_last, bc_next; uint64_t rnd_ctr;
     /* Android: connected UDP sockets, the log ring the JS side drains */
     struct { int fd; uint32_t ip; uint16_t port; } conn[32];
@@ -344,20 +548,19 @@ static const char *ep_text(const struct sockaddr_in6 *a, char *b, size_t n) {
     return b;
 }
 static const char *vip_text(uint32_t v, char *b, size_t n) { snprintf(b, n, "%u.%u.%u.%u", v >> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255); return b; }
-static uint64_t rnd64(void) {
-    uint64_t r = 0;
+/* the system's secure random numbers: keys, nonces, tokens. 0 = none (online play stays off then) */
+static int rnd_bytes(uint8_t *b, size_t n) {
 #if defined(WZM_CMODULE)
-    r = (uint64_t)arc4random() << 32 | arc4random();
+    for (size_t i = 0; i < n; i++) b[i] = (uint8_t)(arc4random() >> 11);
+    return 1;
 #elif defined(_WIN32)
-    LARGE_INTEGER q; QueryPerformanceCounter(&q); r = (uint64_t)q.QuadPart ^ ((uint64_t)GetCurrentProcessId() << 32) ^ (uint64_t)time(NULL) * 0x9E3779B97F4A7C15ull;
+    return BCryptGenRandom(NULL, b, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
 #else
-    FILE *f = fopen("/dev/urandom", "rb"); if (f) { if (fread(&r, 8, 1, f) != 1) r = 0; fclose(f); }
-    r ^= (uint64_t)time(NULL) * 0x9E3779B97F4A7C15ull ^ (uint64_t)getpid();
+    FILE *f = fopen("/dev/urandom", "rb"); if (!f) return 0;
+    size_t k = fread(b, 1, n, f); fclose(f); return k == n;
 #endif
-    r += ++W->rnd_ctr * 0xD1B54A32D192ED03ull;
-    r ^= r >> 31; r *= 0xBF58476D1CE4E5B9ull; r ^= r >> 27;
-    return r ? r : 1;
 }
+static uint64_t rnd64(void) { uint64_t r = 0; if (!rnd_bytes((uint8_t *)&r, sizeof r)) r = 0; return r ? r : ++W->rnd_ctr; }
 static uint32_t vip_of(uint64_t id) {
     uint64_t h = id * 0x9E3779B97F4A7C15ull; h ^= h >> 29;
     uint32_t a = (uint32_t)(h >> 8) & 255, b = (uint32_t)h & 255;
@@ -426,6 +629,11 @@ static size_t hello_payload(uint8_t *p, int flags) {
     return 19;
 }
 static void send_hello(const struct sockaddr_in6 *to, int type) { uint8_t p[24]; size_t n = hello_payload(p, 0); car_send(to, type, 0, 0, 0, p, n); }
+/* [ownports] what another player sends is handed to 127.0.0.1:<the port in the packet>, and that was any port: a player could send to
+ * every program on this computer that listens there. Only the game's own now: 3074 (and the next ones, if that is taken), the search for games, and
+ * whatever port the game has sent from itself. Under mu. */
+static int own_port(uint16_t p) { if ((p >= 3074 && p <= 3090) || (p >= 26016 && p <= 26025)) return 1; for (int i = 0; i < W->nown; i++) if (W->own_ports[i] == p) return 1; return 0; }
+static void own_port_add(uint16_t p) { if (p && !own_port(p)) { W->own_ports[W->nown < 16 ? W->nown++ : p % 16] = p; } }
 static int port_class(uint16_t p) { return p == 3074 ? 0 : (p >= 26016 && p <= 26025) ? 1 : 2; }
 /* [ping] (2026-12-13, user: "add ping time to the online lobby selection and inside the match") echo payload: our clock in us */
 static void ts_put(uint8_t *p, double t) { uint64_t u = (uint64_t)(t * 1e6); wr32(p, (uint32_t)(u >> 32)); wr32(p + 4, (uint32_t)u); }
@@ -461,8 +669,10 @@ static int probe_ip_known(const struct sockaddr_in6 *a) {   /* mu held: an addre
 
 /* the loopback proxy that delivers (peer, src_port) traffic to the game; called with mu held */
 static Proxy *proxy_for(int pi, uint16_t sp) {
-    for (int i = 0; i < nproxy; i++) if (proxies[i].peer == pi && proxies[i].src_port == sp) return &proxies[i];
-    if (nproxy >= MAXPROXY) return NULL;
+    double t = now_s(); int old = 0;
+    for (int i = 0; i < nproxy; i++) { if (proxies[i].peer == pi && proxies[i].src_port == sp) { proxies[i].used = t; return &proxies[i]; } if (proxies[i].used < proxies[old].used) old = i; }
+    /* [fullpeers] all in use: the one that was quiet for the longest changes its owner. The game answers to the player's 10.77 address, never to this port */
+    if (nproxy >= MAXPROXY) { if (t - proxies[old].used < 10) return NULL; proxies[old].peer = pi; proxies[old].src_port = sp; proxies[old].used = t; return &proxies[old]; }
     nsock_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP); if (s == NS_BAD) return NULL;
     struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7f000001);
     socklen_t al = sizeof a;
@@ -470,7 +680,7 @@ static Proxy *proxy_for(int pi, uint16_t sp) {
 #ifdef _WIN32
     { BOOL f = FALSE; DWORD br = 0; WSAIoctl(s, SIO_UDP_CONNRESET, &f, sizeof f, NULL, 0, &br, NULL, NULL); }
 #endif
-    Proxy *x = &proxies[nproxy++]; x->peer = pi; x->src_port = sp; x->s = s; x->lport = ntohs(a.sin_port);
+    Proxy *x = &proxies[nproxy++]; x->peer = pi; x->src_port = sp; x->s = s; x->lport = ntohs(a.sin_port); x->used = t;
     return x;
 }
 static int peer_by_ep(const struct sockaddr_in6 *a) {
@@ -481,6 +691,19 @@ static int peer_by_ep(const struct sockaddr_in6 *a) {
     return -1;
 }
 static int peer_by_vip(uint32_t v) { for (int i = 0; i < MAXPEER; i++) if (peers[i].vip == v) return i; return -1; }
+/* [fullpeers] A connection lasted as long as both games ran: both sides keep it alive, and nobody says that he has left a lobby (T_BYE is
+ * never sent). So after 16 different players in one evening, those of every earlier lobby counted in, the table was full: nobody new could connect
+ * ("cannot reach the host") until the game was started again. Now a new player takes the place of the one who has not played with us for the longest. */
+static double peer_quiet(const Peer *q, double t) { return t - (q->game_t > q->born ? q->game_t : q->born); }
+#define QUIET_S 30
+#define GONE_S 180   /* no packet of the game from him for so long: he has left the lobby (loading a map takes less) */
+static int peer_slot(double t) {   /* mu held; a free place, -1 = everybody plays */
+    int o = -1; char t2[24];
+    for (int i = 0; i < MAXPEER; i++) { if (!peers[i].vip) return i; if (o < 0 || peer_quiet(&peers[i], t) > peer_quiet(&peers[o], t)) o = i; }
+    if (peer_quiet(&peers[o], t) < QUIET_S) return -1;
+    fprintf(stderr, "[p2p] no place left: peer %s, quiet for %.0f s, makes room\n", vip_text(peers[o].vip, t2, sizeof t2), peer_quiet(&peers[o], t));
+    peers[o].vip = 0; return o;
+}
 /* may this address join our virtual LAN? same network, or introduced (typed in / broker) - any port of that IP, since a
  * NAT may give the other side's carrier a different public port than STUN saw. Called with mu held. */
 static int ep_allowed(const struct sockaddr_in6 *a) {
@@ -491,6 +714,13 @@ static int ep_allowed(const struct sockaddr_in6 *a) {
     for (int i = 0; i < MAXPEER; i++) if (peers[i].vip && same_ip(&peers[i].ep, a)) return 1;
     return 0;
 }
+/* [private] may this player's game traffic pass? Only a host with a password says no: to everyone who didn't prove it
+ * (the same network's beacon and typed addresses connect without asking). Called with mu held. */
+static int peer_may_play(const Peer *q) {
+    if (!g_hosting || !W->g_pw[0]) return 1;
+    for (int k = 0; k < nmem; k++) if (mems[k].id == q->id) return 1;
+    return 0;
+}
 static void call_add(const struct sockaddr_in6 *a, double secs) {   /* mu held */
     double t = now_s();
     for (int k = 0; k < ncall; k++) if (same_ep(&calls[k].ep, a)) { if (calls[k].until < t + secs) calls[k].until = t + secs; return; }
@@ -498,8 +728,8 @@ static void call_add(const struct sockaddr_in6 *a, double secs) {   /* mu held *
     calls[ncall].ep = *a; calls[ncall].until = t + secs; ncall++;
 }
 static void calls_from_list(const char *list, double secs, const char *why) {   /* candidates from the broker: numeric only */
-    char t[80]; int n = 0;
-    while (list && *list && *list != ';') {
+    char t[80]; int n = 0;   /* at most 4: a player has 3, and a longer list would push out the calls to the others or make us send to whom a stranger likes */
+    while (list && *list && *list != ';' && n < 4) {
         while (*list == ',' || *list == ' ') list++;
         if (!*list || *list == ';') break;
         struct sockaddr_in6 a;
@@ -515,12 +745,16 @@ static void on_hello(const struct sockaddr_in6 *from, const uint8_t *p, size_t n
     uint64_t id = (uint64_t)rd32(p) << 32 | rd32(p + 4); uint32_t vip = rd32(p + 8), tok = rd32(p + 12);
     char t1[80], t2[24];
     if ((vip & VMASK) != VNET || vip == VBCAST || id == g_id) return;
-    if (vip == g_vip) {  if (W->said[1]++ < 5) fprintf(stderr, "[p2p] %s has OUR virtual address %s (id clash): delete [net] p2p_id on one PC\n", ep_text(from, t1, sizeof t1), vip_text(vip, t2, sizeof t2)); return; }
+    if (vip == g_vip) {  if (W->said[1]++ < 5) fprintf(stderr, "[p2p] %s has OUR virtual address %s (id clash): restart the game on one of them\n", ep_text(from, t1, sizeof t1), vip_text(vip, t2, sizeof t2)); return; }
     pthread_mutex_lock(&mu);
     if (!ep_allowed(from)) { pthread_mutex_unlock(&mu);  if (W->said[2]++ < 10) { fprintf(stderr, "[p2p] HELLO from %s ignored (not introduced)\n", ep_text(from, t1, sizeof t1)); fflush(stderr); } return; }
     int i = peer_by_vip(vip), fresh = 0, moved = 0;
     if (i >= 0 && peers[i].id != id) { pthread_mutex_unlock(&mu); fprintf(stderr, "[p2p] two players claim %s: ignoring %s\n", vip_text(vip, t2, sizeof t2), ep_text(from, t1, sizeof t1)); return; }
-    if (i < 0) { for (i = 0; i < MAXPEER && peers[i].vip; i++) {} if (i == MAXPEER) { pthread_mutex_unlock(&mu); return; } fresh = 1; memset(&peers[i], 0, sizeof peers[i]); }
+    /* a new player at the address of an old one: that game was restarted (new id every start). Without this the old entry
+     * took all its packets, the new one timed out after 60 s and calls to the address were skipped: no rejoin */
+    for (int k = 0, o; k < MAXPEER && (o = peer_by_ep(from)) >= 0 && peers[o].id != id; k++) {
+        fprintf(stderr, "[p2p] peer %s replaced (its game was restarted)\n", vip_text(peers[o].vip, t2, sizeof t2)); peers[o].vip = 0; }
+    if (i < 0) { i = peer_slot(now_s()); if (i < 0) { pthread_mutex_unlock(&mu); return; } fresh = 1; memset(&peers[i], 0, sizeof peers[i]); peers[i].born = now_s(); }
     Peer *q = &peers[i];
     if (fresh) q->ep = *from;
     else if (!same_ep(&q->ep, from)) {
@@ -540,7 +774,9 @@ static void on_data(const struct sockaddr_in6 *from, uint16_t sp, uint16_t dp, u
     pthread_mutex_lock(&mu);
     int i = peer_by_ep(from);
     if (i < 0) { pthread_mutex_unlock(&mu); return; }
-    Peer *q = &peers[i]; q->last_rx = now_s(); q->rx_n++; q->rx_b += n; if (n > q->rx_max) q->rx_max = (uint32_t)n; q->rx_port_n[port_class(dp)]++;
+    if (!peer_may_play(&peers[i])) { pthread_mutex_unlock(&mu); char t2[24]; if (W->said[7]++ < 5) { fprintf(stderr, "[net] private game: packets from %s ignored (no password given)\n", vip_text(peers[i].vip, t2, sizeof t2)); fflush(stderr); } return; }
+    if (!own_port(dp)) { pthread_mutex_unlock(&mu); char t2[24]; if (W->said[9]++ < 5) { fprintf(stderr, "[net] packets from %s to port %u ignored: not a port of the game\n", vip_text(peers[i].vip, t2, sizeof t2), dp); fflush(stderr); } return; }
+    Peer *q = &peers[i]; q->last_rx = now_s(); if (dp == 3074 || sp == 3074) q->game_t = q->last_rx; q->rx_n++; q->rx_b += n; if (n > q->rx_max) q->rx_max = (uint32_t)n; q->rx_port_n[port_class(dp)]++;
     Proxy *x = proxy_for(i, sp);
     nsock_t s = x ? x->s : NS_BAD;
     pthread_mutex_unlock(&mu);
@@ -765,7 +1001,7 @@ static void cand_text(char *b, size_t n) {
 /* ---------------------------------------------------------------------------------------------------------------------
  * MQTT 3.1.1 (plain TCP, QoS 0): one thread per broker */
 static int wait_rd(nsock_t s, int ms) {
-#ifdef WZM_CMODULE
+#if defined WZM_CMODULE || !defined _WIN32   /* Linux: select() cannot take a socket number from 1024 on (the file limit is raised, shims_io.c) */
     struct pollfd p; p.fd = s; p.events = POLLIN; p.revents = 0;
     int k = poll(&p, 1, ms); return k < 0 ? -1 : k > 0;
 #else
@@ -796,7 +1032,7 @@ static int mq_send(Broker *b, int type, const uint8_t *body, size_t n) {
     return ok;
 }
 static int mq_publish(Broker *b, const char *topic, const char *msg, int retain) {
-    uint8_t p[1024]; size_t tl = strlen(topic), ml = strlen(msg); if (tl + ml + 2 > sizeof p) return 0;
+    uint8_t p[2800]; size_t tl = strlen(topic), ml = strlen(msg); if (tl + ml + 2 > sizeof p) return 0;
     size_t o = put_str(p, topic, tl); memcpy(p + o, msg, ml); o += ml;
     return mq_send(b, 0x30 | (retain ? 1 : 0), p, o);
 }
@@ -804,7 +1040,7 @@ static int pub_all(const char *topic, const char *msg, int retain) {
     int n = 0; for (int k = 0; k < nbroker; k++) if (brokers[k].up && mq_publish(&brokers[k], topic, msg, retain)) n++;
     return n;
 }
-static void on_mqtt(const char *topic, const char *msg);
+static void on_mqtt(const char *topic, const char *msg, int live);
 static nsock_t tcp_connect(const char *host, int port) {
     char ps[8]; snprintf(ps, sizeof ps, "%d", port);
     struct addrinfo hints, *ai = NULL, *a; memset(&hints, 0, sizeof hints); hints.ai_socktype = SOCK_STREAM;
@@ -853,14 +1089,18 @@ static void *broker_main(void *arg) {
                 uint8_t h; if (!recv_exact(s, &h, 1, 5000)) break;
                 size_t len = 0, mul = 1; uint8_t d; int k = 0;
                 do { if (!recv_exact(s, &d, 1, 5000) || k++ > 3) goto drop; len += (d & 127) * mul; mul *= 128; } while (d & 128);
-                if (len > sizeof body - 1) goto drop;
+                if (len > sizeof body - 1) {   /* [skip] longer than any message of ours: read past it. Ending the connection here let one message that
+                                                * a stranger had the broker keep under games/ take the game list from everybody, again at every new connection */
+                    while (len) { size_t c = len < sizeof body ? len : sizeof body; if (!recv_exact(s, body, c, 10000)) goto drop; len -= c; }
+                    last_rx = now_s(); continue;
+                }
                 if (len && !recv_exact(s, body, len, 10000)) break;
                 last_rx = now_s();
                 if ((h & 0xf0) == 0x30 && len >= 2) {
                     size_t tl = rd16(body); if (tl + 2 > len) continue;
                     size_t po = 2 + tl + (((h >> 1) & 3) ? 2 : 0); if (po > len) continue;
                     char topic[128]; if (tl >= sizeof topic) continue; memcpy(topic, body + 2, tl); topic[tl] = 0;
-                    body[len] = 0; on_mqtt(topic, (const char *)body + po);
+                    body[len] = 0; on_mqtt(topic, (const char *)body + po, !(h & 1));
                 }
             }
         drop:
@@ -892,69 +1132,140 @@ static void clean(char *dst, size_t n, const char *s) {   /* menu text: printabl
     size_t o = 0; for (; s && *s && o + 1 < n; s++) { unsigned char c = (unsigned char)*s; if (c >= 32 && c < 127 && c != '\'' && c != '"' && c != '\\' && c != '|') dst[o++] = (char)c; }
     dst[o] = 0;
 }
-static void send_inbox(uint64_t to, const char *fmt_body) {
-    char topic[80], msg[900], mid[12];
+/* [private] the box key of another player, worked out once (some ms on a phone) */
+static int box_key(uint64_t id, const cu8 *pub, cu8 *k) {
+    pthread_mutex_lock(&mu);
+    for (int i = 0; i < 32; i++) if (W->bk[i].id == id) { memcpy(k, W->bk[i].k, 32); pthread_mutex_unlock(&mu); return 1; }
+    pthread_mutex_unlock(&mu);
+    if (!c_shared(k, pub, W->g_sec)) return 0;
+    pthread_mutex_lock(&mu);
+    int i = W->nbk++ & 31; W->bk[i].id = id; memcpy(W->bk[i].k, k, 32);
+    pthread_mutex_unlock(&mu);
+    return 1;
+}
+#define INBOX_MAX 1200   /* a message before encryption */
+static void send_inbox(uint64_t to, const cu8 *pub, const char *fmt_body) {
+    char topic[80], msg[INBOX_MAX], out[2 * (INBOX_MAX + 40) + 120], mid[12]; uint8_t box[24 + 16 + INBOX_MAX], k[32];
     snprintf(topic, sizeof topic, TOPIC "in/%016llx", (unsigned long long)to);
     snprintf(mid, sizeof mid, "%08x", (unsigned)rnd64());
-    snprintf(msg, sizeof msg, "{\"v\":1,\"from\":\"%016llx\",\"m\":\"%s\",%s}", (unsigned long long)g_id, mid, fmt_body);
-    int n = pub_all(topic, msg, 0);
+    int l = snprintf(msg, sizeof msg, "{\"v\":2,\"to\":\"%016llx\",\"m\":\"%s\",%s}", (unsigned long long)to, mid, fmt_body);
+    if (l < 0 || (size_t)l >= sizeof msg) { fprintf(stderr, "[net] message too long (%d): not sent\n", l); fflush(stderr); return; }
+    if (!box_key(to, pub, k) || !rnd_bytes(box, 24)) { fprintf(stderr, "[net] message to %016llx could not be encrypted: not sent\n", (unsigned long long)to); fflush(stderr); return; }
+    c_seal(box + 24, (const cu8 *)msg, (size_t)l, box, k);
+    size_t o = (size_t)snprintf(out, sizeof out, "{\"v\":2,\"k\":\""); c_hex(out + o, W->g_pub, 32); o += 64;
+    o += (size_t)snprintf(out + o, sizeof out - o, "\",\"x\":\""); c_hex(out + o, box, 24 + 16 + (size_t)l); o += 2 * (40 + (size_t)l);
+    snprintf(out + o, sizeof out - o, "\"}");
+    int n = pub_all(topic, out, 0);
     if (!n) { fprintf(stderr, "[net] no broker reachable: message to %016llx not sent\n", (unsigned long long)to); fflush(stderr); }
 }
-static void on_game(uint64_t id, const char *msg) {
+/* an inbox message: the sender's key (their id is its hash) and the JSON inside; 0 = not for us, damaged or not encrypted */
+static uint64_t open_inbox(const char *in, char *msg, size_t cap, cu8 *pub) {
+    const char *k = strstr(in, "\"k\":\""), *x = strstr(in, "\"x\":\""); uint8_t box[24 + 16 + INBOX_MAX], key[32]; char to[20];
+    if (js_num(in, "v", 0) != 2 || !k || !x || !c_unhex(pub, k + 5, 32)) return 0;
+    x += 5; size_t n = strcspn(x, "\""); if (n % 2 || n / 2 < 24 + 16 || n / 2 > sizeof box || n / 2 - 40 >= cap || !c_unhex(box, x, n / 2)) return 0;
+    uint64_t id = c_key_id(pub); n = n / 2 - 24;
+    if (id == g_id || !box_key(id, pub, key) || !c_open((cu8 *)msg, box + 24, n, box, key)) return 0;
+    msg[n - 16] = 0;
+    js_str(msg, "to", to, sizeof to);   /* our own message sent back to us says somebody else */
+    return hex_id(to) == g_id ? id : 0;
+}
+/* [clock] live: the broker passes this on the moment the host sent it (retain flag 0), so it is fresh whatever the clocks say. Only what
+ * the broker had kept is judged by its time. Before, a player or host whose PC clock was more than 2 minutes off (no time sync, Windows and
+ * Linux on one PC) saw no games, or was seen by nobody, without any message. Now the game shows up with its next message, within 20 s. */
+static void on_game(uint64_t id, const char *msg, int live) {
     if (id == g_id) return;
+    cu8 pub[32]; const char *ks = strstr(msg, "\"k\":\"");
+    if (*msg && (!ks || !c_unhex(pub, ks + 5, 32) || c_key_id(pub) != id)) return;   /* [private] not this player's key */
     pthread_mutex_lock(&mu);
     int i = -1, fr = -1; for (int k = 0; k < MAXGAME; k++) { if (games[k].id == id) i = k; if (!games[k].id && fr < 0) fr = k; }
     if (!*msg) { if (i >= 0) games[i].id = 0; pthread_mutex_unlock(&mu); return; }
     long long ts = js_num(msg, "ts", 0), age = (long long)time(NULL) - ts;
-    if (js_num(msg, "v", 0) != 1 || age > 120 || age < -600) { if (i >= 0) games[i].id = 0; pthread_mutex_unlock(&mu); return; }
+    int old = age > 120 || age < -600;
+    if (js_num(msg, "v", 0) != 2 || (old && !live)) { if (i >= 0 && now_s() - games[i].seen > 70) games[i].id = 0; pthread_mutex_unlock(&mu); return; }   /* (seen live a moment ago, this is the other broker's copy) */
+    if (old && W->said[8]++ < 3) { fprintf(stderr, "[net] game list: our clock and a host's are %lld s apart\n", age); fflush(stderr); }
     if (i < 0) i = fr;
     if (i < 0) { double o = 1e30; for (int k = 0; k < MAXGAME; k++) if (games[k].seen < o) { o = games[k].seen; i = k; } }
-    Game *g = &games[i]; char tmp[48];
+    Game *g = &games[i]; char tmp[48]; if (g->id != id) g->ping_t = g->ask_t = 0;   /* not the ping of the game that had this place before */
     js_str(msg, "name", tmp, sizeof tmp); clean(g->name, sizeof g->name, tmp);
     js_str(msg, "mode", tmp, sizeof tmp); clean(g->mode, sizeof g->mode, tmp);
     js_str(msg, "map", tmp, sizeof tmp); clean(g->map, sizeof g->map, tmp);
     js_str(msg, "st", tmp, sizeof tmp); clean(g->st, sizeof g->st, tmp);
+    js_str(msg, "sec", tmp, sizeof tmp); clean(g->sec, sizeof g->sec, tmp);   /* [section] wz / mp / dmz */
     g->n = (int)js_num(msg, "n", 1); g->max = (int)js_num(msg, "max", 12);
     if (g->n < 0 || g->n > 99) g->n = 1;
     if (g->max < 1 || g->max > 99) g->max = 12;
+    g->pw = js_num(msg, "pw", 0) != 0; memcpy(g->pub, pub, 32);
+    g->im = js_num(msg, "im", 0) != 0;   /* [inmatch] (0 from an older host) */
     g->id = id; g->seen = now_s();
     pthread_mutex_unlock(&mu);
 }
-static void mem_add(uint64_t id, const char *c) {   /* mu held */
+static void mem_del(int i) { memmove(mems + i, mems + i + 1, sizeof mems[0] * (size_t)(nmem - 1 - i)); nmem--; }   /* mu held */
+static void mem_add(uint64_t id, const cu8 *pub, const char *c) {   /* mu held */
     int i = -1; for (int k = 0; k < nmem; k++) if (mems[k].id == id) i = k;
-    if (i < 0) { if (nmem == MAXMEM) { memmove(mems, mems + 1, sizeof mems[0] * (MAXMEM - 1)); nmem--; } i = nmem++; }
-    mems[i].id = id; clean(mems[i].c, sizeof mems[i].c, c);
+    if (i < 0) {
+        if (nmem == MAXMEM) { int o = 0; double t = now_s(), most = -1;   /* one who is gone, else the one who has not played with us for the longest: with a password only members may play */
+            for (int k = 0; k < nmem; k++) { int p = peer_by_vip(vip_of(mems[k].id)); double q = p < 0 ? 1e30 : peer_quiet(&peers[p], t); if (q > most) { most = q; o = k; } } mem_del(o); }
+        i = nmem++; }
+    mems[i].id = id; memcpy(mems[i].pub, pub, 32); clean(mems[i].c, sizeof mems[i].c, c);
 }
-static void on_inbox(const char *msg) {
-    char t[12], from[20], m[12], c[240], why[64];
-    js_str(msg, "t", t, sizeof t); js_str(msg, "from", from, sizeof from); js_str(msg, "m", m, sizeof m);
-    uint64_t fid = hex_id(from);
-    if (!fid || fid == g_id || js_num(msg, "v", 0) != 1) return;
+/* [private] the proof of the password in a join message: 1 = right, 0 = wrong, -1 = too many wrong ones this minute */
+static int pw_check(const char *msg, const cu8 *pub) {
+    char hx[40], pw[16]; cu8 got[16], want[16], key[32]; int ready; double t = now_s();
     pthread_mutex_lock(&mu);
-    for (int k = 0; k < nseen_m; k++) if (!strcmp(seen_m[k], m)) { pthread_mutex_unlock(&mu); return; }   /* the same message from the 2nd broker */
-    snprintf(seen_m[nseen_m % 64], sizeof seen_m[0], "%s", m); if (++nseen_m >= 64) nseen_m = 0;
+    if (t - W->pw_win > 60) { W->pw_win = t; W->pw_bad = 0; }
+    int many = W->pw_bad >= 10; ready = W->g_pwkey_ok; memcpy(key, W->g_pwkey, 32); memcpy(pw, W->g_pw, sizeof pw);
+    pthread_mutex_unlock(&mu);
+    if (!pw[0]) return 1;
+    if (many) return -1;
+    if (!ready) {
+        c_pw_key(key, pw, W->g_pub);
+        pthread_mutex_lock(&mu); if (!strcmp(pw, W->g_pw)) { memcpy(W->g_pwkey, key, 32); W->g_pwkey_ok = 1; } pthread_mutex_unlock(&mu);
+    }
+    c_pw_proof(want, key, pub, W->g_pub);
+    js_str(msg, "pw", hx, sizeof hx);
+    if (strlen(hx) == 32 && c_unhex(got, hx, 16) && c_ver(got, want, 16)) return 1;
+    pthread_mutex_lock(&mu); W->pw_bad++; pthread_mutex_unlock(&mu);
+    return 0;
+}
+static void on_inbox(const char *sealed) {
+    char msg[INBOX_MAX + 8], t[12], from[20], m[12], c[240], why[64]; cu8 pub[32];
+    uint64_t fid = open_inbox(sealed, msg, sizeof msg, pub);
+    if (!fid) return;
+    snprintf(from, sizeof from, "%016llx", (unsigned long long)fid);
+    js_str(msg, "t", t, sizeof t); js_str(msg, "m", m, sizeof m);
+    pthread_mutex_lock(&mu);
+    for (int k = 0; k < 64; k++) if (seen_m[k][0] && !strcmp(seen_m[k], m)) { pthread_mutex_unlock(&mu); return; }   /* the same message from the 2nd broker */
+    snprintf(seen_m[nseen_m], sizeof seen_m[0], "%s", m); nseen_m = (nseen_m + 1) % 64;
     pthread_mutex_unlock(&mu);
     js_str(msg, "c", c, sizeof c);
     if (!strcmp(t, "join")) {
         char name[24]; js_str(msg, "name", why, sizeof why); clean(name, sizeof name, why);
-        if (!g_hosting) { send_inbox(fid, "\"t\":\"nope\",\"why\":\"not hosting any more\""); return; }
+        if (!g_hosting) { send_inbox(fid, pub, "\"t\":\"nope\",\"why\":\"not hosting any more\""); return; }
+        int pwok = pw_check(msg, pub);
+        if (pwok <= 0) {   /* no address of ours goes out */
+            fprintf(stderr, "[net] %s (%s) wants to join: %s\n", name, from, pwok ? "too many wrong passwords, refused for a minute" : "wrong password, refused"); fflush(stderr);
+            send_inbox(fid, pub, pwok ? "\"t\":\"nope\",\"why\":\"too many wrong passwords, wait a minute\",\"pw\":1" : "\"t\":\"nope\",\"why\":\"wrong password\",\"pw\":1"); return; }
         fprintf(stderr, "[net] %s (%s) wants to join: punching\n", name, from); fflush(stderr);
         calls_from_list(c, PUNCH_S, "join");
         char mine[240], memb[700], body[1000]; cand_text(mine, sizeof mine);
         size_t o = 0; memb[0] = 0;
         pthread_mutex_lock(&mu);
-        uint64_t others[MAXMEM]; char oc[MAXMEM][240]; int no = 0;
-        for (int k = 0; k < nmem; k++) if (mems[k].id != fid && peer_by_vip(vip_of(mems[k].id)) >= 0) {   /* members still connected */
+        uint64_t others[MAXMEM]; cu8 op[MAXMEM][32]; int no = 0;
+        char rest[MAXMEM][sizeof mems[0].c]; uint64_t rid[MAXMEM]; int nrest = 0;   /* those who no longer fit into the welcome */
+        double tq = now_s();
+        for (int k = 0, p; k < nmem; k++) if (mems[k].id != fid && mems[k].c[0] && (p = peer_by_vip(vip_of(mems[k].id))) >= 0 && peer_quiet(&peers[p], tq) < GONE_S) {   /* members still connected, and still with us ([fullpeers]) */
             int w = snprintf(memb + o, sizeof memb - o, "%s%016llx=%s", o ? ";" : "", (unsigned long long)mems[k].id, mems[k].c);
             if (w > 0 && (size_t)w < sizeof memb - o) o += (size_t)w;
-            others[no] = mems[k].id; snprintf(oc[no], sizeof oc[0], "%s", mems[k].c); no++;
+            else { memb[o] = 0; rid[nrest] = mems[k].id; snprintf(rest[nrest++], sizeof rest[0], "%s", mems[k].c); }   /* not half an address */
+            others[no] = mems[k].id; memcpy(op[no], mems[k].pub, 32); no++;
         }
-        mem_add(fid, c);
+        mem_add(fid, pub, c);
         pthread_mutex_unlock(&mu);
         snprintf(body, sizeof body, "\"t\":\"welcome\",\"c\":\"%s\",\"mem\":\"%s\"", mine, memb);
         fprintf(stderr, "[net] join: our addresses for %s: %s\n", name, mine); fflush(stderr);
-        send_inbox(fid, body);
-        for (int k = 0; k < no; k++) { snprintf(body, sizeof body, "\"t\":\"member\",\"who\":\"%s\",\"c\":\"%s\"", from, c); send_inbox(others[k], body); }
+        send_inbox(fid, pub, body);
+        for (int k = 0; k < nrest; k++) { snprintf(body, sizeof body, "\"t\":\"member\",\"who\":\"%016llx\",\"c\":\"%s\"", (unsigned long long)rid[k], rest[k]); send_inbox(fid, pub, body); }   /* one message each; every version understands it */
+        for (int k = 0; k < no; k++) { snprintf(body, sizeof body, "\"t\":\"member\",\"who\":\"%s\",\"c\":\"%s\"", from, c); send_inbox(others[k], op[k], body); }
     } else if (fid == g_join_id && (!strcmp(t, "welcome") || !strcmp(t, "member"))) {
         if (!strcmp(t, "welcome")) {
             if (g_join_st == J_IDLE || g_join_st == J_FAIL) return;
@@ -967,33 +1278,42 @@ static void on_inbox(const char *msg) {
             for (char *p = mem; *p; ) { char *eq = strchr(p, '='); if (!eq) break; calls_from_list(eq + 1, PUNCH_S, "member"); p = strchr(eq, ';'); if (!p) break; p++; }
         } else calls_from_list(c, PUNCH_S, "member");
     } else if (!strcmp(t, "ping")) {   /* [ping] a player looking at the game list: swap addresses, both sides probe for 4 s */
-        if (!g_hosting) return;
+        if (!g_hosting || W->g_pw[0]) return;   /* [private] a game with a password tells nobody its address */
         { double tn = now_s(); if (tn - W->ping_win > 10) { W->ping_win = tn; W->ping_n = 0; } if (++W->ping_n > 12) return; }   /* at most 12 per 10 s */
         probes_from_list(c, 0, 4);
         char mine[240], body[300]; cand_text(mine, sizeof mine);
         snprintf(body, sizeof body, "\"t\":\"pong\",\"c\":\"%s\"", mine);
-        send_inbox(fid, body);
+        send_inbox(fid, pub, body);
     } else if (!strcmp(t, "pong")) {   /* [ping] a listed game answered with its addresses */
         pthread_mutex_lock(&mu); int known = 0; for (int k = 0; k < MAXGAME; k++) known |= games[k].id == fid; pthread_mutex_unlock(&mu);
         if (known) probes_from_list(c, fid, 4);
     } else if (fid == g_join_id && !strcmp(t, "nope") && g_join_st == J_ASK) {
         js_str(msg, "why", why, sizeof why);
-        g_join_st = J_FAIL; snprintf(g_join_msg, sizeof g_join_msg, "THE HOST SAID NO: %s", why);
+        for (char *q = why; *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32;
+        snprintf(W->g_join_why, sizeof W->g_join_why, "%s", js_num(msg, "pw", 0) ? "pw" : "");
+        pthread_mutex_lock(&mu); snprintf(g_join_msg, sizeof g_join_msg, "THE HOST SAID NO: %s", why); g_join_st = J_FAIL; pthread_mutex_unlock(&mu);
         fprintf(stderr, "[net] join refused: %s\n", why); fflush(stderr);
     }
 }
-static void on_mqtt(const char *topic, const char *msg) {
-    if (strncmp(topic, TOPIC, strlen(TOPIC))) return;
-    const char *r = topic + strlen(TOPIC);
-    if (!strncmp(r, "games/", 6)) { uint64_t id = hex_id(r + 6); if (id) on_game(id, msg); }
+static void on_mqtt(const char *topic, const char *msg, int live) {
+    size_t tl = strlen(TOPIC); if (strncmp(topic, TOPIC, tl)) return;
+    const char *r = topic + tl;
+    if (!strncmp(r, "games/", 6)) { uint64_t id = hex_id(r + 6); if (id) on_game(id, msg, live); }
     else if (!strncmp(r, "in/", 3) && hex_id(r + 3) == g_id) on_inbox(msg);
 }
 static void send_join(void) {
-    char mine[240], body[400]; cand_text(mine, sizeof mine);
-    snprintf(body, sizeof body, "\"t\":\"join\",\"name\":\"%s\",\"c\":\"%s\"", g_name, mine);
+    char mine[240], body[440], pw[16]; cu8 pub[32], key[32], pr[16];
+    pthread_mutex_lock(&mu); uint64_t to = g_join_id; memcpy(pub, W->g_join_pub, 32); memcpy(pw, W->g_join_pw, sizeof pw); pthread_mutex_unlock(&mu);
+    char proof[40]; pthread_mutex_lock(&mu); memcpy(proof, W->g_join_proof, sizeof proof); pthread_mutex_unlock(&mu);
+    if (pw[0] && !proof[0]) {   /* [private] takes a moment on a phone: kept only if it is still the same game and password, or the next join would go out with this one's proof */
+        c_pw_key(key, pw, pub); c_pw_proof(pr, key, W->g_pub, pub); c_hex(proof, pr, 16);
+        pthread_mutex_lock(&mu); int same = g_join_id == to && !memcmp(pw, W->g_join_pw, sizeof pw); if (same) memcpy(W->g_join_proof, proof, sizeof proof); pthread_mutex_unlock(&mu);
+        if (!same) return; }
+    cand_text(mine, sizeof mine);
+    snprintf(body, sizeof body, "\"t\":\"join\",\"name\":\"%s\",\"c\":\"%s\",\"pw\":\"%s\"", g_name, mine, pw[0] ? proof : "");
     {  if (W->said[4]++ < 10) { fprintf(stderr, "[net] join: our addresses for the host: %s\n", mine); fflush(stderr); } }
-    send_inbox(g_join_id, body);
-    g_join_sent = now_s();
+    send_inbox(to, pub, body);
+    pthread_mutex_lock(&mu); if (g_join_id == to) g_join_sent = now_s(); pthread_mutex_unlock(&mu);   /* (another game picked meanwhile: that one is asked at once) */
 }
 /* address finding, the host's list entry, the join steps */
 static void *net_main(void *arg) {
@@ -1009,24 +1329,30 @@ static void *net_main(void *arg) {
             if (g_ad_gone) { g_ad_gone = 0; char topic[80]; snprintf(topic, sizeof topic, TOPIC "games/%016llx", (unsigned long long)g_id); pub_all(topic, "", 1);
                 fprintf(stderr, "[net] game list: our game removed\n"); fflush(stderr); }
             if (g_hosting && (g_ad_dirty || t - last_ad > 20)) {
-                char topic[80], msg[400], ad[160], mode[24], map[32], st[8]; int n = 1, max = 12;
+                char topic[80], msg[520], kh[68], ad[160], mode[24], map[32], st[8], sec[4]; int n = 1, max = 12;
                 pthread_mutex_lock(&mu); snprintf(ad, sizeof ad, "%s", g_ad); pthread_mutex_unlock(&mu);
-                mode[0] = map[0] = st[0] = 0;
-                { char f[5][40] = {{0}}; int k = 0; for (char *p = ad; k < 5; k++) { size_t l = strcspn(p, "|"); if (l >= 40) l = 39; memcpy(f[k], p, l); f[k][l] = 0; p += strcspn(p, "|"); if (*p) p++; else { k++; break; } }
-                  clean(mode, sizeof mode, f[0]); clean(map, sizeof map, f[1]); n = atoi(f[2]) > 0 ? atoi(f[2]) : 1; max = atoi(f[3]) > 0 ? atoi(f[3]) : 12; clean(st, sizeof st, f[4][0] ? f[4] : "lobby"); }
+                mode[0] = map[0] = st[0] = sec[0] = 0;
+                { char f[6][40] = {{0}}; int k = 0; for (char *p = ad; k < 6; k++) { size_t l = strcspn(p, "|"); if (l >= 40) l = 39; memcpy(f[k], p, l); f[k][l] = 0; p += strcspn(p, "|"); if (*p) p++; else { k++; break; } }
+                  clean(mode, sizeof mode, f[0]); clean(map, sizeof map, f[1]); n = atoi(f[2]) > 0 ? atoi(f[2]) : 1; max = atoi(f[3]) > 0 ? atoi(f[3]) : 12; clean(st, sizeof st, f[4][0] ? f[4] : "lobby"); clean(sec, sizeof sec, f[5]); }
+                /* [inmatch] [netchange] in a match the menu script has a new Lua state that does not know it hosts: the
+                 * entry kept saying "lobby". Now "im":1 says it, and "st" stays "lobby": a version before this one lets nobody join a
+                 * game whose st is not "lobby", and a join request while the host is in a match is handled as before this change (the entry said "lobby" then too). Older
+                 * versions ignore "im". */
+                int im = W->g_im || !strcmp(st, "match"); snprintf(st, sizeof st, "lobby");
                 snprintf(topic, sizeof topic, TOPIC "games/%016llx", (unsigned long long)g_id);
-                snprintf(msg, sizeof msg, "{\"v\":1,\"name\":\"%s\",\"mode\":\"%s\",\"map\":\"%s\",\"n\":%d,\"max\":%d,\"st\":\"%s\",\"ts\":%lld}", g_name, mode, map, n, max, st, (long long)time(NULL));
-                if (pub_all(topic, msg, 1)) { if (g_ad_dirty) {  if (W->said[5]++ < 20) { fprintf(stderr, "[net] game list: our game listed (%s %s, %d/%d, %s)\n", mode, map, n, max, st); fflush(stderr); } } g_ad_dirty = 0; last_ad = t; }
+                c_hex(kh, W->g_pub, 32);
+                snprintf(msg, sizeof msg, "{\"v\":2,\"name\":\"%s\",\"mode\":\"%s\",\"map\":\"%s\",\"n\":%d,\"max\":%d,\"st\":\"%s\",\"im\":%d,\"sec\":\"%s\",\"ts\":%lld,\"pw\":%d,\"k\":\"%s\"}", g_name, mode, map, n, max, st, im, sec, (long long)time(NULL), W->g_pw[0] != 0, kh);
+                if (pub_all(topic, msg, 1)) { if (g_ad_dirty) {  if (W->said[5]++ < 20) { fprintf(stderr, "[net] game list: our game listed (%s %s, %d/%d, %s%s%s%s%s)\n", mode, map, n, max, st, im ? " (in a match)" : "", sec[0] ? ", side " : "", sec, W->g_pw[0] ? ", with a password" : ""); fflush(stderr); } } g_ad_dirty = 0; last_ad = t; }
             }
         }
         if (up && t < W->g_ping_until) {   /* [ping] the list is open: ask each listed game for its addresses, every 15 s */
-            uint64_t ask[24]; int na = 0;
+            uint64_t ask[24]; cu8 ap[24][32]; int na = 0;
             pthread_mutex_lock(&mu);
             for (int k = 0; k < MAXGAME && na < 24; k++) { Game *g = &games[k];
-                if (g->id && t - g->seen <= 70 && t - g->ask_t >= 15) { g->ask_t = t; ask[na++] = g->id; } }
+                if (g->id && !g->pw && t - g->seen <= 70 && t - g->ask_t >= 15) { g->ask_t = t; memcpy(ap[na], g->pub, 32); ask[na++] = g->id; } }
             pthread_mutex_unlock(&mu);
             if (na) { char mine[240], body[300]; cand_text(mine, sizeof mine); snprintf(body, sizeof body, "\"t\":\"ping\",\"c\":\"%s\"", mine);
-                for (int k = 0; k < na; k++) send_inbox(ask[k], body); }
+                for (int k = 0; k < na; k++) send_inbox(ask[k], ap[k], body); }
         }
         pthread_mutex_lock(&mu); int jst = g_join_st; double jt = g_join_t; pthread_mutex_unlock(&mu);
         if (jst == J_ASK) {
@@ -1035,7 +1361,7 @@ static void *net_main(void *arg) {
         }
         if (g_join_st == J_PUNCH || g_join_st == J_ASK) {
             pthread_mutex_lock(&mu); int i = peer_by_vip(vip_of(g_join_id)); int rk = i >= 0 ? ep_rank(&peers[i].ep) : -1; pthread_mutex_unlock(&mu);
-            if (i >= 0) { g_join_st = J_OK; snprintf(g_join_msg, sizeof g_join_msg, "CONNECTED (%s).", rk == 0 ? "SAME NETWORK" : rk == 1 ? "IPV6" : "IPV4");
+            if (i >= 0 && (jst == J_PUNCH || !W->g_join_priv)) { g_join_st = J_OK;   /* (a game with a password: not before the host's yes) */ snprintf(g_join_msg, sizeof g_join_msg, "CONNECTED (%s).", rk == 0 ? "SAME NETWORK" : rk == 1 ? "IPV6" : "IPV4");
                 fprintf(stderr, "[net] join: connected to the host\n"); fflush(stderr); }
             else if (jst == J_PUNCH && g_join_st == J_PUNCH && t - jt > PUNCH_S) { g_join_st = J_FAIL;
                 snprintf(g_join_msg, sizeof g_join_msg, "CANNOT REACH THE HOST (STRICT NAT). THE HOST CAN FORWARD UDP %d.", g_port);
@@ -1056,9 +1382,9 @@ static void init_once(void) {
 #endif
     const char *pp = getenv("WZM_P2P_PORT"); if (!pp || !*pp) pp = rt_setting("net", "p2p_port", NULL);
     if (pp && atoi(pp) > 0 && atoi(pp) < 65535) g_port = atoi(pp);
-    const char *ids = rt_setting("net", "p2p_id", NULL);
-    g_id = ids && *ids ? strtoull(ids, NULL, 16) : 0;
-    if (!g_id) { char b[24]; g_id = rnd64(); snprintf(b, sizeof b, "%016llx", (unsigned long long)g_id); rt_setting_set("net", "p2p_id", b); rt_settings_save(); }
+    /* [private] a new key at every start: nothing to steal from a settings file or a log, old messages stay closed */
+    if (!rnd_bytes(W->g_sec, 32) || !c_x25519(W->g_pub, W->g_sec, NULL)) { fprintf(stderr, "[p2p] no secure random numbers: online play off\n"); g_on = 0; return; }
+    g_id = c_key_id(W->g_pub);
     g_vip = vip_of(g_id); g_token = (uint32_t)rnd64() | 1;
     clean(g_name, sizeof g_name, rt_setting("game", "player_name", "")); if (!g_name[0]) snprintf(g_name, sizeof g_name, "PLAYER");
     g_car = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
@@ -1118,9 +1444,9 @@ int wzmnet_route(uint32_t dst, uint16_t dport, uint16_t sport, const void *buf, 
     if (!bcast && (dst & VMASK) != VNET) return 0;
     if (dst == g_vip) return 0;      /* to ourselves: the game's own path (loopback is not involved) */
     struct sockaddr_in6 to[MAXPEER]; uint32_t tok[MAXPEER]; int nt = 0;
-    pthread_mutex_lock(&mu);
+    pthread_mutex_lock(&mu); own_port_add(sport);
     for (int i = 0; i < MAXPEER; i++) { Peer *q = &peers[i];
-        if (!q->vip || (!bcast && q->vip != dst)) continue;
+        if (!q->vip || (!bcast && q->vip != dst) || !peer_may_play(q)) continue;
         to[nt] = q->ep; tok[nt++] = q->token;
         q->tx_n++; q->tx_b += n; if (n > q->tx_max) q->tx_max = (uint32_t)n; q->tx_port_n[bcast ? 3 : port_class(dport)]++; q->last_tx = now_s(); }
     pthread_mutex_unlock(&mu);
@@ -1138,6 +1464,11 @@ int wzmnet_map_src(uint32_t *ip, uint16_t *port) {
     return hit;
 }
 
+static int pw_clean(char *out16, const char *s) {   /* [private] a password: up to 12 of A-Z 0-9 (small letters count as big ones); returns its length */
+    int o = 0; memset(out16, 0, 16);
+    for (; *s && o < 12; s++) { char c = *s >= 'a' && *s <= 'z' ? (char)(*s - 32) : *s; if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out16[o++] = c; }
+    return o;
+}
 /* lab commands from the ONLINE page (lan:net_...) */
 void wzmnet_cmd(const char *cmd) {
     if (!strncmp(cmd, "net_p2p=", 8)) {   /* the INTERNET switch: used from the next start (bdNet reads its addresses at start) */
@@ -1154,24 +1485,48 @@ void wzmnet_cmd(const char *cmd) {
         if (!g_hosting || strcmp(g_ad, v)) { snprintf(g_ad, sizeof g_ad, "%s", v); g_ad_dirty = 1; }
         g_hosting = 1; g_ad_gone = 0;
         pthread_mutex_unlock(&mu);
-    } else if (!strncmp(cmd, "net_join=", 9)) {
-        uint64_t id = hex_id(cmd + 9);
-        if (!id || id == g_id) { g_join_st = J_FAIL; snprintf(g_join_msg, sizeof g_join_msg, "THAT GAME IS NOT IN THE LIST."); return; }
-        pthread_mutex_lock(&mu);   /* the time before the state: net_main must not see "asking" with the old time (it failed the join at once) */
-        g_join_t = now_s(); g_join_sent = 0; g_join_id = id; snprintf(g_join_msg, sizeof g_join_msg, "ASKING THE HOST..."); g_join_st = J_ASK;
+    } else if (!strncmp(cmd, "net_pw=", 7)) {   /* [private] the password of our hosted game, empty = anyone may join */
+        char pw[16]; int l = pw_clean(pw, cmd + 7);
+        if (l && l < 4) { fprintf(stderr, "[net] password too short: not changed\n"); fflush(stderr); return; }
+        pthread_mutex_lock(&mu);
+        if (strcmp(pw, W->g_pw)) {
+            double t = now_s();
+            if (pw[0] && g_hosting) {   /* who is in the lobby stays, everybody else needs the new password */
+                static const cu8 nokey[32] = {0};
+                for (int k = nmem - 1; k >= 0; k--) if (peer_by_vip(vip_of(mems[k].id)) < 0) mem_del(k);
+                for (int i = 0; i < MAXPEER; i++) if (peers[i].vip && peers[i].game_t > 0 && t - peers[i].game_t < 15) {
+                    int have = 0; for (int k = 0; k < nmem; k++) have |= mems[k].id == peers[i].id;
+                    if (!have) mem_add(peers[i].id, nokey, ""); }
+            }
+            memcpy(W->g_pw, pw, sizeof pw); W->g_pwkey_ok = 0; W->pw_bad = 0; g_ad_dirty = 1;
+        }
         pthread_mutex_unlock(&mu);
-        fprintf(stderr, "[net] join %016llx (%s): asking the host\n", (unsigned long long)id, cmd + 9); fflush(stderr);
-        int up = 0; for (int k = 0; k < nbroker; k++) up += brokers[k].up;
-        if (up) send_join();
+        fprintf(stderr, "[net] hosted games %s\n", pw[0] ? "need a password now" : "are open to everyone"); fflush(stderr);
+    } else if (!strncmp(cmd, "net_join=", 9)) {   /* <id> or <id>|<password> */
+        char ids[20], pw[16] = {0}; size_t il = strcspn(cmd + 9, "|"); if (il > 16) il = 17;
+        memcpy(ids, cmd + 9, il); ids[il] = 0; if (cmd[9 + il] == '|') pw_clean(pw, cmd + 10 + il);
+        uint64_t id = hex_id(ids); cu8 pub[32]; int found = 0, priv = 0;
+        pthread_mutex_lock(&mu); for (int k = 0; k < MAXGAME; k++) if (id && games[k].id == id) { found = 1; priv = games[k].pw; memcpy(pub, games[k].pub, 32); } pthread_mutex_unlock(&mu);
+        W->g_join_why[0] = 0;
+        if (!found || id == g_id) { g_join_st = J_FAIL; snprintf(g_join_msg, sizeof g_join_msg, "THAT GAME IS NOT IN THE LIST."); return; }
+        pthread_mutex_lock(&mu);   /* the time before the state: net_main must not see "asking" with the old time (it failed the join at once) */
+        g_join_t = now_s(); g_join_sent = 0; g_join_id = id; memcpy(W->g_join_pub, pub, 32); memcpy(W->g_join_pw, pw, sizeof pw); W->g_join_proof[0] = 0; W->g_join_priv = priv;
+         snprintf(g_join_msg, sizeof g_join_msg, "ASKING THE HOST..."); g_join_st = J_ASK;
+        pthread_mutex_unlock(&mu);
+        fprintf(stderr, "[net] join %s%s: asking the host\n", ids, priv ? " (needs a password)" : ""); fflush(stderr);   /* (net_main sends it within 0.25 s) */
     } else if (!strcmp(cmd, "net_ping")) {   /* [ping] the game list is open (sent every few seconds while it is) */
         W->g_ping_until = now_s() + 8;
+    } else if (!strncmp(cmd, "net_im=", 7)) {   /* [inmatch] in a match or not; the list entry tells it at once */
+        int v = atoi(cmd + 7) != 0;
+        if (v != W->g_im) { W->g_im = v; if (g_hosting) g_ad_dirty = 1; }
     } else if (!strcmp(cmd, "net_cancel")) {
-        g_join_st = J_IDLE; g_join_id = 0; g_join_msg[0] = 0;
+        g_join_st = J_IDLE; g_join_id = 0; g_join_msg[0] = 0; memset(W->g_join_pw, 0, sizeof W->g_join_pw); W->g_join_proof[0] = 0;
     }
 }
 /* menu cfg: net_p2p=0|1 (on now), net_p2p_next (the setting), net_vip, net_brokers (connected), net_pub (public IPv4
  * found), net_v6, net_peers, net_hosting, net_join (idle/asking/punching/connected/failed), net_join_msg, net_join_vip,
- * net_games={{id,name,mode,map,n,max,st,ping},...} (at most 24, games seen in the last 70 s; ping -1 = not measured),
+ * net_pw (our hosted games' password or ''), net_join_why ('pw' = failed over the password),
+ * net_games={{id,name,mode,map,n,max,st,ping,pw,sec,im},...} (at most 24, games seen in the last 70 s; ping -1 = not measured),
  * net_rtt='<vip>=<ms>,...', net_host_rtt ([ping]) */
 void wzmnet_cfg(char *out, size_t cap) {
     out[0] = 0; if (cap < 64) return;
@@ -1180,14 +1535,14 @@ void wzmnet_cfg(char *out, size_t cap) {
     char t2[24], jv[24]; int up = 0; for (int k = 0; k < nbroker; k++) up += brokers[k].up;
     pthread_mutex_lock(&mu);
     int np = 0; for (int i = 0; i < MAXPEER; i++) np += peers[i].vip != 0;
-    size_t o = (size_t)snprintf(out, cap, "net_p2p=1,net_p2p_next=%d,net_vip='%s',net_brokers=%d,net_pub=%d,net_v6=%d,net_peers=%d,net_hosting=%d,net_join='%s',net_join_msg='%s',net_join_vip='%s',net_games={",
-        next, vip_text(g_vip, t2, sizeof t2), up, have_pub4, have_v6, np, g_hosting, J_NAME[g_join_st], g_join_msg, g_join_id ? vip_text(vip_of(g_join_id), jv, sizeof jv) : "");
+    size_t o = (size_t)snprintf(out, cap, "net_p2p=1,net_p2p_next=%d,net_vip='%s',net_brokers=%d,net_pub=%d,net_v6=%d,net_peers=%d,net_hosting=%d,net_join='%s',net_join_msg='%s',net_join_vip='%s',net_pw='%s',net_join_why='%s',net_games={",
+        next, vip_text(g_vip, t2, sizeof t2), up, have_pub4, have_v6, np, g_hosting, J_NAME[g_join_st], g_join_msg, g_join_id ? vip_text(vip_of(g_join_id), jv, sizeof jv) : "", W->g_pw, W->g_join_why);
     double t = now_s(); int ng = 0;
     for (int k = 0; k < MAXGAME && o < cap && ng < 24; k++) { Game *g = &games[k];
         if (!g->id || t - g->seen > 70) continue;
-        int w = snprintf(out + o, cap - o, "{id='%016llx',name='%s',mode='%s',map='%s',n=%d,max=%d,st='%s',ping=%d},", (unsigned long long)g->id, g->name, g->mode, g->map, g->n, g->max, g->st,
-                         (g->ping_t > 0 && t - g->ping_t < 60) ? g->ping : -1);
-        if (w < 0 || (size_t)w >= cap - o - 2) break;
+        int w = snprintf(out + o, cap - o, "{id='%016llx',name='%s',mode='%s',map='%s',n=%d,max=%d,st='%s',ping=%d,pw=%d,sec='%s',im=%d},", (unsigned long long)g->id, g->name, g->mode, g->map, g->n, g->max, g->st,
+                         (g->ping_t > 0 && t - g->ping_t < 60) ? g->ping : -1, g->pw, g->sec, g->im);
+        if (w < 0 || (size_t)w + 420 >= cap - o) { out[o] = 0; break; }   /* (room for the ping fields below) */
         o += (size_t)w; ng++;
     }
     if (o + 2 <= cap) { out[o++] = '}'; out[o] = 0; } else { pthread_mutex_unlock(&mu); out[0] = 0; return; }
@@ -1198,7 +1553,7 @@ void wzmnet_cfg(char *out, size_t cap) {
     for (int i = 0; i < MAXPEER; i++) { Peer *q = &peers[i]; if (!q->vip || q->rtt_t <= 0 || t - q->rtt_t > 10) continue;
         if (q->vip == hv) hr = q->rtt_ms;
         w = snprintf(out + o, cap - o, "%s%s=%d", first ? "" : ",", vip_text(q->vip, t2, sizeof t2), q->rtt_ms);
-        if (w < 0 || (size_t)w >= cap - o - 32) break; o += (size_t)w; first = 0; }
+        if (w < 0 || (size_t)w + 32 >= cap - o) { out[o] = 0; break; } o += (size_t)w; first = 0; }
     snprintf(out + o, cap - o, "',net_host_rtt=%d", hr);
     pthread_mutex_unlock(&mu);
 }
