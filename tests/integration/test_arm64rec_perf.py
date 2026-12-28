@@ -19,7 +19,6 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "recompiler"))
 sys.path.insert(0, str(REPO / "tools"))
 import arm64rec  # noqa: E402
-import build_452_macos  # noqa: E402
 import build_wzm  # noqa: E402
 
 
