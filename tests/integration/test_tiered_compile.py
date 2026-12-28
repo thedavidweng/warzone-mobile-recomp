@@ -128,25 +128,25 @@ class TestTieredCompile(unittest.TestCase):
             self.assertEqual((f_slow, n_slow), (["-w", build_wzm.SLOW_OPT_FLAG], build_wzm.SLOW_OPT_FLAG[1:] + "(slow)"))
             self.assertEqual((f_big, n_big), (["-w", build_wzm.SLOW_OPT_FLAG], build_wzm.SLOW_OPT_FLAG[1:] + "(large)"))
 
-    def test_opt_sidecar_invalidates_cache_on_tier_change(self):
+    def test_objects_are_reused_by_content_not_by_time(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             src = root / "rec_0001.c"
             dst = root / "gen_rec_0001.c.o"
             src.write_text("void f_111111(Ctx *c) { (void)c; }\n", encoding="utf-8")
-            dst.write_bytes(b"obj")
-            os.utime(src, (1000, 1000))
-            os.utime(dst, (2000, 2000))
 
-            # Unstamped object (missing .opt sidecar) must rebuild regardless of requested tier
-            self.assertFalse(build_wzm.is_obj_cached(str(src), str(dst), "-O0", True, 0.0))
-            self.assertFalse(build_wzm.is_obj_cached(str(src), str(dst), "-O1", True, 0.0))
-            self.assertFalse(build_wzm.is_obj_cached(str(src), str(dst), "-O2", True, 0.0))
+            def compile_with(flags, deps="headers"):
+                with mock.patch.object(subprocess, "run", side_effect=lambda cmd, **_: (dst.write_bytes(b"obj"), subprocess.CompletedProcess(cmd, 0, ""))[1]):
+                    return build_wzm.compile_one(("clang", flags, str(src), str(dst), True, deps, "built"))[3]
 
-            build_wzm.write_opt_stamp(str(dst), "-O2")
-            self.assertTrue(build_wzm.is_obj_cached(str(src), str(dst), "-O2", True, 0.0))
-            self.assertFalse(build_wzm.is_obj_cached(str(src), str(dst), "-O1", True, 0.0))
-            self.assertFalse(build_wzm.is_obj_cached(str(src), str(dst), "-O0", True, 0.0))
+            self.assertEqual(compile_with(["-O2", "-I", "/old/place"]), "built")
+            os.utime(src)  # an update rewrites the file with the same contents
+            self.assertEqual(compile_with(["-O2", "-I", "/new/place"]), "cached")
+            self.assertEqual(compile_with(["-O1"]), "built")
+            self.assertEqual(compile_with(["-O1"], deps="other headers"), "built")
+            src.write_text("void f_111111(Ctx *c) { c->x[0] = 1; }\n", encoding="utf-8")
+            os.utime(src, (1000, 1000))  # older than the object, as files unpacked from an archive are
+            self.assertEqual(compile_with(["-O1"], deps="other headers"), "built")
 
     def test_build_452_macos_applies_all_three_tiers(self):
         with tempfile.TemporaryDirectory() as tmp:

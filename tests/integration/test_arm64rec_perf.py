@@ -516,14 +516,11 @@ class TestBuildO3NativeAndPgo(unittest.TestCase):
                     raise subprocess.TimeoutExpired(cmd, 240)
                 return subprocess.CompletedProcess(cmd, 0, "")
 
-            for builder in (build_wzm, build_452_macos):
-                seen_opts.clear()
-                with mock.patch.object(subprocess, "run", side_effect=fake_run):
-                    _, rc, _, note = builder.compile_one(("clang", ["-w", "-O3"], str(src), str(dst), True, 0.0, "O3(hot)"))
-                self.assertEqual(rc, 0)
-                self.assertEqual(seen_opts, ["-O3", "-O1"])
-                self.assertIn("O1(timeout", note)
-                self.assertEqual(Path(str(dst) + ".opt").read_text(encoding="utf-8").strip(), "-O1")
+            with mock.patch.object(subprocess, "run", side_effect=fake_run):
+                _, rc, _, note = build_wzm.compile_one(("clang", ["-w", "-O3"], str(src), str(dst), True, "", "O3(hot)"))
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_opts, ["-O3", "-O1"])
+            self.assertIn("O1(timeout", note)
 
 
 if __name__ == "__main__":

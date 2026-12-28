@@ -14,6 +14,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import decode_cdn  # noqa: E402
 
 CDNI_HOST = "prod.cdni.callofduty.com"
 ASSETS_HOST = "cod-assets.cdn.callofduty.com"
@@ -21,6 +25,52 @@ UA = {"User-Agent": "Dalvik/2.1.0"}
 XPAK_PAD = 0xA7A7A7A7A7A7A7A7
 
 _tls = threading.local()
+PROGRESS = False
+
+
+def progress(step, done=0, total=0):
+    """Same lines as tools/build_wzm.py --progress."""
+    if PROGRESS:
+        print(f"@progress {step} {done} {total}", flush=True)
+
+
+def manifest_from_apk(apk, out_dir):
+    """Decode the list of downloads that ships in the APK, and keep it where the build looks for it."""
+    def find(zf):
+        for n in zf.namelist():
+            if n == "assets/shard/meta_archive":
+                return zf.read(n)
+        for n in zf.namelist():
+            if n.endswith("split_asset_pack.apk"):
+                with zf.open(n) as f, zipfile.ZipFile(f) as inner:
+                    return find(inner)
+        return None
+
+    if os.path.isdir(apk):
+        apk = os.path.join(apk, "split_asset_pack.apk")
+    with zipfile.ZipFile(apk) as zf:
+        blob = find(zf)
+    if blob is None:
+        raise SystemExit(f"No content list (assets/shard/meta_archive) in {apk}")
+    entries = decode_cdn.parse_meta_archive(blob)["entries"]
+    manifest = next(e["plaintext"] for e in entries if e["name"] == "manifest.json")
+    path = os.path.join(out_dir, "manifest_decoded.json")
+    save_atomic(path, manifest)
+    return path
+
+
+def damaged_shards(shard_dir, ids, jobs):
+    """Shards on disk whose contents do not match their checksum. They stay until a good copy replaces them."""
+    names = [x for x in ids if ids[x] and os.path.exists(os.path.join(shard_dir, x))]
+    bad = set()
+    with cf.ThreadPoolExecutor(max_workers=min(jobs, os.cpu_count() or 4)) as ex:
+        for i, (x, sha) in enumerate(zip(names, ex.map(lambda x: sha1_file(os.path.join(shard_dir, x)), names), strict=True), 1):
+            if sha != ids[x]:
+                bad.add(x)
+            if i % 100 == 0 or i == len(names):
+                progress("verify", i, len(names))
+    print(f"[backup] Checked {len(names)} shards, {len(bad)} damaged", flush=True)
+    return bad
 
 
 def _conn(host, fresh=False):
@@ -123,7 +173,7 @@ def xpak_entries(data):
     return out
 
 
-def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23",), jobs=32, all_langs=True, langs=None, skip_streams=False):
+def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23",), jobs=32, all_langs=True, langs=None, skip_streams=False, verify=False):
     d = json.load(open(manifest_path, encoding="utf-8"))
     shards = d["shards"]
     suffix = d.get("suffix") or ""
@@ -150,7 +200,11 @@ def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23"
                         need[s["shard_xhash"]] = s["shard_size"]
                         ids[s["shard_xhash"]] = s.get("shard_id", "")
 
+    damaged = damaged_shards(shard_dir, ids, jobs) if verify else set()
+
     def shard_ok(x, n):
+        if x in damaged:
+            return False
         p = os.path.join(shard_dir, x)
         return os.path.exists(p) and os.path.getsize(p) == n
 
@@ -166,11 +220,15 @@ def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23"
     got_bytes = [0]
     total_todo_bytes = sum(todo.values()) or 1
     last_log = [0.0]
+    last_progress = [0.0]
 
     def log_progress(prefix, n):
         with lock:
             got_bytes[0] += n
             now = time.time()
+            if now - last_progress[0] > 0.5:
+                last_progress[0] = now
+                progress("maps", got_bytes[0], total_todo_bytes)
             if now - last_log[0] > 5:
                 last_log[0] = now
                 pct = 100.0 * got_bytes[0] / total_todo_bytes
@@ -217,6 +275,7 @@ def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23"
                         if exp_sha and hashlib.sha1(data).hexdigest() != exp_sha:
                             raise IOError(f"sha1 mismatch for shard {x} in aggregate {name}")
                         save_atomic(os.path.join(shard_dir, x), data)
+                        damaged.discard(x)
                         log_progress("aggregates", n)
                 return True
             try:
@@ -241,6 +300,7 @@ def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23"
                 if exp_sha and hashlib.sha1(data).hexdigest() != exp_sha:
                     raise IOError(f"sha1 mismatch for {x}")
                 save_atomic(os.path.join(shard_dir, x), data)
+                damaged.discard(x)
                 log_progress("shards", n)
             except Exception as e:
                 with lock:
@@ -295,6 +355,9 @@ def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23"
                     with lock:
                         sgot[0] += sz
                         now = time.time()
+                        if now - last_progress[0] > 0.5:
+                            last_progress[0] = now
+                            progress("textures", sgot[0], stotal)
                         if now - slast[0] > 5:
                             slast[0] = now
                             print(f"[backup] streams: {sgot[0]/1e9:.2f}/{stotal/1e9:.2f} GB ({100.0*sgot[0]/stotal:.1f}%)", flush=True)
@@ -329,17 +392,24 @@ def backup_from_manifest(manifest_path, out_dir, stream_dirs=("android/wzm_2/23"
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--manifest", required=True)
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--manifest", help="manifest.json from tools/decode_cdn.py")
+    source.add_argument("--apk", help="take the manifest from the game's APK bundle, or a folder of split APKs")
     ap.add_argument("--out", required=True)
     ap.add_argument("--stream-dir", default="android/wzm_2/23,android/iw9_2/23", help="comma-separated stream CDN prefixes to try")
     ap.add_argument("--jobs", type=int, default=32)
     ap.add_argument("--langs", default="all", help="'all' or comma-separated lang codes")
     ap.add_argument("--skip-streams", action="store_true")
+    ap.add_argument("--verify", action="store_true", help="check the shards on disk and download damaged ones again")
+    ap.add_argument("--progress", action="store_true", help="print machine-readable progress lines")
     a = ap.parse_args()
+    global PROGRESS
+    PROGRESS = a.progress
     all_langs = a.langs.strip().lower() == "all"
     langs = None if all_langs else [x.strip() for x in a.langs.split(",") if x.strip()]
     sdirs = tuple(x.strip() for x in a.stream_dir.split(",") if x.strip())
-    return backup_from_manifest(a.manifest, a.out, sdirs, a.jobs, all_langs, langs, a.skip_streams)
+    manifest = a.manifest or manifest_from_apk(a.apk, a.out)
+    return backup_from_manifest(manifest, a.out, sdirs, a.jobs, all_langs, langs, a.skip_streams, a.verify)
 
 
 if __name__ == "__main__":
