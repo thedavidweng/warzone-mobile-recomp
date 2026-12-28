@@ -237,9 +237,12 @@ _OPT_FLAGS = frozenset(("-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"))
 
 
 def native_cpu_flags():
-    """Return host-tuned CPU codegen flags for native Apple Silicon macOS builds."""
+    """Return the CPU codegen flags for this host. x86-64-v3 (AVX2, FMA: Intel Haswell, AMD Excavator, Steam Deck) turns the
+    Arm fused multiply-adds into single instructions, and the ASTC decoder needs SSE4.1."""
     if platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64"):
         return ["-mcpu=native"]
+    if platform.machine().lower() in ("x86_64", "amd64"):
+        return ["-march=x86-64-v3"]
     return []
 
 
