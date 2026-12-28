@@ -17,7 +17,7 @@ You can use the mouse or the arrow keys. `F10` or `Esc` closes the menu.
 | Maps | Modes |
 | --- | --- |
 | Nuketown, Crash, Shipment, Hardhat, Downtown | Team Deathmatch, Domination, Hardpoint, Kill Confirmed, Search and Destroy, Frontline, Survival |
-| Verdansk, Rebirth Island | Battle royale. Rebirth Island uses the Resurgence rules |
+| Verdansk, Rebirth Island | Battle Royale, Resurgence, Mini Royale, Buyback. On Rebirth Island, Battle Royale uses the Resurgence rules |
 
 In Survival, you earn cash for kills and cleared waves. Press `B` to open the buy station.
 
@@ -141,7 +141,7 @@ WZM_AUTO_PLAY=verdansk:br:12:1:2 ./launch.sh
 | Part | Values |
 | --- | --- |
 | Map | `nuketown`, `crash`, `shipment`, `hardhat`, `downtown`, `rebirth`, `verdansk` |
-| Mode | `tdm`, `domination`, `hardpoint`, `kc`, `sd`, `frontline`, `br`, `survival` |
+| Mode | `tdm`, `domination`, `hardpoint`, `kc`, `sd`, `frontline`, `survival`, `br`, `resurgence`, `mini`, `buyback` |
 | Difficulty | `0` Recruit, `1` Regular, `2` Hardened, `3` Veteran |
 
 While the game is running, write the same values, separated by spaces, to `wzm_play.flag` in the `run` folder to change the match. The game returns to the lobby and starts the new match from there. Write `lobby` to stay in the lobby.

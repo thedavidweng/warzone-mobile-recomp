@@ -36,7 +36,7 @@ The supported game version is **4.5.2.22729281**, the final release. Version 3.1
 ## What you can play
 
 - **Multiplayer maps with bots:** Nuketown, Crash, Shipment, Hardhat and Downtown, in Team Deathmatch, Domination, Hardpoint, Kill Confirmed, Search and Destroy, or Frontline.
-- **Battle royale with bots:** Verdansk and Rebirth Island.
+- **Battle royale with bots:** Verdansk and Rebirth Island, in Battle Royale, Resurgence, Mini Royale or Buyback.
 - **Survival:** waves of enemies, with a buy station for weapons, equipment and killstreaks.
 - **LAN:** one player hosts and another joins from the in-game menu. See [LAN play](docs/lan.md) for what has been tested.
 

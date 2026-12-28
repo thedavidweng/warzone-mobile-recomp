@@ -206,8 +206,9 @@ static double g_toast_until;
 /* Play tab selections */
 static const char *const MAPS_ID[7]   = { "nuketown", "crash", "shipment", "hardhat", "downtown", "rebirth", "verdansk" };
 static const char *const MAPS_NM[7]   = { "NUKETOWN", "CRASH", "SHIPMENT", "HARDHAT", "DOWNTOWN", "REBIRTH ISLAND", "VERDANSK" };
-static const char *const MODES_ID[8]  = { "tdm", "domination", "hardpoint", "kc", "sd", "frontline", "br", "survival" };
-static const char *const MODES_NM[8]  = { "TEAM DEATHMATCH", "DOMINATION", "HARDPOINT", "KILL CONFIRMED", "SEARCH & DESTROY", "FRONTLINE", "BATTLE ROYALE", "SURVIVAL (WAVES)" };
+static const char *const MODES_ID[]   = { "tdm", "domination", "hardpoint", "kc", "sd", "frontline", "survival", "br", "resurgence", "mini", "buyback" };
+static const char *const MODES_NM[]   = { "TEAM DEATHMATCH", "DOMINATION", "HARDPOINT", "KILL CONFIRMED", "SEARCH & DESTROY", "FRONTLINE", "SURVIVAL (WAVES)", "BATTLE ROYALE", "RESURGENCE", "MINI ROYALE", "BUYBACK" };
+enum { N_MODES = sizeof MODES_ID / sizeof MODES_ID[0], MODE_SURVIVAL = 6, MODE_BR_FIRST = 7 };
 static const char *const DIFF_NM[4]   = { "RECRUIT", "REGULAR", "HARDENED", "VETERAN" };
 static const char *const SIDE_NM[2]   = { "SPECGRU", "KORTAC" };
 static const int         TIME_VALS[5] = { -1, 5, 10, 15, 0 };
@@ -554,21 +555,21 @@ static void play_row_step(int r, int delta) {
     switch (r) {
     case 0: g_play_map = (g_play_map + delta + 7) % 7; break;
     case 1:
-        g_play_mode = (g_play_mode + delta + 8) % 8;
-        if (g_play_mode == 6) { if (g_play_enemies < 10) g_play_enemies = 20; if (g_play_allies > 3) g_play_allies = 0; }
-        else if (g_play_mode == 7) { g_play_allies = 0; if (g_play_enemies > 6) g_play_enemies = 6; }
+        g_play_mode = (g_play_mode + delta + N_MODES) % N_MODES;
+        if (g_play_mode >= MODE_BR_FIRST) { if (g_play_enemies < 10) g_play_enemies = 20; if (g_play_allies > 3) g_play_allies = 0; }
+        else if (g_play_mode == MODE_SURVIVAL) { g_play_allies = 0; if (g_play_enemies > 6) g_play_enemies = 6; }
         else { if (g_play_enemies > 6) g_play_enemies = 5; }
         break;
     case 2: {
-        int max_e = (g_play_mode == 6) ? 40 : 6;
-        int step = (g_play_mode == 6) ? 5 * delta : delta;
+        int max_e = (g_play_mode >= MODE_BR_FIRST) ? 40 : 6;
+        int step = (g_play_mode >= MODE_BR_FIRST) ? 5 * delta : delta;
         g_play_enemies += step;
         if (g_play_enemies < 1) g_play_enemies = max_e;
         if (g_play_enemies > max_e) g_play_enemies = 1;
         break;
     }
     case 3: {
-        int max_a = (g_play_mode == 7) ? 0 : (g_play_mode == 6 ? 3 : 6);
+        int max_a = (g_play_mode == MODE_SURVIVAL) ? 0 : (g_play_mode >= MODE_BR_FIRST ? 3 : 6);
         if (max_a == 0) g_play_allies = 0;
         else { g_play_allies = (g_play_allies + delta + max_a + 1) % (max_a + 1); }
         break;

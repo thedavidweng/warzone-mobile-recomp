@@ -77,6 +77,7 @@ static const Mode452 g_br_modes_452[] = {
     { "plunder",        0x76ad7728191875fcull },
     { "rumble",         0x71c2aa214447f821ull },
     { "rumble_mgl",     0x71c2aa214447f821ull },
+    { "buyback",        0x37cca344bd7e75feull },
 };
 
 static volatile int g_flow_active;
