@@ -211,3 +211,18 @@ func TestCloseStopsTheWork(t *testing.T) {
 		t.Error("closed while the work goes on")
 	}
 }
+
+func TestFolderThatCannotBeWritten(t *testing.T) {
+	h := open(t)
+	before := h.app.dir.Peek()
+	h.folder = t.TempDir()
+	if err := os.Chmod(h.folder, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	h.click(locales.Change())
+	h.settle()
+	h.want(locales.FolderReadOnly())
+	if h.app.dir.Peek() != before {
+		t.Errorf("installs in %s", h.app.dir.Peek())
+	}
+}

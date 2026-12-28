@@ -17,10 +17,12 @@ func ownGroup(cmd *exec.Cmd) {
 	}
 }
 
-func freeSpace(dir string) (uint64, error) {
+// DriveOf describes the drive that a folder is on, or will be on.
+func DriveOf(dir string) (Drive, error) {
 	var st unix.Statfs_t
 	if err := unix.Statfs(existingParent(dir), &st); err != nil {
-		return 0, err
+		return Drive{}, err
 	}
-	return uint64(st.Bavail) * uint64(st.Bsize), nil
+	cluster := uint64(st.Bsize)
+	return Drive{Format: format(&st), Free: uint64(st.Bavail) * cluster, Cluster: cluster}, nil
 }

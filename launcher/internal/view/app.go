@@ -148,6 +148,14 @@ func (a *App) setDir(picked string) {
 	if picked == "" {
 		return
 	}
+	if !game.Writable(picked) {
+		if d, err := game.DriveOf(picked); err == nil && d.Format == "NTFS" && runtime.GOOS == "darwin" {
+			a.fail(locales.FolderNtfs())
+		} else {
+			a.fail(locales.FolderReadOnly())
+		}
+		return
+	}
 	old := a.game.Settings
 	a.game.Settings.Dir = game.InstallDir(picked)
 	if a.save(old) {

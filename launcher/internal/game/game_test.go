@@ -256,3 +256,13 @@ func TestInstallDirNeverTakesOverAFolderInUse(t *testing.T) {
 		t.Errorf("installation: %s", got)
 	}
 }
+
+func TestSpaceNeededGrowsWithTheClusters(t *testing.T) {
+	// The content takes 81 GB on a drive with clusters of 128 KB, as large exFAT drives have.
+	if need := SpaceNeeded(false, true, Drive{Cluster: 131072}); need < 91e9 || need > 105e9 {
+		t.Errorf("%d bytes", need)
+	}
+	if need := SpaceNeeded(false, true, Drive{Cluster: 4096}); need != 38e9 {
+		t.Errorf("%d bytes", need)
+	}
+}

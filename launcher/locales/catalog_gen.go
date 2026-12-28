@@ -118,6 +118,42 @@ func (msgs Messages) FolderLabel() string {
 	return Catalog.Format(msgs.locale, "folderLabel", nil)
 }
 
+// FolderReadOnly says "The launcher cannot write to that folder. Choose another one."
+// in the language the app shows.
+func FolderReadOnly() string {
+	return Catalog.Say("folderReadOnly", nil)
+}
+
+// FolderReadOnly says "The launcher cannot write to that folder. Choose another one."
+// in the language of msgs.
+func (msgs Messages) FolderReadOnly() string {
+	return Catalog.Format(msgs.locale, "folderReadOnly", nil)
+}
+
+// FolderNtfs says "macOS can only read NTFS drives. Choose a folder on another drive."
+// in the language the app shows.
+func FolderNtfs() string {
+	return Catalog.Say("folderNtfs", nil)
+}
+
+// FolderNtfs says "macOS can only read NTFS drives. Choose a folder on another drive."
+// in the language of msgs.
+func (msgs Messages) FolderNtfs() string {
+	return Catalog.Format(msgs.locale, "folderNtfs", nil)
+}
+
+// DriveWarning says "This drive uses {format}, which is not recommended. The game can take much more space there, or not work. {best} is t…"
+// in the language the app shows.
+func DriveWarning(format string, best string) string {
+	return Catalog.Say("driveWarning", map[string]any{"format": format, "best": best})
+}
+
+// DriveWarning says "This drive uses {format}, which is not recommended. The game can take much more space there, or not work. {best} is t…"
+// in the language of msgs.
+func (msgs Messages) DriveWarning(format string, best string) string {
+	return Catalog.Format(msgs.locale, "driveWarning", map[string]any{"format": format, "best": best})
+}
+
 // TexturesLabel says "Textures"
 // in the language the app shows.
 func TexturesLabel() string {

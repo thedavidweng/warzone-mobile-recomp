@@ -23,6 +23,18 @@ Building keeps most of the processor busy. You can close the window meanwhile. I
 
 The launcher downloads Python, SDL and MoltenVK into the game's folder and checks them against fixed SHA-256 sums. The compiler comes from Apple's command line tools.
 
+### Drives
+
+| System | Recommended |
+| --- | --- |
+| macOS | APFS. macOS can only read NTFS drives, so the game cannot be installed on them |
+| Windows | NTFS |
+| Linux | ext4 or another Linux file system |
+
+The launcher warns you about other formats, but lets you continue. An exFAT drive can take 80 GB for the content instead of 28 GB, because the game has about 480,000 files and each takes at least one cluster, often 128 KB.
+
+Connect an external drive before you open the launcher. Do not rename the drive or move the folder: the game is started by its full path.
+
 ## Updates
 
 The launcher looks for a new version of itself once a day and asks before it installs one. Updates are signed.

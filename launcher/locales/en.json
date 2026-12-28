@@ -7,6 +7,19 @@
   "fileHint": "Drop your .apkm, .apks, .xapk or .apk here",
   "fileInvalid": "That is not an Android game file. Choose an .apkm, .apks, .xapk or .apk.",
   "folderLabel": "Install in",
+  "folderReadOnly": "The launcher cannot write to that folder. Choose another one.",
+  "folderNtfs": "macOS can only read NTFS drives. Choose a folder on another drive.",
+  "driveWarning": "This drive uses {format}, which is not recommended. The game can take much more space there, or not work. {best} is the best choice.",
+  "@driveWarning": {
+    "placeholders": {
+      "format": {
+        "type": "String"
+      },
+      "best": {
+        "type": "String"
+      }
+    }
+  },
   "texturesLabel": "Textures",
   "texturesNow": "Download now",
   "texturesLater": "Download while playing",

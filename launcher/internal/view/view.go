@@ -228,6 +228,11 @@ func (a *App) setup() {
 				})
 			})
 		})
+	ui.Dynamic(func() {
+		if d, err := game.DriveOf(a.dir.Get()); err == nil && !d.Recommended() {
+			message(iconProblem, s.Palette.Warning, locales.DriveWarning(d.Format, game.BestFormat), "", nil)
+		}
+	})
 	ui.Row().Style(s.Gap(16)).Children(func() {
 		ui.PrimaryButton(func() string {
 			if a.unfinished.Get() {
@@ -239,7 +244,8 @@ func (a *App) setup() {
 			if a.unfinished.Get() {
 				return ""
 			}
-			return locales.SpaceNote(gigabytes(game.SpaceNeeded(a.content.Get() != "", a.textures.Get() == 0)))
+			drive, _ := game.DriveOf(a.dir.Get())
+			return locales.SpaceNote(gigabytes(game.SpaceNeeded(a.content.Get() != "", a.textures.Get() == 0, drive)))
 		}).Style(small)
 	})
 }
