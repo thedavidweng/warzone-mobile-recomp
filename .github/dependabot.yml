@@ -21,3 +21,7 @@ updates:
       interval: "daily"
     commit-message:
       prefix: "chore(deps)"
+    cooldown:
+      default-days: 7
+      exclude:
+        - "github.com/egoist/mygo"
