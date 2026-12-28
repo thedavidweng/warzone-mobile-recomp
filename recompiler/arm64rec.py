@@ -3480,7 +3480,8 @@ def base_key(args):
         if p and os.path.exists(p): h.update(hashlib.sha256(open(p, 'rb').read()).digest())
     st = os.stat(args.dis)
     env = sorted((k, v) for k, v in os.environ.items() if k in (
-        'WZM_INLINE_MAX', 'WZM_WRITTEN_ONLY', 'WZM_RESTRICT', 'WZM_EMUTLS_FAST', 'WZM_INLINE_NONLEAF_MAX', 'WZM_JT_FLOW', 'WZM_CALLSETS', 'WZM_VERIFY_CALLSETS', 'WZM_LIVE', 'WZM_LIVE_KEEP'))
+        'WZM_INLINE_MAX', 'WZM_WRITTEN_ONLY', 'WZM_RESTRICT', 'WZM_EMUTLS_FAST', 'WZM_INLINE_NONLEAF_MAX', 'WZM_JT_FLOW', 'WZM_CALLSETS', 'WZM_VERIFY_CALLSETS', 'WZM_LIVE', 'WZM_LIVE_KEEP',
+        'WZM_FLAG_OPT', 'WZM_STACK_NV', 'WZM_CGOTO', 'WZM_CGOTO_MAX_TARGETS'))
     h.update(repr((st.st_size, int(st.st_mtime), args.per_file, args.ins_per_file, args.module, args.emutls_fn, env)).encode())
     return h.hexdigest()
 

@@ -157,7 +157,9 @@ def scan(tr, entries, start, end, insns, jt):
             elif mn in ('br', 'braa', 'brab', 'braaz', 'brabz'):
                 u = mentioned(ops) & K; gc |= cur & u; du |= (cur >> 128) & u
                 tg = jt.get(a)
-                if tg is None: gm |= (cur >> 64) & ARGS; dret |= cur >> 128       # through a loaded pointer: a tail call
+                if tg is None:      # through a loaded pointer: a tail call, but the dispatch also serves its targets in here
+                    gm |= (cur >> 64) & ARGS; dret |= cur >> 128
+                    for t in jt.get('in', ix): go(t)
                 else:
                     if tg == 'all':     # anywhere: inside (the dispatch targets) and outside (rt_call), so every register
                         gm |= (cur >> 64) & ALL; dret |= cur >> 128; tg = jt.get('in', ix)
@@ -205,7 +207,9 @@ def summarize(tr, start, end, insns, noise, solve):
             if a in proven: jt[a] = sorted(proven[a])
             elif br_kind(insns, None, i) == 't': jt[a] = 'all'
         if restricted is not None: jt['in'] = sorted(t for t in restricted if t in set(x[0] for x in insns))
-    sv = saves(insns); r = {start: scan(tr, [start], start, end, insns, jt) + sv}
+    sv = saves(insns)
+    if 'all' in jt.values(): sv = (CS, 0)           # may continue in a fragment that changes any of them
+    r = {start: scan(tr, [start], start, end, insns, jt) + sv}
     ex = sorted(tr.extra_entries.get(start, ()))
     if ex: r[('X', start)] = scan(tr, ex, start, end, insns, jt) + (sv[0], 0)      # (entered behind the saves)
     return r

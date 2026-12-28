@@ -408,6 +408,20 @@ class TestRegisterLiveness(unittest.TestCase):
         self.assertIn("c->x[9] = R9", call)
         self.assertIn("R19 = c->x[19]", call)
 
+    def summarize_unresolved_jump(self, address_instruction, dispatch_targets):
+        insns = [address_instruction, (0x2004, "br", "x8"), (0x2008, "add", "x0, x0, x9"), (0x200C, "ret", "")]
+        tr = _make_translator([(0x2000, 0x2010)])
+        return reglive.summarize(tr, 0x2000, 0x2010, insns, False, lambda brs: (dispatch_targets, {}, None))[0x2000]
+
+    def test_a_jump_through_a_pointer_may_stay_in_the_function(self):
+        for dispatch_targets in (None, {0x2008}):
+            reads = self.summarize_unresolved_jump((0x2000, "ldr", "x8, [x1]"), dispatch_targets)[0]
+            self.assertTrue(reads & 1 << 9)
+
+    def test_an_unresolved_computed_jump_may_change_saved_registers(self):
+        changed, saved = self.summarize_unresolved_jump((0x2000, "add", "x8, x8, x1"), None)[6:8]
+        self.assertEqual(changed & ~saved, reglive.CS)
+
     def test_an_instruction_hook_sees_every_register(self):
         tr = _make_translator([(0x1000, 0x1028), (0x2000, 0x2008)])
         tr.insn_hooks = {0x1010}
