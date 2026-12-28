@@ -17,15 +17,14 @@ from build_wzm import (  # noqa: E402
     HOT_OPT_FLAG,
     SLOW_OPT_FLAG,
     BASELINE_OPT_FLAG,
-    extract_opt_flag,
-    is_obj_cached,
+    compile_one,
+    compiler_id,
+    files_digest,
     load_target_tiers,
     native_cpu_flags,
     plan_translated_jobs,
-    replace_opt_flag,
     resolve_pgo_flags,
     translated_cpu_flags,
-    write_opt_stamp,
 )
 from build_wzm import LARGE_CHUNK_BYTES as LARGE_CHUNK_BYTES  # noqa: E402
 from build_wzm import load_addr_set as load_addr_set  # noqa: E402
@@ -49,48 +48,6 @@ def find_llvm_tool(llvm_bin, name):
     return shutil.which(name) or name
 
 
-def compile_one(args):
-    compiler, flags, src, dst, allow_o0_fallback, dep_mtime, *rest = args
-    note = rest[0] if rest else ""
-    use_flags = list(flags)
-    want_opt = extract_opt_flag(use_flags)
-    if is_obj_cached(src, dst, want_opt, allow_o0_fallback, dep_mtime):
-        return (src, 0, "", "cached")
-    cmd = [compiler] + use_flags + ["-c", src, "-o", dst]
-    try:
-        r = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-            timeout=240 if allow_o0_fallback else 300,
-        )
-        if r.returncode == 0 and allow_o0_fallback:
-            write_opt_stamp(dst, want_opt)
-        return (src, r.returncode, r.stdout, note)
-    except subprocess.TimeoutExpired:
-        if allow_o0_fallback and want_opt != "-O0":
-            ladder = ("-O1", "-O0") if want_opt in ("-O3", "-O2") else ("-O0",)
-            for fb_opt in ladder:
-                fb_flags = replace_opt_flag(use_flags, fb_opt)
-                try:
-                    r = subprocess.run(
-                        [compiler] + fb_flags + ["-c", src, "-o", dst],
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        errors="replace",
-                        timeout=300,
-                    )
-                    if r.returncode == 0:
-                        write_opt_stamp(dst, fb_opt)
-                    return (src, r.returncode, r.stdout, f"{fb_opt.lstrip('-')}(timeout-fallback)")
-                except subprocess.TimeoutExpired:
-                    continue
-        return (src, 124, "compile timed out", "timeout")
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--translated", required=True, help="directory containing gen/ and gen_m1..3/")
@@ -111,7 +68,7 @@ def main():
     cc = find_llvm_tool(a.llvm_bin, "clang")
     cxx = find_llvm_tool(a.llvm_bin, "clang++")
     obj_dir = os.path.join(a.out, "obj")
-    # runtime/target objects depend on WZM_RELEASE and PGO mode and are cached by mtime
+    # runtime/target objects depend on WZM_RELEASE and PGO mode and must not share a path
     rt_obj_dir = os.path.join(obj_dir, "dev") if a.dev else obj_dir
     hot_obj_dir = os.path.join(obj_dir, pgo_subdir) if pgo_subdir else ""
     if pgo_subdir:
@@ -175,26 +132,26 @@ def main():
         os.path.join("fsr", "fsr_cpu.c"),
     ]
     rt_headers = (
-        glob.glob(os.path.join(REPO, "runtime", "*.h"))
-        + glob.glob(os.path.join(REPO, "runtime", "*.inc"))
-        + glob.glob(os.path.join(REPO, "runtime", "fsr", "*.h"))
+        glob.glob(os.path.join(REPO, "runtime", "**", "*.h"), recursive=True)
+        + glob.glob(os.path.join(REPO, "runtime", "**", "*.inc"), recursive=True)
         + glob.glob(os.path.join(target_dir, "*.h"))
         + lua_hdrs
     )
-    rt_dep_mtime = max((os.path.getmtime(p) for p in rt_headers), default=0.0)
+    cc_id = compiler_id(cc)
+    rt_deps = cc_id + files_digest(rt_headers)
 
     jobs = []
     objs = []
     for rel in rt_c_files:
         src = os.path.join(REPO, "runtime", rel)
         dst = os.path.join(rt_obj_dir, "rt_" + rel.replace(os.sep, "_") + ".o")
-        jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
+        jobs.append((cc, rt_cflags, src, dst, False, rt_deps))
         objs.append(dst)
 
     for rel in ("hooks_452.c", "match_452.c", "bots_452.c", "stubs_452.c"):
         src = os.path.join(REPO, "targets", "4.5.2", rel)
         dst = os.path.join(rt_obj_dir, "t452_" + rel + ".o")
-        jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
+        jobs.append((cc, rt_cflags, src, dst, False, rt_deps))
         objs.append(dst)
 
     # Auto-generate cross-module PLT forwarding bridge (libgame <-> libc++_shared / libvmpc / libeevsdgz)
@@ -214,15 +171,16 @@ def main():
     ]
     subprocess.check_call(bridge_cmd)
     bridge_o = os.path.join(rt_obj_dir, "mod_bridge.c.o")
-    jobs.append((cc, rt_cflags, bridge_c, bridge_o, False, rt_dep_mtime))
+    jobs.append((cc, rt_cflags, bridge_c, bridge_o, False, rt_deps))
     objs.append(bridge_o)
 
     rt_cpp_files = [os.path.join(REPO, "runtime", "astc_decode.cpp")] + sorted(
         glob.glob(os.path.join(REPO, "runtime", "astc", "astcenc_*.cpp"))
     )
+    cpp_deps = cc_id + files_digest(glob.glob(os.path.join(REPO, "runtime", "astc", "*.h")))
     for src in rt_cpp_files:
         dst = os.path.join(obj_dir, "cpp_" + os.path.basename(src) + ".o")
-        jobs.append((cxx, cxxflags, src, dst, False, 0.0))
+        jobs.append((cxx, cxxflags, src, dst, False, cpp_deps))
         objs.append(dst)
 
     t0 = time.time()
@@ -257,6 +215,7 @@ def main():
         max_workers=a.jobs,
         hot_extra_flags=pgo_cflags,
         hot_obj_dir=hot_obj_dir,
+        dep_digest=cc_id + files_digest([os.path.join(REPO, "runtime", "rt.h"), *glob.glob(os.path.join(a.translated, "gen*", "*imports.h"))]),
     )
     objs.extend(gen_objs)
 

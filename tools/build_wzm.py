@@ -16,6 +16,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import stat
 import struct
@@ -28,6 +29,15 @@ import zipfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tools"))
 import target_detect  # noqa: E402
+
+
+PROGRESS = False
+
+
+def progress(step, done=0, total=0):
+    """One line per change for a program that runs this script (--progress): step, done, total. Total 0 is unknown."""
+    if PROGRESS:
+        print(f"@progress {step} {done} {total}", flush=True)
 
 
 def find_tool(name, toolchain=""):
@@ -209,8 +219,16 @@ def translate_module(elf_path, dis_path, out_dir, module_id, target_dir, target_
         emutls = target_cfg.get("emutls_fn", "0x0")
         if emutls and int(emutls, 0) != 0:
             cmd += ["--emutls-fn", emutls]
+    inputs = [elf_path, *glob.glob(os.path.join(REPO, "recompiler", "*.py")), *glob.glob(os.path.join(target_dir, "*.txt")), os.path.join(target_dir, "target.json")]
+    key = files_digest(inputs) + f" {ins_per_file} {module_id}"
+    key_path = os.path.join(out_dir, "translate.key")
+    if os.path.exists(key_path) and open(key_path, encoding="utf-8").read() == key:
+        print(f"[translate] Reusing module {module_id}", flush=True)
+        return
     print(f"[translate] Module {module_id} ({os.path.basename(elf_path)})...", flush=True)
     subprocess.check_call(cmd)
+    with open(key_path, "w", encoding="utf-8") as f:
+        f.write(key)
 
 
 LARGE_CHUNK_BYTES = 3_500_000
@@ -357,6 +375,7 @@ def plan_translated_jobs(
     large_bytes=LARGE_CHUNK_BYTES,
     hot_extra_flags=(),
     hot_obj_dir="",
+    dep_digest="",
 ):
     """Build compile jobs, object list, and tier counts for translated C sources."""
     need_scan = bool(hot_addrs or slow_addrs)
@@ -434,7 +453,7 @@ def plan_translated_jobs(
         tag = os.path.basename(os.path.dirname(src))
         dst_dir = hot_obj_dir if (hot_obj_dir and note == "O3(hot)") else obj_dir
         dst = os.path.join(dst_dir, f"{tag}_{os.path.basename(src)}.o")
-        jobs.append((compiler, use_flags, src, dst, True, 0.0, note))
+        jobs.append((compiler, use_flags, src, dst, True, dep_digest, note))
         objs.append(dst)
         if note == "O3(hot)":
             counts["hot"] += 1
@@ -449,67 +468,67 @@ def plan_translated_jobs(
     return jobs, objs, counts
 
 
-def is_obj_cached(src, dst, want_opt, allow_o0_fallback, dep_mtime):
-    """Check mtime and optimization-tier sidecar so tier promotions/demotions recompile cleanly."""
-    if not (
-        os.path.exists(dst)
-        and os.path.getmtime(dst) >= max(os.path.getmtime(src), dep_mtime)
-        and os.path.getsize(dst) > 0
-    ):
-        return False
-    if not allow_o0_fallback:
-        return True
-    opt_stamp = dst + ".opt"
-    if not os.path.exists(opt_stamp):
-        return False
+def files_digest(paths):
+    """Digest of file contents, for the headers a group of objects depends on."""
+    h = hashlib.sha256()
+    for p in sorted(paths):
+        h.update(os.path.basename(p).encode() + b"\0" + sha256_file(p).encode())
+    return h.hexdigest()
+
+
+def compiler_id(compiler):
+    return subprocess.check_output([compiler, "--version"], text=True).strip()
+
+
+def object_key(flags, src, dep_digest):
+    """What an object was built from. Contents, not times: an update replaces every source file at once, with times that
+    can be older than the objects. Include paths are left out, so moving the source folder does not force a rebuild."""
+    kept, skip = [], False
+    for f in flags:
+        if skip:
+            skip = False
+        elif f == "-I":
+            skip = True
+        else:
+            kept.append(f)
+    h = hashlib.sha256("\0".join([*kept, dep_digest]).encode())
+    with open(src, "rb") as f:
+        h.update(f.read())
+    return h.hexdigest()
+
+
+def is_obj_cached(dst, key):
     try:
-        with open(opt_stamp, encoding="utf-8") as f:
-            return f.read().strip() == want_opt
+        with open(dst + ".key", encoding="utf-8") as f:
+            return f.read() == key and os.path.getsize(dst) > 0
     except OSError:
         return False
 
 
-def write_opt_stamp(dst, opt):
-    with open(dst + ".opt", "w", encoding="utf-8") as f:
-        f.write(opt + "\n")
-
-
 def compile_one(args):
-    compiler, flags, src, dst, allow_o0_fallback, dep_mtime, *rest = args
+    compiler, flags, src, dst, translated, dep_digest, *rest = args
     note = rest[0] if rest else ""
-    use_flags = list(flags)
-    want_opt = extract_opt_flag(use_flags)
-    if is_obj_cached(src, dst, want_opt, allow_o0_fallback, dep_mtime):
+    key = object_key(flags, src, dep_digest)
+    if is_obj_cached(dst, key):
         return (src, 0, "", "cached")
-    cmd = [compiler] + use_flags + ["-c", src, "-o", dst]
-    try:
-        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=240)
-        if r.returncode == 0 and allow_o0_fallback:
-            write_opt_stamp(dst, want_opt)
-        return (src, r.returncode, r.stdout, note)
-    except subprocess.TimeoutExpired:
-        if allow_o0_fallback and want_opt != "-O0":
-            ladder = ("-O1", "-O0") if want_opt in ("-O3", "-O2") else ("-O0",)
-            for fb_opt in ladder:
-                fb_flags = replace_opt_flag(use_flags, fb_opt)
-                try:
-                    r = subprocess.run(
-                        [compiler] + fb_flags + ["-c", src, "-o", dst],
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        errors="replace",
-                        timeout=300,
-                    )
-                    if r.returncode == 0:
-                        write_opt_stamp(dst, fb_opt)
-                    return (src, r.returncode, r.stdout, f"{fb_opt.lstrip('-')}(timeout)")
-                except subprocess.TimeoutExpired:
-                    continue
-        return (src, 124, "compile timed out", "timeout")
+    want_opt = extract_opt_flag(flags)
+    ladder = [want_opt]
+    if translated:
+        ladder += {"-O3": ["-O1", "-O0"], "-O2": ["-O1", "-O0"], "-O0": []}.get(want_opt, ["-O0"])
+    for opt in ladder:
+        cmd = [compiler, *(flags if opt == want_opt else replace_opt_flag(flags, opt)), "-c", src, "-o", dst]
+        try:
+            r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
+        except subprocess.TimeoutExpired:
+            continue
+        if r.returncode == 0:
+            with open(dst + ".key", "w", encoding="utf-8") as f:
+                f.write(key)
+        return (src, r.returncode, r.stdout, note if opt == want_opt else f"{opt.lstrip('-')}(timeout)")
+    return (src, 124, "compile timed out", "timeout")
 
 
-def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir):
+def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir, libs_dir=""):
     os.makedirs(run_dir, exist_ok=True)
     sys_name = platform.system()
     if apks:
@@ -569,9 +588,12 @@ def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir):
         with open(sh, "w", encoding="utf-8") as f:
             f.write("#!/usr/bin/env bash\nset -euo pipefail\n")
             f.write('cd "$(dirname "$0")"\n')
-            if sys_name == "Darwin":
+            if libs_dir:
+                f.write(f"export WZM_VULKAN_LIB={shlex.quote(os.path.join(os.path.abspath(libs_dir), 'libMoltenVK.dylib'))}\n")
+            elif sys_name == "Darwin":
                 f.write('export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json}"\n')
                 f.write('export DYLD_FALLBACK_LIBRARY_PATH="${DYLD_FALLBACK_LIBRARY_PATH:-/opt/homebrew/lib}"\n')
+            if sys_name == "Darwin":
                 f.write('export MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1\n')
                 f.write('export MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE=1\n')
                 f.write('export MVK_CONFIG_TEXTURE_1D_AS_2D=1\n')
@@ -584,7 +606,7 @@ def setup_run_dir(run_dir, exe_path, apks, bins_dir, target_cfg, cdn_dir):
             f.write("export WZM_APP_TASKS=${WZM_APP_TASKS:-0}\n")
             f.write("export WZM_DEFAULTS=${WZM_DEFAULTS:-0}\n")
             f.write("export WZM_JNI_QUIET=${WZM_JNI_QUIET:-1}\n")
-            f.write(f'exec "{os.path.abspath(exe_path)}" libgame.so "$@"\n')
+            f.write(f'exec {shlex.quote(os.path.abspath(exe_path))} libgame.so "$@"\n')
         os.chmod(sh, os.stat(sh).st_mode | stat.S_IEXEC)
 
 
@@ -601,7 +623,11 @@ def main():
     ap.add_argument("--dev", action="store_true", help="development build: omit -DWZM_RELEASE and compile in diagnostic capture (wzm_shot.flag, WZM_DIAG_SHOT)")
     ap.add_argument("--pgo-gen", action="store_true", help="instrument runtime and hot chunks with -fprofile-instr-generate")
     ap.add_argument("--pgo-use", default="", help="optimize runtime and hot chunks using merged LLVM .profdata")
+    ap.add_argument("--libs", default="", help="macOS: folder with SDL2.framework and libMoltenVK.dylib, used instead of Homebrew's")
+    ap.add_argument("--progress", action="store_true", help="print machine-readable progress lines")
     a = ap.parse_args()
+    global PROGRESS
+    PROGRESS = a.progress
 
     try:
         pgo_cflags, pgo_ldflags, pgo_subdir = resolve_pgo_flags(a.pgo_gen, a.pgo_use)
@@ -615,7 +641,7 @@ def main():
     build_dir = os.path.join(out_dir, "build")
     obj_dir = os.path.join(build_dir, "obj")
     run_dir = os.path.join(out_dir, "run")
-    # runtime/target objects depend on WZM_RELEASE and PGO mode and are cached by mtime
+    # runtime/target objects depend on WZM_RELEASE and PGO mode and must not share a path
     rt_obj_dir = os.path.join(obj_dir, "dev") if a.dev else obj_dir
     hot_obj_dir = os.path.join(obj_dir, pgo_subdir) if pgo_subdir else ""
     if pgo_subdir:
@@ -623,6 +649,7 @@ def main():
     for d in (out_dir, tr_dir, obj_dir, rt_obj_dir, *( [hot_obj_dir] if hot_obj_dir else [] )):
         os.makedirs(d, exist_ok=True)
 
+    progress("extract")
     meta = target_detect.inspect_input(a.apk)
     tid = meta["matched_target"]
     if not tid:
@@ -655,6 +682,7 @@ def main():
 
     gen0 = os.path.join(tr_dir, "gen")
     if not a.skip_translate:
+        progress("translate")
         dis0 = os.path.join(tr_dir, "libgame.dis")
         disassemble_if_needed(objdump, patched_so, dis0)
         translate_module(patched_so, dis0, gen0, 0, target_dir, target_cfg, a.ins_per_file, a.jobs)
@@ -669,7 +697,11 @@ def main():
 
     # Platform compiler & linker flags
     sdl_cflags, sdl_libs = [], []
-    if not win:
+    if a.libs:
+        libs = os.path.abspath(a.libs)
+        sdl_cflags = ["-F", libs, "-I", os.path.join(libs, "SDL2.framework", "Headers")]
+        sdl_libs = ["-F", libs, "-framework", "SDL2", f"-Wl,-rpath,{libs}"]
+    elif not win:
         sdl_cflags = subprocess.check_output(["pkg-config", "--cflags", "sdl2"], text=True).split()
         sdl_libs = subprocess.check_output(["pkg-config", "--libs", "sdl2"], text=True).split()
 
@@ -727,26 +759,26 @@ def main():
         rt_c_files += ["pso_async.c"]
 
     rt_headers = (
-        glob.glob(os.path.join(REPO, "runtime", "*.h"))
-        + glob.glob(os.path.join(REPO, "runtime", "*.inc"))
-        + glob.glob(os.path.join(REPO, "runtime", "fsr", "*.h"))
+        glob.glob(os.path.join(REPO, "runtime", "**", "*.h"), recursive=True)
+        + glob.glob(os.path.join(REPO, "runtime", "**", "*.inc"), recursive=True)
         + glob.glob(os.path.join(target_dir, "*.h"))
         + lua_hdrs
     )
-    rt_dep_mtime = max((os.path.getmtime(p) for p in rt_headers), default=0.0)
+    cc_id = compiler_id(cc)
+    rt_deps = cc_id + files_digest(rt_headers)
 
     jobs, objs = [], []
     for rel in rt_c_files:
         src = os.path.join(REPO, "runtime", rel)
         dst = os.path.join(rt_obj_dir, "rt_" + rel.replace(os.sep, "_") + ".o")
-        jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
+        jobs.append((cc, rt_cflags, src, dst, False, rt_deps))
         objs.append(dst)
 
     if tid == "4.5.2":
         for rel in ("hooks_452.c", "match_452.c", "bots_452.c", "stubs_452.c"):
             src = os.path.join(target_dir, rel)
             dst = os.path.join(rt_obj_dir, "t452_" + rel + ".o")
-            jobs.append((cc, rt_cflags, src, dst, False, rt_dep_mtime))
+            jobs.append((cc, rt_cflags, src, dst, False, rt_deps))
             objs.append(dst)
 
         bridge_c = os.path.join(build_dir, "mod_bridge.c")
@@ -764,15 +796,16 @@ def main():
         bridge_cmd += ["--out", bridge_c]
         subprocess.check_call(bridge_cmd)
         bridge_o = os.path.join(rt_obj_dir, "mod_bridge.c.o")
-        jobs.append((cc, rt_cflags, bridge_c, bridge_o, False, rt_dep_mtime))
+        jobs.append((cc, rt_cflags, bridge_c, bridge_o, False, rt_deps))
         objs.append(bridge_o)
 
     rt_cpp_files = [os.path.join(REPO, "runtime", "astc_decode.cpp")] + sorted(
         glob.glob(os.path.join(REPO, "runtime", "astc", "astcenc_*.cpp"))
     )
+    cpp_deps = cc_id + files_digest(glob.glob(os.path.join(REPO, "runtime", "astc", "*.h")))
     for src in rt_cpp_files:
         dst = os.path.join(obj_dir, "cpp_" + os.path.basename(src) + ".o")
-        jobs.append((cxx, cxxflags, src, dst, False, 0.0))
+        jobs.append((cxx, cxxflags, src, dst, False, cpp_deps))
         objs.append(dst)
 
     t0 = time.time()
@@ -808,6 +841,7 @@ def main():
         max_workers=a.jobs,
         hot_extra_flags=pgo_cflags,
         hot_obj_dir=hot_obj_dir,
+        dep_digest=cc_id + files_digest([os.path.join(REPO, "runtime", "rt.h"), *glob.glob(os.path.join(tr_dir, "gen*", "*imports.h"))]),
     )
     objs.extend(gen_objs)
 
@@ -825,6 +859,7 @@ def main():
         for fut in cf.as_completed(futs):
             src, rc, out, note = fut.result()
             done += 1
+            progress("compile", done, len(gjobs))
             if rc != 0:
                 failed += 1
                 print(f"[ERROR] {src}:\n{out[:1500]}", flush=True)
@@ -850,6 +885,7 @@ def main():
     else:
         link_libs = ["-lm", "-lpthread", "-lz", "-ldl", "-lX11"] + sdl_libs
 
+    progress("link")
     print(f"[build] Linking {exe} ({len(objs)} objects)...", flush=True)
     t2 = time.time()
     r = subprocess.run([cxx, f"@{rsp}", "-o", exe] + pgo_ldflags + link_libs, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -858,7 +894,7 @@ def main():
         return 1
     print(f"[build] Linked {exe} in {time.time() - t2:.1f}s ({os.path.getsize(exe) / 1e6:.1f} MB)", flush=True)
 
-    setup_run_dir(run_dir, exe, apks, bins_dir, target_cfg, a.cdn_dir)
+    setup_run_dir(run_dir, exe, apks, bins_dir, target_cfg, a.cdn_dir, a.libs)
     print(f"[done] Ready to run: {os.path.join(run_dir, 'launch.bat' if win else 'launch.sh')}", flush=True)
     return 0
 

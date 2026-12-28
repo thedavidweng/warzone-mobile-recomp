@@ -7,7 +7,7 @@ This project translates the game's ARM64 machine code into C, compiles it for yo
 ![Team Deathmatch on Nuketown, with the console HUD](docs/images/nuketown.jpg)
 
 > [!IMPORTANT]
-> This repository contains no game code or assets, and there are no prebuilt downloads. You build the game yourself from your own copy of the official APK. A built copy contains Activision's code, so do not share it.
+> Neither this repository nor its downloads contain game code or assets. The launcher builds the game on your computer from your own copy of the official APK. A built copy contains Activision's code, so do not share it.
 
 - [Platforms](#platforms)
 - [What you can play](#what-you-can-play)
@@ -50,44 +50,32 @@ On an Apple M3 at native Retina resolution, Nuketown Team Deathmatch runs at a m
 
 ## Get started
 
-You need:
+You need a Mac with Apple Silicon, your own copy of the official 4.5.2 APK (`.apk`, `.apks`, `.apkm` or `.xapk`), and 38 GB of free space.
 
-- your own copy of the official 4.5.2 APK (`.apk`, `.apks`, `.apkm` or `.xapk`)
-- about 10 GB of free space for the build
-- about 27 GB more for a full copy of the game's downloadable content (recommended)
+1. Download the `.dmg` from the [latest release](https://github.com/thedavidweng/warzone-mobile-recomp/releases/latest) and move the launcher to Applications.
+2. Open it. macOS blocks it the first time; see [First start on macOS](#first-start-on-macos).
+3. Drop your APK on the window and select **Install**. The launcher downloads the build tools and the game's content, then builds the game. If Apple's command line tools are missing, it offers to install them.
+4. Select **Play**, wait for the lobby, then press `F10` and open **Play**.
 
-These steps are for macOS. For Windows and Linux, see [Building](docs/building.md).
+![The launcher before installing](docs/images/launcher.png)
 
-1. Install the tools and get the source.
+You can stop the installation and continue later. [Launcher](docs/launcher.md) covers updates, repairs and where the files are.
 
-   ```sh
-   brew install llvm sdl2 molten-vk vulkan-loader pkg-config python
-   git clone https://github.com/thedavidweng/warzone-mobile-recomp.git
-   cd warzone-mobile-recomp
-   ```
+On other systems, or to build by hand, see [Building](docs/building.md).
 
-2. Check that your APK is a supported version. The output should contain `"matched_target": "4.5.2"`.
+### First start on macOS
 
-   ```sh
-   python3 tools/target_detect.py /path/to/warzone_mobile.apkm
-   ```
+macOS blocks the launcher the first time because it is not signed with an Apple developer certificate:
 
-3. Save the game's downloadable content while Activision's download servers are still up. Follow [Game content](docs/building.md#game-content).
+1. Open the launcher, then close the warning with **Done**.
+2. Go to **System Settings > Privacy & Security**, scroll down to **Security** and select **Open Anyway**.
+3. Confirm with **Open Anyway** and your password.
 
-4. Build. Keep the output folder outside this repository.
+If macOS says that the launcher is damaged, or **Open Anyway** is missing, run this in Terminal and open it again:
 
-   ```sh
-   python3 tools/build_wzm.py \
-     --apk /path/to/warzone_mobile.apkm \
-     --out /path/to/wzm-build \
-     --cdn-dir /path/to/cdn_backup
-   ```
-
-5. Start the game, wait for the lobby, then press `F10` and open **Play**.
-
-   ```sh
-   /path/to/wzm-build/run/launch.sh
-   ```
+```sh
+xattr -dr com.apple.quarantine "/Applications/Warzone Mobile Recompiled.app"
+```
 
 ## Controls
 
@@ -125,7 +113,7 @@ No. The generated C reproduces the machine code instruction by instruction and i
 No. The game runs against a local stand-in for the online services. Progress and purchases from the official game are not available.
 
 **Does it connect to the internet?**
-Only for game content. If a texture or model file is missing, it is downloaded once from the official content server and saved. You can [turn this off](docs/playing.md#downloads).
+The game does, but only for its content. If a texture or model file is missing, it is downloaded once from the official content server and saved. You can [turn this off](docs/playing.md#downloads). The launcher also downloads build tools and checks GitHub for its own updates.
 
 **Where do I get the APK?**
 From a device where you installed the game. This project does not host it, and we cannot help you find it.
@@ -134,6 +122,7 @@ From a device where you installed the game. This project does not host it, and w
 
 | Guide | What it covers |
 | --- | --- |
+| [Launcher](docs/launcher.md) | Installing, updating and repairing the game |
 | [Building](docs/building.md) | All platforms, game content, build options, profile-guided builds |
 | [Playing](docs/playing.md) | Menu, keys, controllers, settings, command-line launch |
 | [LAN play](docs/lan.md) | Hosting and joining, test status, diagnostics |

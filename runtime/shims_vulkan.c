@@ -91,7 +91,9 @@ int rt_vk_init(void) {
 #elif defined(__APPLE__)
     /* MoltenVK reads NSProcessInfo environment snapshotted at process launch, so runtime
      * MVK_CONFIG_* tuning is passed via VK_EXT_layer_settings in h_create_instance(). */
-    vk_lib = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
+    /* WZM_VULKAN_LIB names the library of a build made with --libs, whose computer may have no Homebrew. */
+    const char *own = getenv("WZM_VULKAN_LIB");
+    vk_lib = dlopen(own ? own : "libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!vk_lib) vk_lib = dlopen("/opt/homebrew/opt/vulkan-loader/lib/libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!vk_lib) vk_lib = dlopen("libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!vk_lib) vk_lib = dlopen("/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib", RTLD_NOW | RTLD_LOCAL);
@@ -155,6 +157,7 @@ static int gpu_pick(void **devs, uint32_t n, int log) {
                      (by_index || by_name) ? want : "");
     return best;
 }
+static int host_has_instance_ext(const char *n);
 int rt_vk_probe_memory(uint64_t *devlocal_mb, uint64_t *usable_mb, char *name, size_t nn) {
     *devlocal_mb = *usable_mb = 0; if (nn) name[0] = 0;
     if (!rt_vk_init()) return 0;
@@ -169,9 +172,11 @@ int rt_vk_probe_memory(uint64_t *devlocal_mb, uint64_t *usable_mb, char *name, s
     uint8_t ici[64]; memset(ici, 0, sizeof ici); *(int32_t *)ici = 1;   /* VkInstanceCreateInfo: no app info, layers or extensions */
 #ifdef __APPLE__
     static const char *const apple_pe = "VK_KHR_portability_enumeration";
-    *(uint32_t *)(ici + 16) = 1u; /* VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR */
-    *(uint32_t *)(ici + 48) = 1u;
-    *(const char *const **)(ici + 56) = &apple_pe;
+    if (host_has_instance_ext(apple_pe)) {   /* the Vulkan loader needs it, MoltenVK on its own does not know it */
+        *(uint32_t *)(ici + 16) = 1u; /* VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR */
+        *(uint32_t *)(ici + 48) = 1u;
+        *(const char *const **)(ici + 56) = &apple_pe;
+    }
 #endif
     void *inst = NULL; if (ci(ici, NULL, &inst) != 0 || !inst) return 0;
     uint32_t n = 0; void *pd[16]; int ok = 0;

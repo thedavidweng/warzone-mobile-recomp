@@ -1,4 +1,5 @@
 [tools]
+go = "1"
 hk = "2"
 ruff = "0.17"
 uv = "latest"
@@ -70,5 +71,18 @@ zizmor --no-online-audits .github/workflows
 [tasks.test]
 run = "uv run --frozen pytest -n auto --reruns 1 --reruns-delay 1 --cov=scrub_log --cov=gen_target_matrix --cov-fail-under=50"
 
+[tasks.lint-launcher]
+dir = "launcher"
+run = """
+test -z "$(gofmt -l .)"
+go vet ./...
+GOOS=windows go vet .
+GOOS=darwin go vet .
+"""
+
+[tasks.test-launcher]
+dir = "launcher"
+run = "go test -race ./..."
+
 [tasks.gate]
-run = ["mise run check-hygiene ::: lint-python ::: lint-quality ::: lint-workflows ::: test"]
+run = ["mise run check-hygiene ::: lint-python ::: lint-quality ::: lint-workflows ::: lint-launcher ::: test ::: test-launcher"]

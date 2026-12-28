@@ -1,0 +1,15 @@
+export default {
+  name: "Warzone Mobile Recompiled",
+  identifier: "com.thedavidweng.warzone-mobile-recomp",
+  slug: "wzm-launcher",
+  version: "0.1.4", // x-release-please-version
+  copyright: "Copyright (C) 2026 the warzone-mobile-recomp contributors",
+  resources: ["../recompiler", "../runtime", "../targets", "../tools", "../LICENSE", "../NOTICE.md", "internal/view/icons/LICENSE-phosphor"],
+  i18n: { dir: "locales", source: "en" },
+  updates: {
+    github: "thedavidweng/warzone-mobile-recomp",
+    publicKey: "IqMEPML/H1AKMs5z5lMqTpXrB3XGqfUuDoqfq9+aguM=",
+    changelog: "../CHANGELOG.md",
+  },
+  macos: { minimumSystemVersion: "14.4" },
+};
