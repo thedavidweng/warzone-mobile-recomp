@@ -144,6 +144,7 @@ static void ev_wake(volatile uint8_t *sig, int all) {
 #else
 #include <limits.h>
 #include <sys/syscall.h>
+#include <unistd.h>
 static void ev_sleep(volatile uint8_t *sig, uint32_t ms) {
     uint32_t v = __atomic_load_n((volatile uint32_t *)sig, __ATOMIC_SEQ_CST); if (v & 0xff) return;
     struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000 };
