@@ -530,6 +530,7 @@ def compile_one(args):
 
 # The runtime opens the paths in these files with fopen, which takes the ANSI code page on Windows.
 PATHS_ENCODING = "mbcs" if os.name == "nt" else "utf-8"
+MAX_CONTENT_PATH = 380  # the runtime adds names of up to 130 bytes and has room for 511
 
 
 def setup_run_dir(run_dir, exe_path, apks, bins_dir, cdn_dir, libs_dir=""):
@@ -614,6 +615,8 @@ def main():
     ap.add_argument("--libs", default="", help="macOS: folder with SDL2.framework and libMoltenVK.dylib, used instead of Homebrew's")
     ap.add_argument("--progress", action="store_true", help="print machine-readable progress lines")
     a = ap.parse_args()
+    if len(os.path.abspath(a.cdn_dir or ".").encode()) > MAX_CONTENT_PATH:
+        raise SystemExit(f"The path of the content folder is too long. Move it to one of at most {MAX_CONTENT_PATH} bytes.")
     global PROGRESS
     PROGRESS = a.progress
 
