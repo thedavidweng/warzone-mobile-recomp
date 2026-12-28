@@ -157,9 +157,11 @@ def scan(tr, entries, start, end, insns, jt):
             elif mn in ('br', 'braa', 'brab', 'braaz', 'brabz'):
                 u = mentioned(ops) & K; gc |= cur & u; du |= (cur >> 128) & u
                 tg = jt.get(a)
-                if tg is None:      # through a loaded pointer: a tail call, but the dispatch also serves its targets in here
+                if tg is None:
+                    # through a loaded pointer: a tail call, or a jump to an address in here that data or an adr holds
+                    # (elfmodel.extra_entries lists every such address)
                     gm |= (cur >> 64) & ARGS; dret |= cur >> 128
-                    for t in jt.get('in', ix): go(t)
+                    for t in tr.extra_entries.get(start, ()): go(t)
                 else:
                     if tg == 'all':     # anywhere: inside (the dispatch targets) and outside (rt_call), so every register
                         gm |= (cur >> 64) & ALL; dret |= cur >> 128; tg = jt.get('in', ix)
