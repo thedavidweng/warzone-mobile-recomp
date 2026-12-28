@@ -12,7 +12,7 @@ Large parts of this repository started as code from two projects. Neither has pu
 
 | Upstream project | Where its code is used |
 | --- | --- |
-| [Warzone-Mobile-Recompiled](https://github.com/brxnxvv77-prog/Warzone-Mobile-Recompiled) by brxnxvv77-prog | `recompiler/arm64rec.py`, `recompiler/build.py`, `recompiler/elfmodel.py`; everything in `runtime/` except `overlay_vk.c`, `overlay_vk.h` and the third-party code below; `targets/3.10/` |
+| [Warzone Mobile Recompiled](https://github.com/Warzone-Mobile-Recompiled/wzm-releases) by [Takeru (DevCatLink)](https://github.com/DevCatLink) | `recompiler/arm64rec.py`, `recompiler/build.py`, `recompiler/elfmodel.py`; everything in `runtime/` except `overlay_vk.c`, `overlay_vk.h` and the third-party code below; `targets/3.10/` |
 | [WZM-4.5.2-offline-source](https://github.com/Pixelgamer4k/WZM-4.5.2-offline-source) by Pixelgamer4k | Logic and Lua ported into `hooks_452.c`, `match_452.c` and `bots_452.c` in `targets/4.5.2/` |
 
 If you are one of these authors and want something changed or removed, please open an issue.
