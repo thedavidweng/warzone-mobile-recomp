@@ -15,6 +15,7 @@ import re, sys, os, struct, bisect, collections
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from elfmodel import Elf
+import reglive
 
 # name prefixes of generated functions; a second module (--module N) gets m<N>_f_ / m<N>_fb_
 FN = 'f_'
@@ -27,6 +28,8 @@ FILEPFX = ''      # generated file names: rec_NNNN.c / functable.c, or m<N>_rec_
 # ----------------------------------------------------------------------------------
 LINE_RE = re.compile(r'^\s*([0-9a-f]+):\s*(?:[0-9a-f]{2} [0-9a-f]{2} [0-9a-f]{2} [0-9a-f]{2}\s*)?\t([^\t]+)(?:\t(.*))?$')
 
+LINE_RE_B = re.compile(LINE_RE.pattern.encode())
+
 def parse_dis(path, lo=None, hi=None):
     """yield (addr, mnemonic, operand_string) from llvm-objdump -d --no-show-raw-insn output"""
     with open(path) as f:
@@ -36,6 +39,43 @@ def parse_dis(path, lo=None, hi=None):
             a = int(m.group(1), 16)
             if lo is not None and a < lo: continue
             if hi is not None and a >= hi: break
+            mn = m.group(2).strip(); ops = (m.group(3) or '')
+            i = ops.find('//')
+            if i >= 0: ops = ops[:i]
+            yield a, mn, ops.strip()
+
+def dis_seek(f, addr):
+    """byte offset in the open (binary) disassembly of the first instruction line at or after addr"""
+    f.seek(0, 2); lo, hi = 0, f.tell()
+    def line_at(o):
+        """(offset, address) of the first instruction line starting at or after byte o"""
+        f.seek(o)
+        if o: f.readline(); o = f.tell()               # o may be inside a line
+        while True:
+            line = f.readline()
+            if not line: return o, None
+            m = LINE_RE_B.match(line.rstrip(b'\r\n'))
+            if m: return o, int(m.group(1), 16)
+            o += len(line)
+    first, a0 = line_at(0)
+    if a0 is None or a0 >= addr: return first
+    while hi - lo > 1:                                  # line_at(lo) is below addr, line_at(hi) is not
+        mid = (lo + hi) // 2
+        _, a = line_at(mid)
+        if a is not None and a < addr: lo = mid
+        else: hi = mid
+    return line_at(hi)[0]
+
+def parse_dis_range(path, lo, hi):
+    """parse_dis for the addresses lo <= a < hi, without reading what comes before"""
+    with open(path, 'rb') as f:
+        f.seek(dis_seek(f, lo))
+        for line in f:
+            m = LINE_RE.match(line.decode('utf-8', 'replace').rstrip('\r\n'))
+            if not m: continue
+            a = int(m.group(1), 16)
+            if a >= hi: break
+            if a < lo: continue
             mn = m.group(2).strip(); ops = (m.group(3) or '')
             i = ops.find('//')
             if i >= 0: ops = ops[:i]
@@ -347,19 +387,9 @@ def _build_cfg(fc, insns):
             else: exits[i] = True
     return idx, succs, exits, direct_targets, has_br, br_sites
 
-def _restricted_br_targets(tr, start, fc_addrs, direct_targets, br_sites):
-    listed = tr.listed_br_targets.get(start)
-    if listed: return listed
-    bt = getattr(tr, 'br_targets', {})
-    if not br_sites or not all(b in bt for b in br_sites):
-        return None
-    tg = set()
-    for b in br_sites: tg |= bt[b][0]
-    entries = direct_targets | tg | set(tr.extra_entries.get(start, ()))
-    straight = all(bt[b][1] < b and not any(x in entries for x in fc_addrs if bt[b][1] < x <= b) for b in br_sites)
-    if tg and straight and all(x in fc_addrs for x in tg):
-        return tg
-    return None
+def _restricted_br_targets(fc, direct_targets, br_sites):
+    if fc.br_plan is None: fc.br_plan = br_plan(fc.tr, fc.start, fc.end, fc.insns, br_sites, direct_targets)
+    return fc.br_plan[0]
 
 def _analyze_flags(fc, insns, cfg):
     """Exact backward NZCV liveness analysis over the function's CFG.
@@ -370,7 +400,7 @@ def _analyze_flags(fc, insns, cfg):
     sl_sites = getattr(fc.tr, 'sl_sites', {})
     insn_hooks = getattr(fc.tr, 'insn_hooks', ())
     if has_br:
-        rtg = _restricted_br_targets(fc.tr, fc.start, fc.addrs, direct_targets, br_sites)
+        rtg = _restricted_br_targets(fc, direct_targets, br_sites)
         all_targets = (direct_targets | rtg) if rtg is not None else set(fc.addrs)
     else:
         all_targets = direct_targets
@@ -436,7 +466,7 @@ def _analyze_stack_nv(fc, insns, cfg):
         return set()
     eff_succs = succs
     if has_br:
-        rtg = _restricted_br_targets(fc.tr, fc.start, fc.addrs, direct_targets, br_sites)
+        rtg = _restricted_br_targets(fc, direct_targets, br_sites)
         if rtg is None:
             return set()
         br_dests = [idx[t] for t in rtg if t in idx]
@@ -491,6 +521,7 @@ class FuncCtx:
         self.has_br = False
         self.br_sites = []        # addresses of this function's br instructions
         self.restricted = None    # br dispatch limited to the jump-table targets (set of addresses), or None
+        self.br_plan = None       # br_plan() of this function, once decided
         self.nv_sp_addrs = set()  # addresses where [sp, #imm] scalar mem ops can safely be non-volatile
         self.unsupported = []
 
@@ -656,6 +687,13 @@ class Translator:
                 else:
                     lines = lines + ['R%d = rt_sl_translate(R%d);' % (sl_sites[a], sl_sites[a])]
                 self.sl_sites_done.add(a)
+            lv = getattr(self, 'live', None)
+            if lv is not None and not getattr(self, 'verify_callsets', False) and start not in self.listed_br_targets and any('STORE_ALL()' in l for l in lines):
+                try: n = lv.site(self, start, mn, ops)          # registers this place has to write back (reglive.py)
+                except ValueError: n = None
+                if n is not None:
+                    lines = [l.replace('STORE_ALL()', '@@SA%x@@' % n) for l in lines]
+                    if mn[:2] == 'bl': k = lv.kept(self, mn, ops); lines = [l.replace('LOAD_ALL()', '@@LA%x@@' % k) for l in lines]
             if a in insn_hooks:
                 lines = ['STORE_ALL(); { int ih_ = rt_insn_hook(c, %d, 0x%x); LOAD_ALL(); if (ih_ == 1) return; if (ih_ == 2) goto ih_skip_%x; }' % (MODULE, a, a)] + lines + ['ih_skip_%x:;' % a]
             body.append((a, lines))
@@ -889,7 +927,7 @@ class Translator:
         ins = inl.get(t)
         if ins is None: return None
         sub = FuncCtx(self, t, ins[-1][0] + 4, ins)
-        sub.xs, sub.vs = fc.xs, fc.vs
+        sub.xs, sub.vs = fc.xs, fc.vs; sub.outer = fc
         tag = 'I%x' % a
         code = []
         try:
@@ -962,7 +1000,7 @@ class Translator:
         call = self.callee_expr(t) or 'rt_call(c, IMG(0x%x));' % t
         cs = self.call_set(t)
         if cs is not None and not MODULE:
-            return [self.reduced_call(fc, a, call, cs)]
+            return [self.reduced_call(fc, a, t, call, cs)]
         # After a normal return the guest sp is what it was at the call (AAPCS64). If it is not, the callee did a
         # non-local unwind in guest code (LuaJIT's lj_vm_unwind_c / lj_vm_unwind_ff reset sp to an outer C frame and
         # return from / continue in that frame): this host frame is dead, so leave it without touching the state.
@@ -985,15 +1023,23 @@ class Translator:
         m = cs.get(k, -1)
         return None if m == -1 else m
 
-    def reduced_call(self, fc, a, call, m):
+    def reduced_call(self, fc, a, t, call, m):
         xs = [n for n in fc.xs if (m >> n) & 1 or n in (29, 30)]
         vs = [n for n in fc.vs if (m >> (32 + n)) & 1]
-        verify = getattr(self, 'verify_callsets', False)
+        verify = getattr(self, 'verify_callsets', False); lv = getattr(self, 'live', None); sf = 'SAVE_F();'
+        if lv is not None and not verify:
+            need = lv.m(self, t); f = fc
+            while f is not None: need |= lv.own(lv.U, f.start); f = getattr(f, 'outer', None)
+            drop = reglive.K & ~need
+            xst = [n for n in xs if not (drop >> n) & 1]; vst = [n for n in vs if not (drop >> (32 + n)) & 1]
+            if drop & reglive.FL: sf = ''
+            kept = lv.kept(self, 'bl', '0x%x' % t)
+        else: xst, vst, kept = xs, vs, 0
         if verify: st = 'STORE_ALL();'
-        elif WRITTEN_ONLY: st = '@@ST%s|%s@@ SAVE_F();' % (','.join(map(str, xs)), ','.join(map(str, vs)))   # emit_function keeps the written ones
-        else: st = ' '.join(['c->x[%d] = R%d;' % (n, n) for n in xs] + ['c->sp = SP;'] + ['c->v[%d] = V%d;' % (n, n) for n in vs] + ['SAVE_F();'])
-        ldx = [n for n in fc.xs if (m >> n) & 1]
-        ld = ' '.join(['R%d = c->x[%d];' % (n, n) for n in ldx] + ['V%d = c->v[%d];' % (n, n) for n in vs] + ['LOAD_F();'])
+        elif WRITTEN_ONLY: st = '@@%s%s|%s@@ %s' % ('SN' if getattr(fc, 'outer', None) else 'ST', ','.join(map(str, xst)), ','.join(map(str, vst)), sf)   # emit_function keeps the written ones
+        else: st = ' '.join(['c->x[%d] = R%d;' % (n, n) for n in xst] + ['c->sp = SP;'] + ['c->v[%d] = V%d;' % (n, n) for n in vst] + [sf])
+        ldx = [n for n in fc.xs if ((m & ~kept) >> n) & 1]
+        ld = ' '.join(['R%d = c->x[%d];' % (n, n) for n in ldx] + ['V%d = c->v[%d];' % (n, n) for n in vs if not (kept >> (32 + n)) & 1] + ['LOAD_F();'])
         chk = ''
         if verify:
             chk = ' '.join(['if (c->x[%d] != R%d) rt_callset_bad(c, IMG(0x%x), %d);' % (n, n, a, n) for n in fc.xs if n not in ldx] +
@@ -2491,6 +2537,8 @@ INLINE_BAD_MN = set(CALLSET_ALL_MN) | {'bl', 'mrs', 'msr', 'ldxr', 'ldaxr', 'stx
 # call or the return) changes nothing. Writes are found in the emitted C (assignments to R<n> / V<n> / SP), not counting
 # the reloads themselves. WZM_WRITTEN_ONLY=0: store everything as before.
 WRITTEN_ONLY = os.environ.get('WZM_WRITTEN_ONLY', '1') != '0'
+# Of those, only the ones somebody can read: reglive.py (2026-12-20). WZM_LIVE=0: all of them as before.
+LIVE = os.environ.get('WZM_LIVE', '1') != '0'
 # Guest registers in host registers across calls: each translated function's Ctx pointer is declared restrict. Guest
 # memory is reached only through addresses computed from guest values (never through c), and every call that can
 # change the Ctx gets c passed, so the guest register file c->x / c->v / c->sp is private to the function's c. With
@@ -2498,7 +2546,7 @@ WRITTEN_ONLY = os.environ.get('WZM_WRITTEN_ONLY', '1') != '0'
 # host registers instead of storing them to c->x and loading them back across guest memory accesses.
 # WZM_RESTRICT=0: plain Ctx *c.
 RESTRICT = '__restrict ' if os.environ.get('WZM_RESTRICT', '1') != '0' else ''
-_RELOAD_RE = re.compile(r'\bR(\d+) = c->x\[\1\];|\bV(\d+) = c->v\[\2\];|\bSP = c->sp;|@@ST[^@]*@@')
+_RELOAD_RE = re.compile(r'\bR(\d+) = c->x\[\1\];|\bV(\d+) = c->v\[\2\];|\bSP = c->sp;|@@S[TN][^@]*@@')
 _WRITE_RE = re.compile(r'\b(R|V)(\d+)(?:\.[a-z0-9]+\[[^\]]*\])?\s*=(?!=)|\bSP\s*=(?!=)|&(R|V)(\d+)\b|&SP\b')
 def written_regs(body):
     xs, vs, sp = set(), set(), False
@@ -2511,7 +2559,9 @@ def written_regs(body):
                 elif k == 'R': xs.add(int(n))
                 else: vs.add(int(n))
     return xs, vs, sp
-_ST_RE = re.compile(r'@@ST([0-9,]*)\|([0-9,]*)@@')
+_SA_RE = re.compile(r'@@SA([0-9a-f]+)@@')
+_LA_RE = re.compile(r'@@LA([0-9a-f]+)@@')
+_ST_RE = re.compile(r'@@S([TN])([0-9,]*)\|([0-9,]*)@@')
 
 def leaf_inlineable(tr, start, end, insns, summ):
     """True for a function whose code can be copied into its callers: few instructions, one entry, no hook, no calls
@@ -2610,6 +2660,46 @@ def callset_closure(summ):
                 for u in comp: res[u] = m
     return res
 
+SPBIT = 1 << 64
+_GOTO_RE = re.compile(r'goto L_([0-9a-f]+);')
+def dirty_regs(fc, body, extra, wm):
+    """instruction address -> registers that differ (on some path) from the Ctx when its write-back happens. After a call
+    everything was either stored before it or loaded after it, so the next call only has to store what changed since."""
+    ix = {a: i for i, (a, _) in enumerate(body)}; mn = {a: m for a, m, _ in fc.insns}; gen = []; kind = []; succ = []
+    disp = [ix[x] for x in (fc.restricted if fc.restricted is not None else fc.addrs) if x in ix] if fc.has_br else []
+    for i, (a, lines) in enumerate(body):
+        x, v, sp = written_regs([(a, lines)]); g = sum(1 << n for n in x) | sum(1 << (32 + n) for n in v) | (SPBIT if sp else 0)
+        txt = ' '.join(lines); k = 0; cl = 0
+        if 'LOAD_ALL()' in txt or '@@LA' in txt: k = 1
+        else:
+            m = _ST_RE.search(txt)
+            if m and m.group(1) == 'T':
+                k = 2
+                for n in m.group(2).split(','): cl |= 1 << int(n) if n else 0
+                for n in m.group(3).split(','): cl |= 1 << (32 + int(n)) if n else 0
+                for r in _RELOAD_RE.finditer(txt):
+                    if r.group(1): cl |= 1 << int(r.group(1))
+                    elif r.group(2): cl |= 1 << (32 + int(r.group(2)))
+                cl |= SPBIT
+        gen.append(g); kind.append((k, cl)); s = [ix[t] for t in (int(z, 16) for z in _GOTO_RE.findall(txt)) if t in ix]
+        if 'IJUMP(' in txt: s += disp
+        if mn.get(a) not in ('b', 'ret', 'retaa', 'retab', 'br', 'braa') and i + 1 < len(body): s.append(i + 1)
+        succ.append(s)
+    st = [None] * len(body); work = [ix[a] for a in [fc.start] + extra if a in ix]; res = {}
+    if body: work.append(0)
+    for i in work: st[i] = 0
+    import heapq
+    heapq.heapify(work); inw = set(work)
+    while work:
+        i = heapq.heappop(work); inw.discard(i); d = st[i] | gen[i]; k, cl = kind[i]
+        o = 0 if k == 1 else d & ~cl
+        for j in succ[i]:
+            if st[j] is None or o & ~st[j]:
+                st[j] = (st[j] or 0) | o
+                if j not in inw: heapq.heappush(work, j); inw.add(j)
+    for i, (a, _) in enumerate(body): res[a] = (wm if st[i] is None else st[i] | gen[i]) & wm
+    return res
+
 def emit_function(tr, start, end, insns, out):
     have = set(a for a, _, _ in insns)
     need = [start] + sorted(tr.extra_entries.get(start, ()))
@@ -2625,13 +2715,12 @@ def emit_function(tr, start, end, insns, out):
         return EncFunc()
     fc, body = tr.translate_function(start, end, insns)
     if fc.has_br:
-        # every br of the function is a bounded jump table whose targets are instructions of this function, or its
-        # targets are listed (--br-targets): dispatch over those only. Otherwise every instruction is a possible target, the dispatch switch turns the
-        # whole function into single-instruction blocks, and big ones must be compiled unoptimised (optnone_fn).
-        # The bound of a jump table was found scanning in address order: it holds only if nothing can enter the code
-        # between the range check and the br (no branch target, extra entry or table target in between).
-        fc.restricted = _restricted_br_targets(tr, start, fc.addrs, fc.targets, fc.br_sites)
+        fc.restricted, proven, how = br_plan(tr, start, end, insns, fc.br_sites, fc.targets)
+        if how == 'flow': tr.stats['info:br-functions-solved-by-flow'] += 1
         tr.stats['info:br-functions-%s' % ('table-dispatch' if fc.restricted is not None else 'full-dispatch')] += 1
+        if getattr(tr, 'live', None) is not None and br_plan(tr, start, end, insns, fc.br_sites, direct_targets(start, end, insns))[:2] != (fc.restricted, proven):
+            # a jump could reach code whose registers were never written back
+            raise RuntimeError('register liveness and the emitted jump dispatch disagree in function %#x (reglive.py, br_plan)' % start)
     xs, vs = fc.xs, fc.vs   # regs_used(insns) plus the registers of inlined leaves
     extra = sorted(tr.extra_entries.get(start, ()))
     name = (FB + '%x') % start if extra else (FN + '%x') % start
@@ -2662,19 +2751,42 @@ def emit_function(tr, start, end, insns, out):
         wx, wv, wsp = written_regs(body)
         stv = ' '.join(['c->x[%d] = R%d;' % (n, n) for n in xs if n in wx] + (['c->sp = SP;'] if wsp else []) +
                        ['c->v[%d] = V%d;' % (n, n) for n in vs if n in wv] + ['SAVE_F();'])
+        wm = sum(1 << n for n in wx) | sum(1 << (32 + n) for n in wv) | (SPBIT if wsp else 0)
+        dirty = dirty_regs(fc, body, sorted(tr.extra_entries.get(start, ())), wm)     # registers changed since the Ctx last had them
+        cur = [wm]
         def st_sub(m):
-            sx = [int(n) for n in m.group(1).split(',') if n]; sv = [int(n) for n in m.group(2).split(',') if n]
-            return ' '.join(['c->x[%d] = R%d;' % (n, n) for n in sx if n in wx] + (['c->sp = SP;'] if wsp else []) +
-                            ['c->v[%d] = V%d;' % (n, n) for n in sv if n in wv])
-        body = [(a, [_ST_RE.sub(st_sub, l) for l in lines]) for a, lines in body]
+            sx = [int(n) for n in m.group(2).split(',') if n]; sv = [int(n) for n in m.group(3).split(',') if n]; d = cur[0] if m.group(1) == 'T' else wm
+            return ' '.join(['c->x[%d] = R%d;' % (n, n) for n in sx if (d >> n) & 1] + (['c->sp = SP;'] if d & SPBIT else []) +
+                            ['c->v[%d] = V%d;' % (n, n) for n in sv if (d >> (32 + n)) & 1])
+        def body_sub(rx, f):
+            r = []
+            for a, lines in body:
+                cur[0] = dirty.get(a, wm) if dirty is not None else wm
+                r.append((a, [rx.sub(f, l) for l in lines] if any('@@' in l for l in lines) else lines))
+            return r
+        body = body_sub(_ST_RE, st_sub)
         tr.stats['info:written-only-functions'] += 1
+        sites = {}
+        def sa_sub(m):
+            n = int(m.group(1), 16); drop = reglive.K & ~n; d = cur[0]
+            s = ' '.join(['c->x[%d] = R%d;' % (n, n) for n in xs if (d >> n) & 1 and not (drop >> n) & 1] + (['c->sp = SP;'] if d & SPBIT else []) +
+                         ['c->v[%d] = V%d;' % (n, n) for n in vs if (d >> (32 + n)) & 1 and not (drop >> (32 + n)) & 1] + (['SAVE_F();'] if not drop & reglive.FL else []))
+            return 'ST_%d_()' % sites.setdefault(s, len(sites))
+        body = body_sub(_SA_RE, sa_sub)
     else:
+        sites = {}; body = [(a, [_SA_RE.sub('STORE_ALL()', l) for l in lines]) for a, lines in body]
         stv = ' '.join(['c->x[%d] = R%d;' % (n, n) for n in sorted(xs)] + ['c->sp = SP;'] + ['c->v[%d] = V%d;' % (n, n) for n in vs] + ['SAVE_F();'])
         if WRITTEN_ONLY:
             def st_sub_all(m):
-                sx = [int(n) for n in m.group(1).split(',') if n]; sv = [int(n) for n in m.group(2).split(',') if n]
+                sx = [int(n) for n in m.group(2).split(',') if n]; sv = [int(n) for n in m.group(3).split(',') if n]
                 return ' '.join(['c->x[%d] = R%d;' % (n, n) for n in sx] + ['c->sp = SP;'] + ['c->v[%d] = V%d;' % (n, n) for n in sv])
             body = [(a, [_ST_RE.sub(st_sub_all, l) for l in lines]) for a, lines in body]
+    lsites = {}
+    def la_sub(m):
+        k = int(m.group(1), 16)
+        s = ' '.join(['R%d = c->x[%d];' % (n, n) for n in sorted(xs) if not (k >> n) & 1] + ['SP = c->sp;'] + ['V%d = c->v[%d];' % (n, n) for n in vs if not (k >> (32 + n)) & 1] + ['LOAD_F();'])
+        return 'LD_%d_()' % lsites.setdefault(s, len(lsites))
+    body = [(a, [_LA_RE.sub(la_sub, l) for l in lines]) for a, lines in body]
     # A function that never reads or writes the flags passes c->nzcv through untouched: no copy in or out
     # (identical behaviour, less work at every entry, call and return)
     if fc.uses_flags:
@@ -2683,6 +2795,8 @@ def emit_function(tr, start, end, insns, out):
         out.write('#define LOAD_F() ((void)0)\n#define SAVE_F() ((void)0)\n')
     out.write('#define LOAD_ALL() do { %s } while (0)\n' % ld)
     out.write('#define STORE_ALL() do { %s } while (0)\n' % stv)
+    for s, n in sites.items(): out.write('#define ST_%d_() do { %s } while (0)\n' % (n, s))
+    for s, n in lsites.items(): out.write('#define LD_%d_() do { %s } while (0)\n' % (n, s))
     out.write('  LOAD_ALL();\n')
     is_optnone = optnone_fn(fc, insns)
     cgoto_plan = None
@@ -2728,8 +2842,10 @@ def emit_function(tr, start, end, insns, out):
     out.write('  STORE_ALL(); %s return;\n' % (tr.callee_expr(end) or 'rt_call(c, IMG(0x%x));' % end))
     if fc.has_br:
         if fc.restricted is not None:
-            miss_stmt = ('STORE_ALL(); if (ijt_ >= IMG(0x%x) && ijt_ < IMG(0x%x)) '
-                         'rt_trap(c, ijt_, "indirect jump outside its jump table"); else rt_call(c, ijt_); return;' % (start, end))
+            # the start and the other entries are functions of their own: a tail call may go there
+            miss_stmt = ('STORE_ALL(); if (ijt_ > IMG(0x%x) && ijt_ < IMG(0x%x)%s) '
+                         'rt_trap(c, ijt_, "indirect jump outside its jump table"); else rt_call(c, ijt_); return;'
+                         % (start, end, ''.join(' && ijt_ != IMG(0x%x)' % e for e in extra)))
             disp_targets = sorted(fc.restricted)
         else:
             miss_stmt = 'STORE_ALL(); rt_call(c, ijt_); return;'
@@ -2750,10 +2866,344 @@ def emit_function(tr, start, end, insns, out):
         else:
             cases = ' '.join('case 0x%x: goto L_%x;' % (a, a) for a in disp_targets)
             out.write('ijump_dispatch_:\n  switch (ijt_ - IMG(0)) { %s default: %s }\n' % (cases, miss_stmt))
-    out.write('#undef LOAD_ALL\n#undef STORE_ALL\n')
+    out.write('#undef LOAD_ALL\n#undef STORE_ALL\n' + ''.join('#undef ST_%d_\n' % n for n in sites.values()) + ''.join('#undef LD_%d_\n' % n for n in lsites.values()))
     if fc.has_br: out.write('#undef IJUMP\n')
     out.write('}\n\n')
     return fc
+
+# ---- jump tables, resolved per function over its control flow (2026-12-17) ----
+# elfmodel's scan reads the disassembly in address order, so it accepts a table only when nothing can enter the code
+# between the range check and the br. It missed tables indexed by a masked value (`and x9, x9, #0xff`: no range check at
+# all), tables with a second copy of the range check further down that jumps back in (`cmp; b.ls <table code>`, usual
+# for loops and shared tails) and table addresses set up before a loop. Each of those functions was then dispatched over every
+# instruction: thousands of single-instruction blocks, minutes of compile time for one file and slow code in hot functions.
+# Here the value of the jump register is followed backwards along EVERY path: the table and base must be the same
+# constants on all of them and the index must have a bound on each. A function gets the short dispatch only if all its br
+# are solved together (the jumps between them are part of the paths, repeated until nothing changes); otherwise it
+# keeps the full dispatch as before. WZM_JT_FLOW=0 turns it off.
+JT_FLOW = os.environ.get('WZM_JT_FLOW', '1') != '0'
+_JT_FLAGS = {'cmp', 'cmn', 'tst', 'ccmp', 'ccmn', 'adds', 'subs', 'ands', 'bics', 'adcs', 'sbcs', 'negs', 'ngcs', 'fcmp', 'fcmpe', 'fccmp',
+             'fccmpe', 'msr', 'rmif', 'setf8', 'setf16', 'cfinv', 'bl', 'blr', 'svc'}
+_JT_NODEF = {'cmp', 'cmn', 'tst', 'ccmp', 'ccmn', 'str', 'stp', 'stur', 'strb', 'strh', 'sturb', 'sturh', 'stlr', 'stlrb', 'stlrh', 'stnp', 'b', 'cbz', 'cbnz',
+             'tbz', 'tbnz', 'ret', 'br', 'nop', 'dmb', 'dsb', 'isb', 'prfm', 'prfum', 'fcmp', 'fcmpe', 'fccmp', 'fccmpe', 'clrex', 'hint', 'bti', 'yield'}
+_JT_LD = {'ldrb': (1, False), 'ldrh': (2, False), 'ldrsb': (1, True), 'ldrsh': (2, True), 'ldrsw': (4, True)}
+_JT_HEX = re.compile(r'^#?(-?0x[0-9a-f]+|-?[0-9]+)')
+def _jt_reg(t):
+    t = t.strip()
+    if t in ('xzr', 'wzr'): return 31
+    return int(t[1:]) if len(t) > 1 and t[0] in 'xw' and t[1:].isdigit() else None
+def _jt_imm(t):
+    m = _JT_HEX.match(t.strip())
+    return int(m.group(1), 0) if m else None
+
+class JtFlow:
+    """jump-table targets of one function's br instructions; solve() -> {br address: set of targets} or None"""
+    BUDGET = 60000                                           # steps per function: a runaway search gives up (full dispatch)
+    def __init__(self, tr, start, end, insns, br_sites):
+        self.tr = tr; self.ins = [(a, mn, split_ops(ops)) for a, mn, ops in insns]; self.br = sorted(br_sites)
+        self.ix = {a: i for i, (a, _, _) in enumerate(self.ins)}; self.entries = {start} | set(tr.extra_entries.get(start, ()))
+        self.steps = 0; self.memo = {}; self.jumps = collections.defaultdict(list)      # target index -> branch indexes
+        self.brto = {}
+        for i, (a, mn, o) in enumerate(self.ins):
+            if mn == 'b' or mn.startswith('b.') or mn.startswith('bc.') or mn in ('cbz', 'cbnz', 'tbz', 'tbnz'):
+                t = self.ix.get(label_addr(o[-1]))
+                if t is not None: self.jumps[t].append(i)
+    def preds(self, i):
+        """[(index of the instruction before, taken branch?)]; None in the list = control can come from anywhere. An empty
+        list: the translated code cannot get here at all (only the function's entries, gotos and fallthrough lead to a label)"""
+        a = self.ins[i][0]; r = []
+        if a in self.entries: r.append(None)
+        if i and self.ins[i - 1][0] == a - 4 and self.ins[i - 1][1] not in ('b', 'ret', 'retaa', 'retab', 'br', 'braa', 'udf', 'brk', 'hlt'): r.append((i - 1, False))
+        r += [(j, True) for j in self.jumps.get(i, ())]
+        r += [(self.ix[b], True) for b, tg in self.brto.items() if a in tg]
+        return r
+    def defs(self, j):
+        """registers instruction j writes (a set; None = cannot tell)"""
+        mn, o = self.ins[j][1], self.ins[j][2]
+        if mn in ('bl', 'blr'): return set(range(19)) | {30}
+        if mn in ('svc', 'mrs', 'udf'): return None
+        r = set()
+        if mn in _JT_LD or mn.startswith('ld') or mn.startswith('st') or mn.startswith('pr'):
+            # write-back forms change the base register: [xN, #i]! and [xN], #i
+            for k, t in enumerate(o):
+                if t.startswith('[') and (t.endswith('!') or k < len(o) - 1):
+                    b = _jt_reg(t.strip('[]!').split(',')[0])
+                    if b is not None: r.add(b)
+        if mn in _JT_NODEF or mn.startswith('b.') or mn.startswith('bc.'): return r
+        if mn.startswith('stx') or mn.startswith('stlx'): return r | {_jt_reg(o[0])}
+        if mn.startswith('st'): return r
+        if mn.startswith('ld') and mn[:3] != 'ldr' and mn[:4] not in ('ldur', 'ldp', 'ldps', 'ldnp', 'ldar', 'ldxr', 'ldax', 'ldtr') and not mn[:3] in ('ld1', 'ld2', 'ld3', 'ld4'):
+            return None                                      # atomics: two registers in other places
+        if mn[:3] == 'cas' or mn[:3] == 'swp' : return None
+        n = 2 if mn in ('ldp', 'ldpsw', 'ldnp', 'ldxp', 'ldaxp') else 1
+        for t in o[:n]:
+            k = _jt_reg(t)
+            if k is not None: r.add(k)
+        return r
+    def const(self, reg, i):
+        """the constant register reg holds before instruction i on every path, or None"""
+        key = ('c', reg, i)
+        if key in self.memo: return self.memo[key]
+        self.memo[key] = None                                # (a value computed from itself, e.g. a loop counter: unknown)
+        vals = set(); seen = set(); todo = [i]
+        while todo:
+            k = todo.pop()
+            if k in seen: continue
+            seen.add(k); self.steps += 1
+            if self.steps > self.BUDGET: return None
+            for p in self.preds(k):                          # (no way in: code that never runs, e.g. a landing pad)
+                if p is None: return None
+                j = p[0]; d = self.defs(j)
+                if d is None: return None
+                if reg not in d: todo.append(j); continue
+                a, mn, o = self.ins[j]; v = None
+                if mn in ('adr', 'adrp') and len(o) >= 2: v = label_addr(o[1])
+                elif mn == 'mov' and o[1].startswith('#'): v = _jt_imm(o[1])
+                elif mn == 'mov' and _jt_reg(o[1]) not in (None, 31) and o[0][0] == 'x': v = self.const(_jt_reg(o[1]), j)
+                elif mn == 'add' and len(o) == 3 and o[2].startswith('#') and _jt_reg(o[1]) not in (None, 31) and o[0][0] == 'x':
+                    b = self.const(_jt_reg(o[1]), j); n = _jt_imm(o[2]); v = None if b is None or n is None else b + n
+                if v is None: return None
+                vals.add(v)
+                if len(vals) > 1: return None
+        r = vals.pop() if len(vals) == 1 else None
+        self.memo[key] = r
+        return r
+    def same_value(self, reg, r2, k, mask):
+        """before instruction k, r2 holds reg's value (a copy either way round), or with mask: r2 = reg & mask"""
+        for _ in range(14):
+            ps = self.preds(k)
+            if len(ps) != 1 or ps[0] is None or ps[0][1]: return False
+            k = ps[0][0]; mn, o = self.ins[k][1], self.ins[k][2]; d = self.defs(k); self.steps += 1
+            if d is None: return False
+            if mask is None:
+                if mn in ('mov', 'uxtw') and len(o) == 2 and {_jt_reg(o[0]), _jt_reg(o[1])} == {reg, r2}: return True
+            elif r2 in d and mn == 'and' and len(o) == 3 and _jt_reg(o[1]) == reg and r2 != reg and o[2].startswith('#'): return _jt_imm(o[2]) == mask
+            if reg in d or r2 in d: return False
+        return False
+    def edge_bound(self, reg, j, taken, mask=None):
+        """the bound a conditional branch j proves for reg (or reg & mask) on this edge: `cmp reg, #N` right before it, on
+        the register itself or a copy of it; None = nothing"""
+        mn = self.ins[j][1]
+        if not mn.startswith('b.'): return None
+        cc = mn[2:]
+        if cc == 'hi' and not taken or cc == 'ls' and taken: less = 0
+        elif cc in ('hs', 'cs') and not taken or cc in ('lo', 'cc') and taken: less = 1
+        else: return None
+        k = j
+        for _ in range(12):
+            ps = self.preds(k)
+            if len(ps) != 1 or ps[0] is None or ps[0][1]: return None
+            k = ps[0][0]; m, o = self.ins[k][1], self.ins[k][2]; self.steps += 1
+            if m == 'cmp':
+                r2 = _jt_reg(o[0])
+                if len(o) == 2 and o[1].startswith('#') and r2 is not None and (r2 == reg and mask is None or r2 != reg and self.same_value(reg, r2, k, mask)):
+                    n = _jt_imm(o[1]); return n - less if n is not None and n - less >= 0 else None
+                return None
+            d = self.defs(k)
+            if m in _JT_FLAGS or d is None or reg in d: return None
+        return None
+    def bound(self, reg, i, depth=0):
+        """largest value (unsigned) reg can hold before instruction i, over every path, or None"""
+        if reg == 31: return 0
+        key = ('b', reg, i)
+        if key in self.memo: return self.memo[key]
+        self.memo[key] = None
+        if depth > 12: return None
+        best = 0; seen = set(); todo = [i]
+        while todo:
+            k = todo.pop()
+            if k in seen: continue
+            seen.add(k); self.steps += 1
+            if self.steps > self.BUDGET: return None
+            for p in self.preds(k):                          # (no way in: code that never runs, e.g. a landing pad)
+                if p is None: return None
+                j, taken = p; b = self.edge_bound(reg, j, taken)
+                if b is not None: best = max(best, b); continue
+                d = self.defs(j)
+                if d is None: return None
+                if reg not in d: todo.append(j); continue
+                a, mn, o = self.ins[j]; v = None; s = _jt_reg(o[1]) if len(o) > 1 else None
+                try:
+                    if mn == 'and' and len(o) == 3 and o[2].startswith('#'):
+                        m = _jt_imm(o[2]); v = m if m >= 0 else None
+                        if v is not None and (v & (v + 1)) == 0:     # a low mask: the value's own bound may be smaller
+                            b = self.bound(s, j, depth + 1) if s is not None else None
+                            if b is not None: v = min(v, b)
+                        k2 = j                               # `and w9, w8, #0xff; cmp w9, #N; b.hi; and x8, x8, #0xff`
+                        for _ in range(8 if s is not None else 0):
+                            ps2 = self.preds(k2)
+                            if len(ps2) != 1 or ps2[0] is None: break
+                            b = self.edge_bound(s, ps2[0][0], ps2[0][1], m)
+                            if b is not None: v = min(v, b); break
+                            k2 = ps2[0][0]; d2 = self.defs(k2)
+                            if d2 is None or s in d2: break
+                    elif mn == 'ubfx': v = (1 << _jt_imm(o[3])) - 1
+                    elif mn in ('uxtb', 'uxth'):
+                        v = 255 if mn == 'uxtb' else 65535; b = self.bound(s, j, depth + 1); v = v if b is None else min(v, b)
+                    elif mn in ('ldrb', 'ldurb'): v = 255
+                    elif mn in ('ldrh', 'ldurh'): v = 65535
+                    elif mn == 'cset': v = 1
+                    elif mn == 'lsr' and len(o) == 3 and o[2].startswith('#'): v = (1 << ((32 if o[0][0] == 'w' else 64) - _jt_imm(o[2]))) - 1
+                    elif mn == 'mov' and o[1].startswith('#'):
+                        v = _jt_imm(o[1]); v = v if v >= 0 else None
+                    elif mn in ('mov', 'uxtw', 'sxtw') and s is not None: v = self.bound(s, j, depth + 1)
+                    elif mn == 'csel':
+                        b1, b2 = self.bound(s, j, depth + 1), self.bound(_jt_reg(o[2]), j, depth + 1)
+                        v = None if b1 is None or b2 is None else max(b1, b2)
+                except (TypeError, ValueError, IndexError): v = None
+                if v is None or v >= 4096: return None
+                best = max(best, v)
+        self.memo[key] = best
+        return best
+    def defsites(self, reg, i):
+        """indexes of the instructions whose value reg holds before instruction i, over every path, or None"""
+        out = set(); seen = set(); todo = [i]
+        while todo:
+            k = todo.pop()
+            if k in seen: continue
+            seen.add(k); self.steps += 1
+            if self.steps > self.BUDGET: return None
+            for p in self.preds(k):                          # (no way in: code that never runs, e.g. a landing pad)
+                if p is None: return None
+                d = self.defs(p[0])
+                if d is None: return None
+                if reg in d: out.add(p[0])
+                else: todo.append(p[0])
+        return out
+    def entries_of(self, reg, i):
+        """[(table address, entry size, signed, number of entries - 1)] for a table entry in reg before i, or None"""
+        ds = self.defsites(reg, i); res = []
+        if ds is None: return None
+        for j in ds:
+            a, mn, o = self.ins[j]
+            if mn not in _JT_LD or len(o) != 2 or not o[1].startswith('[') or not o[1].endswith(']'): return None
+            p = [x.strip() for x in o[1][1:-1].split(',')]; size, signed = _JT_LD[mn]
+            if len(p) not in (2, 3) or _jt_reg(p[0]) in (None, 31) or _jt_reg(p[1]) is None: return None
+            sh = 0
+            if len(p) == 3:
+                m = re.match(r'^(?:lsl|uxtw|sxtw|sxtx)(?: #(\d+))?$', p[2])
+                if not m: return None
+                sh = int(m.group(1) or 0)
+            elif p[1][0] != 'x': return None
+            if (1 << sh) != size: return None
+            t = self.const(_jt_reg(p[0]), j); n = self.bound(_jt_reg(p[1]), j)
+            if t is None or n is None: return None
+            res.append((t, size, signed, n))
+        return res
+    def table(self, t, size, signed, n):
+        elf = self.tr.elf
+        if not any(h['type'] == 1 and not h['flags'] & 2 and h['va'] <= t and t + (n + 1) * size <= h['va'] + h['filesz'] for h in elf.phdrs):
+            return None                                      # only read-only data: a writable table could change
+        raw = elf.read(t, (n + 1) * size)
+        if not raw or len(raw) != (n + 1) * size: return None
+        return [int.from_bytes(raw[k * size:(k + 1) * size], 'little', signed=signed) for k in range(n + 1)]
+    def tail_call(self, i, ds):
+        """br i is an indirect call in tail position (a virtual method, a callback), not a jump inside the function: its
+        target was loaded from [xN, #offset] (ds) or is an argument (ds None), and the return address is the caller's again: x30 was
+        restored just before, or a small function never saved it. (LuaJIT's interpreter also loads its targets, but
+        is one big function and does not restore x30 before a dispatch.)"""
+        for j in ds or ():
+            mn, o = self.ins[j][1], self.ins[j][2]
+            if mn not in ('ldr', 'ldur', 'mov', 'ldp', 'csel') or o[0][0] != 'x': return False
+            if mn == 'ldr' and (len(o) != 2 or not re.match(r'^\[x\d+(?:, #[^\]]*)?\]$', o[1])): return False
+            if mn == 'mov' and _jt_reg(o[1]) in (None, 31): return False
+        k = i
+        for _ in range(24):
+            ps = self.preds(k)
+            if len(ps) != 1 or ps[0] is None or ps[0][1]: break
+            k = ps[0][0]; mn, o = self.ins[k][1], self.ins[k][2]
+            if mn in ('ldp', 'ldr') and 'x30' in o[:2] and any('[sp' in t for t in o): return True
+            if mn in ('bl', 'blr'): return False
+        return len(self.ins) <= 64 and not any(mn in ('bl', 'blr') or 'x30' in o for _, mn, o in self.ins)
+    def pointer_table(self, j):
+        """instruction j loads a code pointer from a constant table in read-only-after-relocation data (the protector's
+        bytecode handlers: `ldr x1, [table, x8, lsl #3]`; br x1). Every code pointer there comes from a relocation and each
+        of those is an entry point of its own (elfmodel.extra_entries), reached by rt_call like any other function."""
+        a, mn, o = self.ins[j]
+        if mn != 'ldr' or len(o) != 2 or o[0][0] != 'x' or not o[1].startswith('[') or not o[1].endswith(']'): return False
+        p = [x.strip() for x in o[1][1:-1].split(',')]; off = 0
+        if len(p) == 3 and p[2] not in ('lsl #3', 'uxtw #3', 'sxtw #3') or len(p) > 3 or _jt_reg(p[0]) in (None, 31): return False
+        if len(p) == 2:
+            if not p[1].startswith('#'): return False
+            off = _jt_imm(p[1])
+        t = self.const(_jt_reg(p[0]), j)
+        return t is not None and any(h['type'] == 0x6474e552 and h['va'] <= t + off and t + off + 8 <= h['va'] + h['filesz'] for h in self.tr.elf.phdrs)
+    def targets(self, i):
+        reg = _jt_reg(self.ins[i][2][0]); ds = self.defsites(reg, i) if reg is not None else None; out = set()
+        if ds is None: return set() if reg is not None and self.tail_call(i, None) else None
+        if ds and (self.tail_call(i, ds) or all(self.pointer_table(j) for j in ds)): return set()
+        for j in ds:
+            a, mn, o = self.ins[j]
+            if mn != 'add' or len(o) not in (3, 4) or o[0][0] != 'x' or _jt_reg(o[1]) is None or _jt_reg(o[2]) is None: return None
+            sh = 0
+            if len(o) == 4:
+                m = re.match(r'^(?:lsl|uxtb|uxth|sxtb|sxth|uxtw|sxtw)(?: #(\d+))?$', o[3])
+                if not m: return None
+                sh = int(m.group(1) or 0)
+            got = None
+            for b_, e_ in ((1, 2),) if len(o) == 4 else ((1, 2), (2, 1)):
+                base = self.const(_jt_reg(o[b_]), j)
+                if base is None: continue
+                en = self.entries_of(_jt_reg(o[e_]), j)
+                if en is None: continue
+                got = set()
+                for t, size, signed, n in en:
+                    if len(o) == 4 and o[3][:4] in ('uxtb', 'sxtb') and size != 1 or len(o) == 4 and o[3][:4] in ('uxth', 'sxth') and size != 2: return None
+                    # a wider extension leaves the value as the load made it
+                    if len(o) == 4 and o[3][:3] in ('sxt', 'uxt') and {'b': 1, 'h': 2, 'w': 4}[o[3][3]] == size: signed = o[3][0] == 's'
+                    vs = self.table(t, size, signed, n)
+                    if vs is None: return None
+                    got |= {base + (v << sh) for v in vs}
+                break
+            if got is None or any(x not in self.ix for x in got): return None
+            out |= got
+        return out
+    def solve(self):
+        for _ in range(40):
+            self.memo = {}; new = {b: self.targets(self.ix[b]) for b in self.br}
+            if self.steps > self.BUDGET: return None
+            cur = {b: (tg or set()) | self.brto.get(b, set()) for b, tg in new.items()}
+            if cur == self.brto: return None if None in new.values() else cur     # stable: all solved, or no way on
+            self.brto = cur                                  # code behind a jump just solved may lead to the next one
+        return None
+
+def direct_targets(start, end, insns):
+    """the function's own branch targets (b, b.cond, cbz, cbnz, tbz, tbnz inside it): what translate_function collects in fc.targets"""
+    have = set(a for a, _, _ in insns); out = set()
+    for a, mn, ops in insns:
+        if mn == 'b' or mn.startswith('b.') or mn.startswith('bc.') or mn in ('cbz', 'cbnz', 'tbz', 'tbnz'):
+            try: t = label_addr(split_ops(ops)[-1])
+            except Exception: continue
+            if start <= t < end and t in have: out.add(t)
+    return out
+
+def br_plan(tr, start, end, insns, br_sites, targets):
+    """where the br instructions of one function can go, decided once for the emitted code and the register liveness
+    (reglive.py), so the two cannot disagree. Returns (restricted, proven, how):
+      restricted  the targets inside the function the dispatch switch serves; None = every instruction
+      proven      {br: its targets} for each br whose targets are known for sure (a non-empty table). Any other br can
+                  leave the function for any address through rt_call (the emitted default case), also into the middle of
+                  code that has no unwind info and was cut into small functions (the Bink decoder): all registers count.
+    Before 2026-12-22 the liveness took an empty flow result ("tail call") as "jumps nowhere" and kept no register:
+    the Bink decoder lost x13 between two of its pieces and wrote to address 0x83 (Mini Royale crash after a solo squad was out).
+    Every br of the function a bounded jump table whose targets are instructions of the function: dispatch over those
+    targets only. Otherwise every instruction is a possible target, the dispatch switch turns the whole function into
+    single-instruction blocks, and big ones must be compiled unoptimised (optnone_fn)."""
+    listed = tr.listed_br_targets.get(start)
+    if listed: return listed, {}, 'listed'
+    bt = getattr(tr, 'br_targets', {}); tg = set(); addrs = set(a for a, _, _ in insns)
+    if all(b in bt for b in br_sites):
+        for b in br_sites: tg |= bt[b][0]
+        entries = targets | tg | set(tr.extra_entries.get(start, ()))
+        # the bound was found scanning in address order: it holds only if nothing can enter the code between the
+        # range check and the br (no branch target, extra entry or table target in between)
+        straight = all(bt[b][1] < b and not any(x in entries for x in addrs if bt[b][1] < x <= b) for b in br_sites)
+        if tg and straight and all(x in addrs for x in tg):
+            return tg, {b: set(bt[b][0]) for b in br_sites if bt[b][0]}, 'table'
+    if JT_FLOW:
+        got = JtFlow(tr, start, end, insns, br_sites).solve()
+        if got is not None: return set().union(*got.values()), {b: set(t) for b, t in got.items() if t}, 'flow'
+    return None, {}, None
 
 def optnone_fn(fc, insns):
     """functions the C compiler is told not to optimise: indirect-jump functions over 4000 instructions (their
@@ -2798,6 +3248,33 @@ def parse_args(argv=None):
     ap.add_argument('--jobs', type=int, default=0, help='translator processes (default: all CPUs; 1 = in this process)')
     return ap.parse_args(argv)
 
+def cut_ranges(funcs, n):
+    """at most n consecutive address ranges [first, end) that begin at function starts and hold about equal amounts of code"""
+    if not funcs: return []
+    size = max(1, (funcs[-1][1] - funcs[0][0]) // n); cuts = [funcs[0][0]]
+    for s, _ in funcs:
+        if s - cuts[-1] >= size and len(cuts) < n: cuts.append(s)
+    return list(zip(cuts, cuts[1:] + [None]))
+
+def _scan_part(job):
+    elf_path, dis, funcs, first, end, rel = job
+    elf = Elf(elf_path)
+    out = elf.extra_entries(dis, funcs, (first, end, rel))
+    return out, elf.br_targets
+
+def scan_parallel(args, elf, funcs):
+    """elf.extra_entries in several processes (it took about 100 s in one: the longest single-core part of a first build)"""
+    jobs = min(args.jobs or (os.cpu_count() or 1), 8)
+    if jobs < 2 or len(funcs) < 5000: return elf.extra_entries(args.dis, funcs)
+    import multiprocessing
+    cuts = cut_ranges(funcs, jobs * 2); work = []
+    for i, (a, e) in enumerate(cuts):
+        work.append((args.elf, args.dis, funcs, a if i else 0, e if e is not None else 1 << 62, i == 0))   # 0: code before the first function
+    out = set(); elf.br_targets = {}
+    with multiprocessing.get_context('spawn').Pool(jobs) as pool:
+        for o, bt in pool.imap_unordered(_scan_part, work): out |= o; elf.br_targets.update(bt)
+    return out
+
 def setup(args, pre=None, quiet=False):
     """everything before code generation: ELF model, function list, extra entry points, translator state.
     pre = (funcs, plt, extra) computed by the parent process (parallel workers skip the disassembly scan)."""
@@ -2831,7 +3308,7 @@ def setup(args, pre=None, quiet=False):
         else:
             funcs = elf.functions()
             plt = elf.plt_map()
-            extra = elf.extra_entries(args.dis, funcs)
+            extra = scan_parallel(args, elf, funcs)
             try:
                 os.makedirs(args.outdir, exist_ok=True)
                 with open(cache + '.tmp', 'wb') as f: pickle.dump((key, (funcs, plt, set(extra), getattr(elf, 'br_targets', {}))), f, protocol=pickle.HIGHEST_PROTOCOL)
@@ -2933,28 +3410,30 @@ class RecWriter:
             if names: out.write(''.join('void %s(Ctx *c);\n' % n for n in names) + '\n')
             out.write(body)
 
-LINE_RE_B = re.compile(LINE_RE.pattern.encode())
-
-def plan_files(dis, sel, per_file, ins_per_file):
-    """the serial translator's file split, computed up front: per function the number of disassembly lines it gets
-    and the byte offset of its first line. Returns [(file_index, first_sel, end_sel, byte_offset)]."""
-    starts = [s for s, _ in sel]; n = len(sel)
-    count = [0] * n; first_off = [None] * n
-    fi = 0; off = 0
-    lo = sel[0][0] if sel else 0; hi = sel[-1][1] if sel else 0
+def count_lines(dis, sel, i0, i1):
+    """for the functions sel[i0:i1]: the number of disassembly lines each gets and the byte offset of its first line"""
+    n = i1 - i0; count = [0] * n; first_off = [None] * n
+    if not n: return count, first_off
+    fi = i0; lo, hi = sel[i0][0], sel[i1 - 1][1]
     with open(dis, 'rb') as f:
+        off = dis_seek(f, lo); f.seek(off)
         for line in f:
             m = LINE_RE_B.match(line.rstrip(b'\r\n'))
             if m:
                 a = int(m.group(1), 16)
-                if a >= lo:
-                    if a >= hi: break
-                    while fi < n and a >= sel[fi][1]: fi += 1
-                    if fi >= n: break
-                    if a >= sel[fi][0]:
-                        count[fi] += 1
-                        if first_off[fi] is None: first_off[fi] = off
+                if a >= hi: break
+                while fi < i1 and a >= sel[fi][1]: fi += 1
+                if fi >= i1: break
+                if a >= sel[fi][0]:
+                    count[fi - i0] += 1
+                    if first_off[fi - i0] is None: first_off[fi - i0] = off
             off += len(line)
+    return count, first_off
+
+def plan_files(count, first_off, per_file, ins_per_file):
+    """the serial translator's file split, computed up front from count_lines. Returns [(file_index, first_sel, end_sel,
+    byte_offset)]."""
+    n = len(count)
     chunks = []; cur_start = 0; nfun = 0; fins = 0
     for i in range(n):
         if count[i]:
@@ -2968,6 +3447,60 @@ def plan_files(dis, sel, per_file, ins_per_file):
         plan.append((k, a_, b_, o))
     return plan
 
+# ---- reuse of unchanged output files ----
+# An output file depends on the translator, the game file and the options (the base key: all of it is done again when one
+# of those changes) and, through a few tables, on other functions: which functions have a hook, the call sets, the small
+# functions that are copied into callers, the trampolines. While a file is translated every lookup in those tables is
+# recorded with a digest of its answer. The next run translates a file again only if one of its answers is different: a
+# new line in tools/hooks.txt, which most updates have, then costs a few files and not all 944.
+# WZM_TRANSLATE_ALL=1: no reuse.
+def _digest(v):
+    import hashlib
+    return hashlib.blake2b(repr(v).encode(), digest_size=12).digest()
+
+class Tracked:
+    """read-only view of a dict or set that records every lookup: key -> digest of the answer"""
+    def __init__(self, d): self.d = d; self.seen = {}; self.isd = isinstance(d, dict)
+    def _note(self, k):
+        if k not in self.seen: self.seen[k] = Tracked.answer(self.d, k)
+    @staticmethod
+    def answer(d, k): return _digest((True, d[k]) if isinstance(d, dict) else True) if k in d else _digest(False)
+    def __contains__(self, k): self._note(k); return k in self.d
+    def __getitem__(self, k): self._note(k); return self.d[k]
+    def get(self, k, default=None): self._note(k); return self.d.get(k, default)
+    def __bool__(self): return bool(self.d)
+TRACKED = ('hooks', 'callsum', 'inl', 'tramp', 'inl_nonleaf')
+TRACKED_LIVE = ('M', 'U', 'O', 'B')                             # the tables of reglive.py, in tr.live
+
+def base_key(args):
+    """everything that changes every file"""
+    import hashlib
+    h = hashlib.sha256(); here = os.path.dirname(os.path.abspath(__file__))
+    for p in (os.path.join(here, 'arm64rec.py'), os.path.join(here, 'elfmodel.py'), os.path.join(here, 'reglive.py'), args.elf, args.known_entries, args.sl_sites, args.insn_hooks, args.br_targets):
+        h.update(b'|')
+        if p and os.path.exists(p): h.update(hashlib.sha256(open(p, 'rb').read()).digest())
+    st = os.stat(args.dis)
+    env = sorted((k, v) for k, v in os.environ.items() if k in (
+        'WZM_INLINE_MAX', 'WZM_WRITTEN_ONLY', 'WZM_RESTRICT', 'WZM_EMUTLS_FAST', 'WZM_INLINE_NONLEAF_MAX', 'WZM_JT_FLOW', 'WZM_CALLSETS', 'WZM_VERIFY_CALLSETS', 'WZM_LIVE', 'WZM_LIVE_KEEP',
+        'WZM_FLAG_OPT', 'WZM_STACK_NV', 'WZM_CGOTO', 'WZM_CGOTO_MAX_TARGETS'))
+    h.update(repr((st.st_size, int(st.st_mtime), args.per_file, args.ins_per_file, args.module, args.emutls_fn, env)).encode())
+    return h.hexdigest()
+
+def _load_pickle(path):
+    import pickle
+    try:
+        with open(path, 'rb') as f: return pickle.load(f)
+    except Exception: return None
+def _save_pickle(path, v):
+    import pickle
+    try:
+        with open(path + '.tmp', 'wb') as f: pickle.dump(v, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(path + '.tmp', path)
+    except OSError: pass
+def _file_sig(path):
+    try: st = os.stat(path); return st.st_size, st.st_mtime_ns
+    except OSError: return None
+
 _W = {}
 def _worker_init(argv, pre_path):
     import pickle
@@ -2975,6 +3508,9 @@ def _worker_init(argv, pre_path):
     with open(pre_path, 'rb') as f: pre = pickle.load(f)
     elf, funcs, plt, extra, tr, sel, only = setup(args, pre, quiet=True)
     _W.update(args=args, tr=tr, sel=sel)
+
+def _worker_count(job):
+    return job, count_lines(_W['args'].dis, _W['sel'], *job)
 
 def _stream_file(args, sel, a_, b_, off, flush):
     fi = a_; cur = []
@@ -3002,8 +3538,10 @@ def _worker_summary(job):
     k, a_, b_, off = job
     args, tr, sel = _W['args'], _W['tr'], _W['sel']
     res = {}
-    inl = {}
+    inl = {}; live = {}
     def flush(fn, insns):
+        if LIVE: live.update(reglive.summarize(tr, fn[0], fn[1], insns, bool(insns) and looks_encrypted(tr, fn[0], insns),
+                                               lambda br: br_plan(tr, fn[0], fn[1], insns, br, direct_targets(fn[0], fn[1], insns))))
         sm = res[fn[0]] = callset_summary(tr, fn[0], fn[1], insns)
         if leaf_inlineable(tr, fn[0], fn[1], insns, sm): inl[fn[0]] = list(insns)
         elif len(insns) == 1 and insns[0][1] == 'b' and not tr.extra_entries.get(fn[0]) and fn[0] not in getattr(tr, 'hooks', ()):
@@ -3013,7 +3551,7 @@ def _worker_summary(job):
             nc = nonleaf_candidate(tr, fn[0], fn[1], insns)
             if nc: inl[('N', fn[0])] = (list(insns), nc)
     _stream_file(args, sel, a_, b_, off, flush)
-    return res, inl
+    return k, res, inl, live
 
 def _worker_file(job):
     """translate one output file; returns the counters the serial loop keeps"""
@@ -3021,11 +3559,19 @@ def _worker_file(job):
     args, tr, sel = _W['args'], _W['tr'], _W['sel']
     if cs_path and getattr(tr, 'callsum', None) is None:
         import pickle
-        with open(cs_path, 'rb') as f: tr.callsum, tr.inl, tr.tramp, tr.inl_nonleaf = pickle.load(f)
+        with open(cs_path, 'rb') as f: tr.callsum, tr.inl, tr.tramp, tr.inl_nonleaf, live = pickle.load(f)
+        tr.live = reglive.Live(*live) if live else None
         tr.verify_callsets = os.environ.get('WZM_VERIFY_CALLSETS') == '1'
+    for t in TRACKED:
+        d = getattr(tr, t, None)
+        if d is not None: setattr(tr, t, Tracked(d.d if isinstance(d, Tracked) else d))
+    lv = getattr(tr, 'live', None)
+    if lv is not None:
+        for t in TRACKED_LIVE: d = getattr(lv, t); setattr(lv, t, Tracked(d.d if isinstance(d, Tracked) else d))
     tr.stats = collections.Counter(); tr.samples = collections.defaultdict(list); tr.encrypted = []; tr.sl_sites_done = set()
     res = dict(nfun=0, total_ins=0, unsup_funcs=0, unsup_ins=0, reach=[])
-    out = RecWriter(os.path.join(args.outdir, FILEPFX + 'rec_%04d.c' % k))
+    path = os.path.join(args.outdir, FILEPFX + 'rec_%04d.c' % k)
+    out = RecWriter(path)
     file_header(out)
     def flush(fn, insns):
         fc = emit_function(tr, fn[0], fn[1], insns, out)
@@ -3033,28 +3579,12 @@ def _worker_file(job):
         res['nfun'] += 1; res['total_ins'] += len(insns)
         if getattr(fc, 'unsup_reachable', 0): res['reach'].append((fn[0], fc.unsup_reachable, fc.reach is None))
         if fc.unsupported: res['unsup_funcs'] += 1; res['unsup_ins'] += len(fc.unsupported)
-    fi = a_; cur = []
-    if off is not None and b_ > a_:
-        hi = sel[b_ - 1][1]
-        with open(args.dis, 'rb') as f:
-            f.seek(off)
-            for line in f:
-                m = LINE_RE.match(line.decode('utf-8', 'replace').rstrip('\r\n'))
-                if not m: continue
-                a = int(m.group(1), 16)
-                if a >= hi: break
-                mn = m.group(2).strip(); ops = (m.group(3) or '')
-                i = ops.find('//')
-                if i >= 0: ops = ops[:i]
-                while fi < b_ and a >= sel[fi][1]:
-                    flush(sel[fi], cur); cur = []; fi += 1
-                if fi >= b_: break
-                if a >= sel[fi][0]: cur.append((a, mn, ops.strip()))
-    while fi < b_:
-        flush(sel[fi], cur); cur = []; fi += 1
+    _stream_file(args, sel, a_, b_, off, flush)
     out.close()
     res.update(stats=tr.stats, samples=dict(tr.samples), encrypted=tr.encrypted, sl_done=tr.sl_sites_done)
-    return k, res
+    deps = {t: getattr(tr, t).seen for t in TRACKED if isinstance(getattr(tr, t, None), Tracked)}
+    if lv is not None: deps.update({'live' + t: getattr(lv, t).seen for t in TRACKED_LIVE})
+    return k, res, deps, _file_sig(path)
 
 def main():
     args = parse_args()
@@ -3068,45 +3598,110 @@ def main():
         # parallel: same files and contents as the serial loop below, one output file per task
         import pickle, multiprocessing, time as _time
         t0 = _time.time()
-        plan = plan_files(args.dis, sel, args.per_file, args.ins_per_file)
-        print('translating %d files in %d processes (plan %.0f s)' % (len(plan), jobs, _time.time() - t0), flush=True)
+        base_path = os.path.join(args.outdir, FILEPFX + 'translator_base.pkl'); files_path = os.path.join(args.outdir, FILEPFX + 'translator_files.pkl')
+        key = base_key(args); base = files = None
+        if only is None and not args.limit and os.environ.get('WZM_TRANSLATE_ALL') != '1':
+            base = _load_pickle(base_path); files = _load_pickle(files_path)
+            if not (base and files and base['key'] == key and files['key'] == key): base = files = None
         pre_path = os.path.join(args.outdir, FILEPFX + 'translator_pre.pkl')
-        with open(pre_path, 'wb') as f: pickle.dump((funcs, plt, extra, tr.br_targets), f, protocol=pickle.HIGHEST_PROTOCOL)
+        _save_pickle(pre_path, (funcs, plt, extra, tr.br_targets))
+        pools = []
+        def pool(n):
+            """the worker processes, started when the first job needs them: few for few files"""
+            if pools and pools[0][1] < min(n, jobs): pools.pop()[0].terminate()
+            if not pools:
+                w = min(n, jobs); pools.append((multiprocessing.get_context('spawn').Pool(w, initializer=_worker_init, initargs=(sys.argv[1:], pre_path)), w))
+            return pools[0][0]
+        use_cs = not MODULE and os.environ.get('WZM_CALLSETS', '1') != '0'
+        hooks_now = set(tr.hooks); todo_sum = []
+        if base:
+            plan, summ, inl, lsum, lc = base['plan'], base['summ'], base['inl'], base['lsum'], base['lc']
+            if use_cs:
+                # the summary of a function depends on the hooks only through its own entries
+                own = set(h if h in tr.fstarts else tr.entry_owner.get(h) for h in hooks_now ^ base['hooks'])
+                starts = [f[0] for f in sel]
+                for p in plan:
+                    i = [x for x in own if x is not None and p[2] > p[1] and starts[p[1]] <= x <= starts[p[2] - 1]]
+                    if i: todo_sum.append(p)
+                for p in todo_sum:
+                    for f in sel[p[1]:p[2]]:
+                        for q in (f[0], ('T', f[0]), ('N', f[0])): inl.pop(q, None)
+        else:
+            cuts = cut_ranges(sel, jobs * 2); st = [f[0] for f in sel]; idx = [bisect.bisect_left(st, a) for a, _ in cuts] + [len(sel)]
+            count = [0] * len(sel); first_off = [None] * len(sel)
+            for (i0, i1), (c_, o_) in pool(jobs).imap_unordered(_worker_count, [(x, y) for x, y in zip(idx, idx[1:]) if y > x]):
+                count[i0:i1] = c_; first_off[i0:i1] = o_
+            plan = plan_files(count, first_off, args.per_file, args.ins_per_file); summ = {}; inl = {}; lsum = {}; lc = None
+            print('translating %d files in %d processes (plan %.0f s)' % (len(plan), jobs, _time.time() - t0), flush=True)
+            if use_cs: todo_sum = list(plan)
         results = {}
-        order = sorted(plan, key=lambda p: -(p[2] - p[1]))    # big files first
+        order = lambda ps: sorted(ps, key=lambda p: -(p[2] - p[1]))    # big files first
         cs_path = None
-        with multiprocessing.get_context('spawn').Pool(jobs, initializer=_worker_init, initargs=(sys.argv[1:], pre_path)) as pool:
-            if not MODULE and os.environ.get('WZM_CALLSETS', '1') != '0':
-                # call sets: per-function register summaries, closed over the direct call graph (see Translator.call_set)
-                t1 = _time.time(); summ = {}; inl = {}
-                for r, il in pool.imap_unordered(_worker_summary, order): summ.update(r); inl.update(il)
-                cs = callset_closure(summ)
-                # trampolines (`b X` only) and non-leaf copies (their calls need bounded call sets)
-                tramp = {k[1]: v for k, v in inl.items() if isinstance(k, tuple) and k[0] == 'T'}
-                def res_t(t):
-                    for _ in range(4):
-                        if t not in tramp: break
-                        t = tramp[t]
-                    return t
-                nonleaf = set()
-                for k, v in list(inl.items()):
-                    if isinstance(k, tuple) and k[0] == 'N':
-                        ins_, calls = v; ok = True
-                        for t in calls:
-                            t = res_t(t)
-                            kk = t if t in tr.fstarts else tr.entry_owner.get(t)
-                            if t in tr.plt or kk is None or cs.get(kk, -1) == -1: ok = False; break
-                        if ok: inl[k[1]] = ins_; nonleaf.add(k[1])
-                inl = {k: v for k, v in inl.items() if not isinstance(k, tuple)}
-                nred = sum(1 for v in cs.values() if v != -1)
-                cs_path = os.path.join(args.outdir, FILEPFX + 'translator_callsets.pkl')
-                with open(cs_path, 'wb') as f: pickle.dump((cs, inl, tramp, nonleaf), f, protocol=pickle.HIGHEST_PROTOCOL)
-                print('inlining: %d leaf functions of at most %d instructions, %d small functions with calls (at most %d), %d trampolines' %
-                      (len(inl) - len(nonleaf), INLINE_MAX, len(nonleaf), NONLEAF_MAX, len(tramp)), flush=True)
-                print('call sets: %d of %d functions have a bounded register set (%.0f s)%s' % (
-                    nred, len(cs), _time.time() - t1, ' [verify mode]' if os.environ.get('WZM_VERIFY_CALLSETS') == '1' else ''), flush=True)
-            for k, res in pool.imap_unordered(_worker_file, [p + (cs_path,) for p in order]):
-                results[k] = res
+        if use_cs:
+            # call sets: per-function register summaries, closed over the direct call graph (see Translator.call_set)
+            t1 = _time.time()
+            if todo_sum:
+                for k, r, il, lv in pool(len(todo_sum)).imap_unordered(_worker_summary, order(todo_sum)): summ.update(r); inl.update(il); lsum.update(lv)
+            if LIVE and lc is None:
+                t2 = _time.time(); lc = reglive.close_c(tr, lsum); print('register liveness: %.0f s' % (_time.time() - t2), flush=True)
+            if todo_sum or not base: _save_pickle(base_path, dict(key=key, plan=plan, summ=summ, inl=inl, hooks=hooks_now, lsum=lsum, lc=lc))
+            summ = {f[0]: summ[f[0]] for f in sel if f[0] in summ}      # address order, whatever finished first
+            cs = callset_closure(summ)
+            # trampolines (`b X` only) and non-leaf copies (their calls need bounded call sets)
+            tramp = {k[1]: v for k, v in inl.items() if isinstance(k, tuple) and k[0] == 'T'}
+            def res_t(t):
+                for _ in range(4):
+                    if t not in tramp: break
+                    t = tramp[t]
+                return t
+            nonleaf = set(); inl_all = dict(inl)
+            for k, v in inl_all.items():
+                if isinstance(k, tuple) and k[0] == 'N':
+                    ins_, calls = v; ok = True
+                    for t in calls:
+                        t = res_t(t)
+                        kk = t if t in tr.fstarts else tr.entry_owner.get(t)
+                        if t in tr.plt or kk is None or cs.get(kk, -1) == -1: ok = False; break
+                    if ok: inl[k[1]] = ins_; nonleaf.add(k[1])
+            inl = {k: v for k, v in inl.items() if not isinstance(k, tuple)}
+            nred = sum(1 for v in cs.values() if v != -1)
+            cs_path = os.path.join(args.outdir, FILEPFX + 'translator_callsets.pkl')
+            print('inlining: %d leaf functions of at most %d instructions, %d small functions with calls (at most %d), %d trampolines' %
+                  (len(inl) - len(nonleaf), INLINE_MAX, len(nonleaf), NONLEAF_MAX, len(tramp)), flush=True)
+            print('call sets: %d of %d functions have a bounded register set (%.0f s)%s' % (
+                nred, len(cs), _time.time() - t1, ' [verify mode]' if os.environ.get('WZM_VERIFY_CALLSETS') == '1' else ''), flush=True)
+            now = dict(hooks=hooks_now, callsum=cs, inl=inl, tramp=tramp, inl_nonleaf=nonleaf); live = None
+            if LIVE:
+                mb = reglive.close_m(tr, lsum, hooks_now | set(tr.funcs[bisect.bisect_right([f[0] for f in tr.funcs], h) - 1][0] for h in tr.insn_hooks), tr.listed_br_targets, lc[0]); live = (mb[0], lc[1], lc[2], mb[1])
+                now.update(zip(('live' + t for t in TRACKED_LIVE), live))
+        else:
+            if not base: _save_pickle(base_path, dict(key=key, plan=plan, summ=summ, inl=inl, hooks=hooks_now, lsum=lsum, lc=lc))
+            now = dict(hooks=hooks_now)
+        done = files['files'] if files else {}; memo = {}
+        def same(k):
+            """output file k is there as it was written and everything it looked up still has the same answer"""
+            if k not in done: return False
+            res, deps, sig = done[k]
+            if sig is None or _file_sig(os.path.join(args.outdir, FILEPFX + 'rec_%04d.c' % k)) != sig: return False
+            for t, seen in deps.items():
+                if t not in now: return False
+                d = now[t]
+                for q, v in seen.items():
+                    g = memo.get((t, q))
+                    if g is None: g = memo[(t, q)] = Tracked.answer(d, q)
+                    if g != v: return False
+            return True
+        todo = [p for p in plan if not same(p[0])]
+        for p in plan: results[p[0]] = done.get(p[0], (None,))[0]
+        if files: print('%d of %d files are unchanged, translating %d' % (len(plan) - len(todo), len(plan), len(todo)), flush=True)
+        if todo:
+            if cs_path: _save_pickle(cs_path, (cs, inl, tramp, nonleaf, live))
+            new = {k: v for k, v in done.items() if k in set(p[0] for p in plan) - set(p[0] for p in todo)}
+            if os.path.exists(files_path): os.remove(files_path)          # an interrupted run starts over
+            for k, res, deps, sig in pool(len(todo)).imap_unordered(_worker_file, [p + (cs_path,) for p in order(todo)]):
+                results[k] = res; new[k] = (res, deps, sig)
+            if only is None and not args.limit: _save_pickle(files_path, dict(key=key, files=new))
+        if pools: pools[0][0].close(); pools[0][0].join()
         os.remove(pre_path)
         if cs_path and os.path.exists(cs_path): os.remove(cs_path)
         for k in sorted(results):
@@ -3163,7 +3758,8 @@ def main():
         for s in sorted(allnames): h.write(('void ' + FN + '%x(Ctx *c);\n') % s)
     with ChangedOnlyWriter(os.path.join(args.outdir, FILEPFX + 'functable.c')) as h:
         h.write('#include "rt.h"\n#include "funcs.h"\n#include <stddef.h>\n')
-        allnames = sorted(set(s for s, _ in sel) | set(e for e in tr.entry_owner if tr.entry_owner[e] in set(s for s, _ in sel)))
+        selset = set(s for s, _ in sel)                # once: it was built again for each of the 18,000 entry points, 2-3 minutes
+        allnames = sorted(selset | set(e for e, o in tr.entry_owner.items() if o in selset))
         h.write('typedef struct { uint64_t va; void (*fn)(Ctx *); } FnEnt;\n')
         tname = 'rt_fn_table' + ('_m%d' % MODULE if MODULE else '')
         h.write('const FnEnt %s[] = {\n' % tname)

@@ -65,7 +65,7 @@ known_first_party = [
   "build_452_macos",
   "build_wzm",
   "decode_cdn",
-  "elfmodel",
+  "elfmodel", "reglive",
   "gen_target_matrix",
   "scrub_log",
   "target_detect",
