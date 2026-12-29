@@ -13,8 +13,8 @@ typedef struct { uint16_t last; int swallow; double repeat; } MenuPad;
  * which includes the rest of a press that opened or closed the menu. */
 static int menu_pad_step(MenuPad *s, uint16_t b, float lx, float ly, double now, int open, int *vk) {
     static const struct { uint16_t bit; int vk; } KEYS[] = {
-        { MP_UP, 0x26 }, { MP_DOWN, 0x28 }, { MP_LEFT, 0x25 }, { MP_RIGHT, 0x27 },
-        { MP_A, 0x0D }, { MP_B, 0x1B }, { MP_LB, 0x21 }, { MP_RB, 0x22 } };
+        { MP_A, 0x0D }, { MP_B, 0x1B }, { MP_LB, 0x21 }, { MP_RB, 0x22 },   /* first: a repeating direction must not hide them */
+        { MP_UP, 0x26 }, { MP_DOWN, 0x28 }, { MP_LEFT, 0x25 }, { MP_RIGHT, 0x27 } };
     const uint16_t both = MP_VIEW | MP_MENU, dirs = MP_UP | MP_DOWN | MP_LEFT | MP_RIGHT;
     *vk = 0;
     if (open) {

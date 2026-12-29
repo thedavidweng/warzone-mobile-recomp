@@ -158,11 +158,14 @@ static pthread_mutex_t lx_pad_mx = PTHREAD_MUTEX_INITIALIZER;
 /* The F10 menu takes the controllers while it is open (menu_pad.h). */
 static void lx_menu_pads(LxPad p[4]) {
     static MenuPad mp[4];
+    int hide[4];
     for (int i = 0; i < 4; i++) {
-        int vk, hide = menu_pad_step(&mp[i], p[i].b, p[i].ax[0], p[i].ax[1], SDL_GetTicks() / 1000.0, rt_overlay_vk_menu_open(), &vk);
+        int vk; hide[i] = menu_pad_step(&mp[i], p[i].b, p[i].ax[0], p[i].ax[1], SDL_GetTicks() / 1000.0, rt_overlay_vk_menu_open(), &vk);
         if (vk == VK_F10) rt_overlay_vk_toggle_menu(); else if (vk) rt_overlay_vk_key(vk, 1, 0);
         if (vk) lx_kbm_update();
-        if (hide) { p[i].b = 0; memset(p[i].ax, 0, sizeof p[i].ax); }
+    }
+    for (int i = 0; i < 4; i++) {
+        if (hide[i] || rt_overlay_vk_menu_open()) { p[i].b = 0; memset(p[i].ax, 0, sizeof p[i].ax); }
     }
 }
 static void lx_pads_snapshot(void) {

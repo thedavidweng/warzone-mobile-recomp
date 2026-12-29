@@ -90,7 +90,7 @@ xattr -dr com.apple.quarantine "/Applications/Warzone Mobile Recompiled.app"
 | `F10` | Graphics, Play and LAN menu |
 | `F11` | Fullscreen |
 
-Controllers work too, in the launcher and in the game: View and Menu together open the `F10` menu. [Playing](docs/playing.md) lists every key and setting.
+Controllers work too, in the launcher and in the game: on macOS and Linux, View and Menu together open the `F10` menu. [Playing](docs/playing.md) lists every key and setting.
 
 ## Known issues
 

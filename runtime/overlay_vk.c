@@ -197,6 +197,7 @@ static volatile int g_perf_on;
 static volatile int g_menu_open;
 static int g_tab;          /* 0=Graphics, 1=Play, 2=LAN */
 static int g_sel_row;      /* selected row for keyboard nav */
+enum { ROW_LOBBY = 8 };    /* Play tab: "Return to lobby", after the settings */
 static int g_mx, g_my;     /* pointer position in overlay canvas coords */
 static int g_win_w = 1440, g_win_h = 840; /* last swapchain drawable size */
 static int g_ov_w = 1440, g_ov_h = 840;   /* current logical overlay buffer size */
@@ -800,8 +801,9 @@ static void render_menu(Canvas *cv) {
 
         int rx = lx + lw + 24, rw2 = 280;
         int rhov = (g_mx >= rx && g_mx < rx + rw2 && g_my >= by && g_my < by + lh);
+        int rsel = (g_sel_row == ROW_LOBBY);
         draw_rect(cv, rx, by, rw2, lh, rhov ? rgba(62, 76, 98, 240) : rgba(36, 46, 62, 235));
-        draw_border(cv, rx, by, rw2, lh, 1, rgba(100, 118, 145, 235));
+        draw_border(cv, rx, by, rw2, lh, rsel ? 3 : 1, rsel ? rgba(255, 255, 255, 255) : rgba(100, 118, 145, 235));
         draw_text(cv, rx + 26, by + 16, 2, rgba(235, 240, 248, 255), "RETURN TO LOBBY");
         hit_add(rx, by, rw2, lh, 8, 0);
     } else {
@@ -846,7 +848,8 @@ static void render_menu(Canvas *cv) {
                         : (hov ? rgba(58, 76, 104, 245) : rgba(36, 48, 66, 235));
             uint32_t fg = (i == 0) ? rgba(12, 16, 23, 255) : rgba(245, 248, 252, 255);
             draw_rect(cv, bx, y, bw, bh, bg);
-            draw_border(cv, bx, y, bw, bh, 1, rgba(120, 138, 165, 220));
+            int sel = (g_sel_row == i);
+            draw_border(cv, bx, y, bw, bh, sel ? 3 : 1, sel ? rgba(255, 255, 255, 255) : rgba(120, 138, 165, 220));
             draw_text(cv, bx + (bw - (int)strlen(LBTNS[i]) * 16) / 2, y + 15, 2, fg, LBTNS[i]);
             hit_add(bx, y, bw, bh, 9, i);
         }
@@ -896,7 +899,7 @@ int rt_overlay_vk_mouse_move(int x, int y) {
 int rt_overlay_vk_mouse_wheel(int dy) {
     if (!g_menu_open) return 0;
     pthread_mutex_lock(&g_ov_mu);
-    int maxr = (g_tab == 0) ? N_GFX_ROWS : (g_tab == 1 ? 8 : 4);
+    int maxr = (g_tab == 0) ? N_GFX_ROWS : (g_tab == 1 ? ROW_LOBBY + 1 : 4);
     g_sel_row = (g_sel_row - (dy > 0 ? 1 : -1) + maxr) % maxr;
     pthread_mutex_unlock(&g_ov_mu);
     return 1;
@@ -978,7 +981,7 @@ int rt_overlay_vk_key(int vk, int down, int ch) {
         return 1;
     }
     char action_cmd[160] = {0};
-    int maxr = (g_tab == 0) ? N_GFX_ROWS : (g_tab == 1 ? 8 : 4);
+    int maxr = (g_tab == 0) ? N_GFX_ROWS : (g_tab == 1 ? ROW_LOBBY + 1 : 4);
     if (vk == 0x09) { g_tab = (g_tab + 1) % 3; g_sel_row = 0; }               /* Tab */
     else if (vk == 0x21 || vk == 0x22) { g_tab = (g_tab + (vk == 0x21 ? 2 : 1)) % 3; g_sel_row = 0; }   /* Page Up / Down: LB / RB */
     else if (vk == '1') { g_tab = 0; g_sel_row = 0; }
@@ -996,7 +999,10 @@ int rt_overlay_vk_key(int vk, int down, int ch) {
         else if (g_tab == 2) g_lan_port = (g_lan_port >= 28999) ? 28960 : (g_lan_port + 1);
     } else if (vk == 0x0D || vk == 0x20) {                                     /* Enter / Space */
         if (g_tab == 0) gfx_row_step(g_sel_row, +1);
-        else if (g_tab == 1) {
+        else if (g_tab == 1 && g_sel_row == ROW_LOBBY) {
+            snprintf(action_cmd, sizeof action_cmd, "lobby");
+            g_menu_open = 0;
+        } else if (g_tab == 1) {
             if (ov_play(action_cmd, sizeof action_cmd)) g_menu_open = 0;
         } else if (g_tab == 2) {
             ov_dispatch_lan(g_sel_row % 4);
