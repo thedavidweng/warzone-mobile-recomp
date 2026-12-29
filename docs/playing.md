@@ -96,7 +96,9 @@ vsync=1
 | `fsr_sharpness` | 0 to 2. Lower is sharper. The default is 0.25 |
 | `vsync` | `0` or `1` |
 
-All presets render at native resolution. For a steady 60 FPS on a MacBook Air, set `fps_limit=60`, `render_scale=60` and `upscaler=fsr1`. If it still drops, because the computer is hot or other programs are busy, use `render_scale=45`. [Performance](performance.md) has the measurements.
+All presets render at native resolution. For a steady 60 FPS on a MacBook Air, set `fps_limit=60`, `render_scale=60` and `upscaler=fsr1`. If it still drops, because the computer is hot or other programs are busy, use `render_scale=50`.
+
+Below 100% render scale, **Anti-aliasing** defaults to SGSR 2, which builds each picture from several frames. Edges are much cleaner than without it, for a few frames per second. For the highest frame rate, set it to **Off**. [Performance](performance.md) has the measurements.
 
 ### Mouse
 

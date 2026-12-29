@@ -2230,7 +2230,9 @@ void wzm452_apply_gfx_dvars(void) {
     const char *gfx_preset = (preset_env && *preset_env) ? preset_env : rt_setting("graphics", "preset", "balanced");
     int is_n60 = !strcmp(gfx_preset, "native60");
     int is_ult = !strcmp(gfx_preset, "ultra");
-    int def_aa       = is_n60 ? 0 : 1;
+    int pct = rt_gfx_render_scale();
+    if (pct <= 0) pct = 100;
+    int def_aa       = is_n60 ? 0 : (pct < 100 ? 2 : 1); /* 2 = SGSR 2, which also upscales */
     int def_smaa     = is_n60 ? 0 : 1;
     int def_temporal = is_ult ? 2 : 0;
     int def_upscaler = is_n60 ? 0 : 1;
@@ -2242,8 +2244,6 @@ void wzm452_apply_gfx_dvars(void) {
     int def_ao       = is_ult ? 1 : 0;
     int def_aoq      = is_ult ? 2 : 0;
 
-    int pct = rt_gfx_render_scale();
-    if (pct <= 0) pct = 100;
     int fps_lim = rt_gfx_fps_limit();
     uint32_t fps_enum = (fps_lim > 0 && fps_lim <= 30) ? 1u
                       : (fps_lim > 0 && fps_lim <= 45) ? 2u
