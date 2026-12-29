@@ -102,13 +102,6 @@ class TestTieredCompile(unittest.TestCase):
         self.assertIn("-O2", m1_flags)
         self.assertEqual(m1_note, "O2(m1)")
 
-    def test_heavy_files_are_not_compiled_together(self):
-        jobs = [(f"rec_{i}.c", "O1(slow)" if i < 3 else "O1(large)" if i == 3 else "") for i in range(23)]
-        spread = build_wzm.spread_heavy_jobs(jobs)
-        self.assertEqual(sorted(spread), sorted(jobs))
-        self.assertEqual([i for i, job in enumerate(spread) if job[1]], [0, 5, 10, 15])
-        self.assertEqual(build_wzm.spread_heavy_jobs(jobs[4:]), jobs[4:])
-
     def test_helpers_resolve_hot_baseline_slow_and_oversized(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

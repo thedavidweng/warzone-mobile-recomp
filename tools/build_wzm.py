@@ -254,8 +254,9 @@ def translated_cpu_flags():
     return flags + ["-mllvm", "-enable-misched=false"] if flags else flags
 
 
-# Level for files that time out or need several GB at the normal one; without the scheduler -O1 is affordable.
-SLOW_OPT_FLAG = "-O1" if native_cpu_flags() else "-O0"
+# Level for files that time out or need several GB at the normal one. Without the scheduler -O1 is affordable on Apple
+# Silicon. On x86-64 the largest file needs more than 7.5 GB at -O1 and 1.2 GB at -O0.
+SLOW_OPT_FLAG = "-O1" if "-mcpu=native" in native_cpu_flags() else "-O0"
 # Level for ordinary translated files. On a warm MacBook Air, -O2 gives 7 % more frames than -O1.
 BASELINE_OPT_FLAG = "-O2" if native_cpu_flags() else "-O1"
 
@@ -469,18 +470,6 @@ def plan_translated_jobs(
         else:
             counts["baseline"] += 1
     return jobs, objs, counts
-
-
-def spread_heavy_jobs(jobs):
-    """Put the slow and large files evenly between the others. Each can need 4.5 GB of memory, and in the translator's order
-    most of them come first, so that all workers would compile one at the same time."""
-    heavy = [j for j in jobs if j[-1].endswith(("(slow)", "(large)"))]
-    light = [j for j in jobs if not j[-1].endswith(("(slow)", "(large)"))]
-    step = len(light) // len(heavy) if heavy else 0
-    out = []
-    for i, job in enumerate(heavy):
-        out += [job, *light[i * step:(i + 1) * step]]
-    return out + light[len(heavy) * step:]
 
 
 def files_digest(paths):
@@ -868,7 +857,7 @@ def main():
         flush=True,
     )
     with cf.ThreadPoolExecutor(max_workers=a.jobs) as ex:
-        futs = [ex.submit(compile_one, j) for j in spread_heavy_jobs(gjobs)]
+        futs = [ex.submit(compile_one, j) for j in gjobs]
         for fut in cf.as_completed(futs):
             src, rc, out, note = fut.result()
             done += 1
