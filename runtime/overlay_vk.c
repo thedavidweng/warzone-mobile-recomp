@@ -207,8 +207,8 @@ static double g_toast_until;
 /* Play tab selections */
 static const char *const MAPS_ID[7]   = { "nuketown", "crash", "shipment", "hardhat", "downtown", "rebirth", "verdansk" };
 static const char *const MAPS_NM[7]   = { "NUKETOWN", "CRASH", "SHIPMENT", "HARDHAT", "DOWNTOWN", "REBIRTH ISLAND", "VERDANSK" };
-static const char *const MODES_ID[]   = { "tdm", "domination", "hardpoint", "kc", "sd", "frontline", "survival", "br", "resurgence", "mini", "buyback" };
-static const char *const MODES_NM[]   = { "TEAM DEATHMATCH", "DOMINATION", "HARDPOINT", "KILL CONFIRMED", "SEARCH & DESTROY", "FRONTLINE", "SURVIVAL (WAVES)", "BATTLE ROYALE", "RESURGENCE", "MINI ROYALE", "BUYBACK" };
+static const char *const MODES_ID[]   = { "tdm", "domination", "hardpoint", "kc", "sd", "frontline", "survival", "br", "resurgence", "mini", "buyback", "plunder", "arms_race" };
+static const char *const MODES_NM[]   = { "TEAM DEATHMATCH", "DOMINATION", "HARDPOINT", "KILL CONFIRMED", "SEARCH & DESTROY", "FRONTLINE", "SURVIVAL (WAVES)", "BATTLE ROYALE", "RESURGENCE", "MINI ROYALE", "BUYBACK", "PLUNDER", "ARMS RACE" };
 enum { N_MODES = sizeof MODES_ID / sizeof MODES_ID[0], MODE_SURVIVAL = 6, MODE_BR_FIRST = 7 };
 static const char *const DIFF_NM[4]   = { "RECRUIT", "REGULAR", "HARDENED", "VETERAN" };
 static const char *const SIDE_NM[2]   = { "SPECGRU", "KORTAC" };
