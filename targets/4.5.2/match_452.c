@@ -78,6 +78,8 @@ static const Mode452 g_br_modes_452[] = {
     { "rumble",         0x71c2aa214447f821ull },
     { "rumble_mgl",     0x71c2aa214447f821ull },
     { "buyback",        0x37cca344bd7e75feull },
+    { "arcade",         0x0ee0b2e057fc2f8cull },
+    { "arms_race",      0x1441279747f337b7ull },
 };
 
 static volatile int g_flow_active;
@@ -2228,7 +2230,9 @@ void wzm452_apply_gfx_dvars(void) {
     const char *gfx_preset = (preset_env && *preset_env) ? preset_env : rt_setting("graphics", "preset", "balanced");
     int is_n60 = !strcmp(gfx_preset, "native60");
     int is_ult = !strcmp(gfx_preset, "ultra");
-    int def_aa       = is_n60 ? 0 : 1;
+    int pct = rt_gfx_render_scale();
+    if (pct <= 0) pct = 100;
+    int def_aa       = is_n60 ? 0 : (pct < 100 ? 2 : 1); /* 2 = SGSR 2, which also upscales */
     int def_smaa     = is_n60 ? 0 : 1;
     int def_temporal = is_ult ? 2 : 0;
     int def_upscaler = is_n60 ? 0 : 1;
@@ -2240,8 +2244,6 @@ void wzm452_apply_gfx_dvars(void) {
     int def_ao       = is_ult ? 1 : 0;
     int def_aoq      = is_ult ? 2 : 0;
 
-    int pct = rt_gfx_render_scale();
-    if (pct <= 0) pct = 100;
     int fps_lim = rt_gfx_fps_limit();
     uint32_t fps_enum = (fps_lim > 0 && fps_lim <= 30) ? 1u
                       : (fps_lim > 0 && fps_lim <= 45) ? 2u
@@ -2381,6 +2383,7 @@ static void wzm452_ensure_packs_installed(void) {
 #define BR452_WMAP_STRIDE 0x48u
 #define BR452_USERCMD_SZ 0x268u
 #define BR452_USERCMD_WEAP_OFF 0x40u
+#define BR452_PS_TEAM 0x7f20
 
 typedef struct {
     int16_t id;
@@ -2396,7 +2399,7 @@ static int32_t g_br_last_clock = -1;
 static uint8_t g_br_cmd[BR452_MAXC][BR452_USERCMD_SZ];
 static struct { uint16_t id; uint8_t desc[0x48]; const char *ref; } g_br_guns[16];
 static int g_br_nguns, g_br_guns_done;
-static uint16_t g_br_pistol;
+static int g_br_pistol_class = -1; /* the modes hand out different pistols */
 
 static uint8_t g_brdd_desc[BR452_MAXC][3][0x48];
 static uint8_t g_brdd_n[BR452_MAXC];
@@ -2426,7 +2429,7 @@ static void br452_clear_guns(void) {
     }
     g_br_nguns = 0;
     g_br_guns_done = 0;
-    g_br_pistol = 0;
+    g_br_pistol_class = -1;
     g_br_last_clock = -1;
     g_brdd_qn = 0;
 }
@@ -2449,6 +2452,30 @@ static void br452_reset(const char *eng_map, int total_bots, int allies) {
     g_br_cfg[0] = (uint32_t)(g_is_br && br452_enabled() && (is_verdansk || is_rebirth));
     fprintf(stderr, "[452-br] reset: active=%u map=%s squads=%d squad_size=%d (%s)\n",
             g_br_cfg[0], eng_map ? eng_map : "?", squads, squad, is_verdansk ? "Verdansk" : (is_rebirth ? "Rebirth" : "other"));
+    fflush(stderr);
+}
+
+/* Rumble is two teams with respawns: the game drops everybody over its own area. */
+static int br452_is_rumble(void) { return g_is_br && !strncmp(g_req_mode_id, "rumble", 6); }
+
+/* Dvars the online playlists set. Offline nobody registers them, and the scripts fall back to paths that need the server. */
+static void br452_script_dvars(Ctx *c) {
+    static const struct { uint64_t hash; int32_t val; const char *what; } D[] = {
+        { 0xdd208e4b059eae0full, 1, "placement and match summary when the squad is out, instead of a black screen" },
+        { 0x98ad200418c78f99ull, 0, "no Plunder extraction helicopter, its model is not in the maps" },
+        { 0xddfa90008c99da3cull, 1, "Plunder always has the circle, without it the bots' landing script never ends" },
+    };
+    for (size_t i = 0; i < sizeof D / sizeof *D; i++) {
+        c->x[0] = D[i].hash; c->x[1] = (uint32_t)D[i].val; c->x[2] = 0x80000000u; c->x[3] = 0x7fffffffu;
+        c->x[4] = 0; c->x[5] = 0; c->x[30] = 0;
+        rt_call(c, IMG(FN_Dvar_RegisterInt));
+        uint64_t dv = c->x[0];
+        if (!dv || IsBadWritePtr((void *)(uintptr_t)dv, 0x58)) continue;
+        /* a dvar the scripts registered before keeps its own value */
+        st32(dv + 0x28, (uint32_t)D[i].val);
+        st32(dv + 0x38, (uint32_t)D[i].val);
+        fprintf(stderr, "[452-br] dvar %016llx = %d: %s\n", (unsigned long long)D[i].hash, D[i].val, D[i].what);
+    }
     fflush(stderr);
 }
 
@@ -2630,7 +2657,7 @@ static void br452_load_guns(Ctx *c) {
     static const char pistol[] = "iw9_pi_golf17_mp";
     memset(w, 0, sizeof w);
     if (br452_call(c, FN_BG_ParseWeaponName, (uint64_t)(uintptr_t)pistol, (uint64_t)(uintptr_t)w, 0, 0) & 1u)
-        g_br_pistol = *(uint16_t *)w;
+        g_br_pistol_class = br452_weapon_class(c, (uint64_t)(uintptr_t)w);
     for (unsigned i = 0; i < sizeof(refs) / sizeof(refs[0]) && g_br_nguns < 16; i++) {
         memset(w, 0, sizeof w);
         if (!(br452_call(c, FN_BG_ParseWeaponName, (uint64_t)(uintptr_t)refs[i], (uint64_t)(uintptr_t)w, 0, 0) & 1u)) continue;
@@ -2641,8 +2668,8 @@ static void br452_load_guns(Ctx *c) {
         g_br_nguns++;
     }
     g_br_guns_done = 1;
-    fprintf(stderr, "[452-br] bot starter guns: %d of %d resolved (pistol_id=%u)\n",
-            g_br_nguns, (int)(sizeof(refs) / sizeof(refs[0])), (unsigned)g_br_pistol);
+    fprintf(stderr, "[452-br] bot starter guns: %d of %d resolved (pistol class %d)\n",
+            g_br_nguns, (int)(sizeof(refs) / sizeof(refs[0])), g_br_pistol_class);
     fflush(stderr);
 }
 
@@ -2709,8 +2736,9 @@ static void br452_place(Ctx *c, uint64_t ent) {
         return;
     }
     if (row[0] != 1) return;
+    if (br452_is_rumble()) { row[0] = 3; return; }
 
-    unsigned team = (unsigned)(ld32(ps + 0x7f18) & 0xffu);
+    unsigned team = ld8(ps + BR452_PS_TEAM);
     if (team < 1 || team > 60) team = (unsigned)((id / (g_br_squad_size > 0 ? g_br_squad_size : 2)) + 1);
     if (team > g_br_cfg[1]) team = ((team - 1) % g_br_cfg[1]) + 1;
     unsigned slot = g_br_cfg[600 + team]++;
@@ -2773,7 +2801,7 @@ static void br452_arm(Ctx *c, int id) {
         if (!h || h >= lim) continue;
         uint64_t owned = br452_inv(entries, h);
         if (IsBadReadPtr((void *)(uintptr_t)owned, 2)) continue;
-        if (ld16(owned) != g_br_pistol && br452_firearm(c, owned)) {
+        if (br452_firearm(c, owned) && br452_weapon_class(c, owned) != g_br_pistol_class) {
             g_br_settled[id] = 1;
             return;
         }
@@ -2825,7 +2853,7 @@ static uint64_t br452_command(Ctx *c, uint64_t ent, uint64_t cmd) {
         uint64_t owned = br452_inv(entries, h);
         if (IsBadReadPtr((void *)(uintptr_t)owned, BR452_WDESC_SZ)) continue;
         if (!br452_firearm(c, owned)) continue;
-        if (ld16(owned) != g_br_pistol) gun = owned;
+        if (br452_weapon_class(c, owned) != g_br_pistol_class) gun = owned;
         else fallback = owned;
     }
     if (!gun) gun = fallback;
@@ -3424,6 +3452,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             if (mdv && !IsBadWritePtr((void *)(uintptr_t)(mdv + 0x28), 8))
                 st64(mdv + 0x28, (uint64_t)(uintptr_t)mcopy);
         }
+        if (g_is_br) { br452_script_dvars(c); *c = sv; }
         uint64_t svw = ld64(IMG(G_dvar_sv_wait));
         if (svw && !IsBadWritePtr((void *)(uintptr_t)(svw + 0x28), 4)) st32(svw + 0x28, 60000);
 
@@ -4136,7 +4165,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                     if (marker == 2) {
                         if (g_enemy_assigned < g_req_enemies) {
                             int sq = (g_br_squad_size > 0) ? g_br_squad_size : 2;
-                            want = (uint64_t)(2 + (g_enemy_assigned / sq));
+                            want = br452_is_rumble() ? 2 : (uint64_t)(2 + (g_enemy_assigned / sq));
                             g_enemy_assigned++;
                         } else {
                             want = 1; /* human squad ally */
@@ -4211,8 +4240,9 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (c->x[0] == 0) return 1;
         return 0;
     }
-    case FN_SV_KickClient: /* The local player is the host: a kick (for giving no input) would end the match */
-        if ((uint32_t)c->x[0] != 0) return 0;
+    case FN_SV_KickClient: /* The local player is the host: a kick (for giving no input) would end the match.
+                            * Plunder kicks bots it counts as idle, and nobody takes their place. */
+        if ((uint32_t)c->x[0] != 0) return g_is_br && !strcmp(g_req_mode_id, "plunder");
         fprintf(stderr, "[452-match] kick of the local player ignored (reason=%#llx, lr=%#llx)\n",
                 (unsigned long long)ld64(c->x[1]), (unsigned long long)lr);
         return 1;
@@ -4571,8 +4601,10 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
 }
 
 /* ---------------- Mid-function instruction hooks (--insn-hooks) ---------------- */
+extern void db_find_free_asset_entry(Ctx *c);
 int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
     if (mod != 0) return 0;
+    if (off == SITE_DB_FindFreeAssetEntry) { db_find_free_asset_entry(c); return 0; }
 
     if (off == 0x15db3dcull) {
         /* Party_RequestStart can time out after the remote match is already live. */

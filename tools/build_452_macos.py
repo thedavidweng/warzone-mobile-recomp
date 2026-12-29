@@ -148,7 +148,7 @@ def main():
         jobs.append((cc, rt_cflags, src, dst, False, rt_deps))
         objs.append(dst)
 
-    for rel in ("hooks_452.c", "match_452.c", "bots_452.c", "stubs_452.c"):
+    for rel in ("hooks_452.c", "match_452.c", "bots_452.c", "assets_452.c", "stubs_452.c"):
         src = os.path.join(REPO, "targets", "4.5.2", rel)
         dst = os.path.join(rt_obj_dir, "t452_" + rel + ".o")
         jobs.append((cc, rt_cflags, src, dst, False, rt_deps))

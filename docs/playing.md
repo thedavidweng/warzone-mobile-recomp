@@ -19,7 +19,7 @@ With a controller on macOS or Linux, press View and Menu together to open or clo
 | Maps | Modes |
 | --- | --- |
 | Nuketown, Crash, Shipment, Hardhat, Downtown | Team Deathmatch, Domination, Hardpoint, Kill Confirmed, Search and Destroy, Frontline, Survival |
-| Verdansk, Rebirth Island | Battle Royale, Resurgence, Mini Royale, Buyback. On Rebirth Island, Battle Royale uses the Resurgence rules |
+| Verdansk, Rebirth Island | Battle Royale, Resurgence, Mini Royale, Buyback, Plunder, Arms Race. On Rebirth Island, Battle Royale uses the Resurgence rules |
 
 In Survival, you earn cash for kills and cleared waves. Press `B` to open the buy station.
 
@@ -96,7 +96,9 @@ vsync=1
 | `fsr_sharpness` | 0 to 2. Lower is sharper. The default is 0.25 |
 | `vsync` | `0` or `1` |
 
-All presets render at native resolution. For a steady 60 FPS on a MacBook Air, set `fps_limit=60`, `render_scale=60` and `upscaler=fsr1`. If it still drops, because the computer is hot or other programs are busy, use `render_scale=45`. [Performance](performance.md) has the measurements.
+All presets render at native resolution. For a steady 60 FPS on a MacBook Air, set `fps_limit=60`, `render_scale=60` and `upscaler=fsr1`. If it still drops, because the computer is hot or other programs are busy, use `render_scale=50`.
+
+Below 100% render scale, **Anti-aliasing** defaults to SGSR 2 in every preset except `native60`. It builds each picture from several frames. Edges are much cleaner than without it, for a few frames per second. For the highest frame rate, set it to **Off**. [Performance](performance.md) has the measurements.
 
 ### Mouse
 
@@ -143,7 +145,7 @@ WZM_AUTO_PLAY=verdansk:br:12:1:2 ./launch.sh
 | Part | Values |
 | --- | --- |
 | Map | `nuketown`, `crash`, `shipment`, `hardhat`, `downtown`, `rebirth`, `verdansk` |
-| Mode | `tdm`, `domination`, `hardpoint`, `kc`, `sd`, `frontline`, `survival`, `br`, `resurgence`, `mini`, `buyback` |
+| Mode | `tdm`, `domination`, `hardpoint`, `kc`, `sd`, `frontline`, `survival`, `br`, `resurgence`, `mini`, `buyback`, `plunder`, `arms_race` |
 | Difficulty | `0` Recruit, `1` Regular, `2` Hardened, `3` Veteran |
 
 While the game is running, write the same values, separated by spaces, to `wzm_play.flag` in the `run` folder to change the match. The game returns to the lobby and starts the new match from there. Write `lobby` to stay in the lobby.

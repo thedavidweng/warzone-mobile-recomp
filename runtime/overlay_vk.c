@@ -207,8 +207,8 @@ static double g_toast_until;
 /* Play tab selections */
 static const char *const MAPS_ID[7]   = { "nuketown", "crash", "shipment", "hardhat", "downtown", "rebirth", "verdansk" };
 static const char *const MAPS_NM[7]   = { "NUKETOWN", "CRASH", "SHIPMENT", "HARDHAT", "DOWNTOWN", "REBIRTH ISLAND", "VERDANSK" };
-static const char *const MODES_ID[]   = { "tdm", "domination", "hardpoint", "kc", "sd", "frontline", "survival", "br", "resurgence", "mini", "buyback" };
-static const char *const MODES_NM[]   = { "TEAM DEATHMATCH", "DOMINATION", "HARDPOINT", "KILL CONFIRMED", "SEARCH & DESTROY", "FRONTLINE", "SURVIVAL (WAVES)", "BATTLE ROYALE", "RESURGENCE", "MINI ROYALE", "BUYBACK" };
+static const char *const MODES_ID[]   = { "tdm", "domination", "hardpoint", "kc", "sd", "frontline", "survival", "br", "resurgence", "mini", "buyback", "plunder", "arms_race" };
+static const char *const MODES_NM[]   = { "TEAM DEATHMATCH", "DOMINATION", "HARDPOINT", "KILL CONFIRMED", "SEARCH & DESTROY", "FRONTLINE", "SURVIVAL (WAVES)", "BATTLE ROYALE", "RESURGENCE", "MINI ROYALE", "BUYBACK", "PLUNDER", "ARMS RACE" };
 enum { N_MODES = sizeof MODES_ID / sizeof MODES_ID[0], MODE_SURVIVAL = 6, MODE_BR_FIRST = 7 };
 static const char *const DIFF_NM[4]   = { "RECRUIT", "REGULAR", "HARDENED", "VETERAN" };
 static const char *const SIDE_NM[2]   = { "SPECGRU", "KORTAC" };
@@ -246,8 +246,8 @@ typedef struct {
 static const GfxRow GFX_ROWS[] = {
     { "GRAPHICS PRESET",   "preset",          "graphics", "preset",           3,
       {"native60","balanced","ultra"}, {"NATIVE 60","BALANCED","ULTRA"} },
-    { "RENDER SCALE",      "render_scale",    "graphics", "render_scale",     6,
-      {"100","90","85","75","65","50"}, {"100% (NATIVE)","90%","85%","75%","65%","50%"} },
+    { "RENDER SCALE",      "render_scale",    "graphics", "render_scale",     7,
+      {"100","90","85","75","65","60","50"}, {"100% (NATIVE)","90%","85%","75%","65%","60%","50%"} },
     { "FPS LIMIT",         "fps_limit",       "graphics", "fps_limit",        8,
       {"0","30","45","60","90","120","144","240"}, {"UNLIMITED","30 FPS","45 FPS","60 FPS","90 FPS","120 FPS","144 FPS","240 FPS"} },
     { "V-SYNC",            "vsync",           "graphics", "vsync",            2,
@@ -259,7 +259,7 @@ static const GfxRow GFX_ROWS[] = {
     { "FSR SHARPNESS",     "fsr_sharpness",   "graphics", "fsr_sharpness",    6,
       {"0.00","0.25","0.50","0.80","1.00","1.50"}, {"0.00 (MAX)","0.25","0.50","0.80","1.00","1.50"} },
     { "ANTI-ALIASING",     "aa_mode",         "dvars",    "d2a2a59552643885", 4,
-      {"-1","0","1","2"}, {"PRESET DEFAULT","OFF","SMAA","SGSR"} },
+      {"-1","0","1","2"}, {"PRESET DEFAULT","OFF","SMAA","SGSR 2 (TEMPORAL)"} },
     { "SHADOW QUALITY",    "shadow_cascades", "dvars",    "6d194d6c7f21172e", 4,
       {"-1","1","2","3"}, {"PRESET DEFAULT","LOW","MEDIUM","HIGH"} },
     { "SHADER QUALITY",    "shader_quality",  "dvars",    "b96259c923b7ac85", 4,

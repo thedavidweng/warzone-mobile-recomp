@@ -34,9 +34,21 @@ The hotter it gets, the lower the scale has to be. After several hours of testin
 | `render_scale=45`, `native60` | 55 |
 | `render_scale=40`, `native60` | 58 |
 
-At 45% edges look jagged, but the HUD stays sharp. After 25 minutes of rest, 60% held 59.4 FPS again.
+Without anti-aliasing, edges look jagged at 45%, but the HUD stays sharp. SGSR 2 fixes most of that, see [Upscalers](#upscalers). After 25 minutes of rest, 60% held 59.4 FPS again.
 
 To see the thermal pressure, run `notifyutil -g com.apple.system.thermalpressurelevel`. 0 is normal.
+
+## Upscalers
+
+Nuketown, `fps_limit=60`, one run each, started from a cool computer:
+
+| Render scale | Anti-aliasing | Median FPS | Average |
+| --- | --- | --- | --- |
+| 45% | Off | 59.9 | 55.8 |
+| 60% | SGSR 2 | 57.0 | 53.7 |
+| 50% | SGSR 2 | 53.6 | 51.4 |
+
+The 50% run began at about 58 FPS and dropped as the computer got hot, so the lower result is probably heat, not scale. SGSR 2 looks clearly better than 45% without anti-aliasing: thin lines and foliage no longer break up into dots.
 
 ## Translated SIMD instructions
 

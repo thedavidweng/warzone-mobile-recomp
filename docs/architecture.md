@@ -89,6 +89,7 @@ MoltenVK needs help with four things:
 | `hooks_452.c` | Offline startup, profile and unlocks, hook dispatch |
 | `match_452.c` | Matches, maps, battle royale, Survival, LAN, mouse aim, graphics settings |
 | `bots_452.c` | Human-like bots, through a hook on `Bot_BuildUserCmd` |
+| `assets_452.c` | Faster lookups for two steps the game repeats for every asset it loads |
 | `lua/` | Survival and buy station screens. They send commands such as `set:`, `surv:`, `lan:` and `log:` to `match_452.c`, one per line |
 
 `targets/3.10/` has the same kind of tables and its own Lua files. It is kept as a reference.

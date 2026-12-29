@@ -784,6 +784,7 @@ static void init_perf_452_once(void) {
     }
 }
 
+extern void db_bind_packed_assets(uint64_t job);
 int rt_fn_hook_452(Ctx *c, uint64_t off) {
     init_perf_452_once();
     switch (off) {
@@ -846,6 +847,9 @@ int rt_fn_hook_452(Ctx *c, uint64_t off) {
         c->x[0] = got;
         return 1;
     }
+    case FN_DB_BindPackedAssets:
+        db_bind_packed_assets(c->x[0]);
+        return 1;
     case FN_LUI_Frame: {
         g_lui_frames++;
         if (g_lui_frames == 1) {

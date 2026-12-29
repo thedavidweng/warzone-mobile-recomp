@@ -33,4 +33,5 @@
 3a26c0c  # Return null when a closing party menu has no Lua context table
 3cf0998  # SV_PacketEvent Loop 1: drain DemonWare/bdNet packets via NET_GetRouterPacket (0x3bae068) -> SV_PacketDispatch (0x3cefbe0) (3.10: 0x2234568)
 # --- Asset streaming ---
+13c3a4c  # new asset entry: go on from the last one instead of the start of the 51200 entries
 3e969f4  # submit queued file reads while the image stream cancel waits for them

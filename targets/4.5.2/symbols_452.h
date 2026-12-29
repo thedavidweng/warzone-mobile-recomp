@@ -195,6 +195,7 @@
 #define GOT_dvar_xblive_privatematch                   0x54bd7b8ull  /* its dvar is also the start of the dvar pool, stride 0x58 */
 #define GOT_dvar_mapname                               0x54be5e8ull
 #define GOT_dvar_maxclients                            0x54be870ull
+#define FN_Dvar_RegisterInt                            0x3f15e1cull  /* (hash, value, min, max, flags, description) -> dvar_t * */
 #define G_dvar_sv_wait                                 0x600f968ull
 #define G_frameRateTarget                              0x56268c8ull
 
@@ -217,6 +218,12 @@
 /* Assets */
 #define FN_DB_FindXAssetHeader                         0x19a9930ull
 #define FN_DB_LinkXAsset                               0x19ab1f8ull  /* w0 = asset type; holds the asset table's write lock */
+#define SITE_DB_FindFreeAssetEntry                     0x13c3a4cull  /* scan of G_assetEntries from its start: x11 = entry, x12 = -index */
+#define G_assetEntries                                 0x5c12000ull  /* 51200 of 16 bytes; bit 0 of the first byte = used */
+#define FN_DB_BindPackedAssets                         0x40b7adcull  /* (job: u64 *assets, +0x10 first, +0x14 end) */
+#define G_packTables                                   0xdb32508ull  /* stride 0x1e8; +0x98 sorted rows, +0xa0 rows, +0xa8 rows of 20 bytes by hash, +0x1e0 u16 pack */
+#define G_packTableOrder                               0xdb56610ull  /* s32 table numbers */
+#define G_packTableCount                               0xdb5658cull
 #define GOT_streamingLock                              0x54befa8ull  /* -> recursive lock word: owner | depth << 12 | waiters << 30 | held << 31 */
 #define FN_RecursiveLock_Acquire                       0x4395998ull
 #define FN_RecursiveLock_WakeNext                      0x4395ad8ull
