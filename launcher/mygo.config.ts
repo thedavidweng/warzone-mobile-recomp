@@ -2,7 +2,7 @@ export default {
   name: "Warzone Mobile Recompiled",
   identifier: "com.thedavidweng.warzone-mobile-recomp",
   slug: "wzm-launcher",
-  version: "0.1.8", // x-release-please-version
+  version: "0.1.9", // x-release-please-version
   copyright: "Copyright (C) 2026 the warzone-mobile-recomp contributors",
   resources: ["../recompiler", "../runtime", "../targets", "../tools", "../LICENSE", "../NOTICE.md", "internal/view/fonts/OFL.txt"],
   i18n: { dir: "locales", source: "en" },

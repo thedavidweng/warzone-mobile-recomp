@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.9](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.8...v0.1.9) (2026-12-29)
+
+
+### Features
+
+* **4.5.2:** add Plunder and Arms Race, fix the black screen after the gulag ([#58](https://github.com/thedavidweng/warzone-mobile-recomp/issues/58)) ([28bd239](https://github.com/thedavidweng/warzone-mobile-recomp/commit/28bd23903a849353cc4ce31e60580f29026ecceb))
+* **launcher:** new interface, controller support and a Linux build ([#56](https://github.com/thedavidweng/warzone-mobile-recomp/issues/56)) ([b14ee33](https://github.com/thedavidweng/warzone-mobile-recomp/commit/b14ee336c45b47653b4e2545cdbfad59e904944a))
+
 ## [0.1.8](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.7...v0.1.8) (2026-12-28)
 
 
