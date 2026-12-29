@@ -237,9 +237,12 @@ _OPT_FLAGS = frozenset(("-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"))
 
 
 def native_cpu_flags():
-    """Return host-tuned CPU codegen flags for native Apple Silicon macOS builds."""
+    """Return the CPU codegen flags for this host. x86-64-v3 (AVX2, FMA: Intel Haswell, AMD Excavator, Steam Deck) turns the
+    Arm fused multiply-adds into single instructions, and the ASTC decoder needs SSE4.1."""
     if platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64"):
         return ["-mcpu=native"]
+    if platform.machine().lower() in ("x86_64", "amd64"):
+        return ["-march=x86-64-v3"]
     return []
 
 
@@ -251,8 +254,9 @@ def translated_cpu_flags():
     return flags + ["-mllvm", "-enable-misched=false"] if flags else flags
 
 
-# Level for files that time out or need several GB at the normal one; without the scheduler -O1 is affordable.
-SLOW_OPT_FLAG = "-O1" if native_cpu_flags() else "-O0"
+# Level for files that time out or need several GB at the normal one. Without the scheduler -O1 is affordable on Apple
+# Silicon. On x86-64 the largest file needs more than 7.5 GB at -O1 and 1.2 GB at -O0.
+SLOW_OPT_FLAG = "-O1" if "-mcpu=native" in native_cpu_flags() else "-O0"
 # Level for ordinary translated files. On a warm MacBook Air, -O2 gives 7 % more frames than -O1.
 BASELINE_OPT_FLAG = "-O2" if native_cpu_flags() else "-O1"
 
@@ -577,7 +581,7 @@ def setup_run_dir(run_dir, exe_path, apks, bins_dir, cdn_dir, libs_dir=""):
         with open(sh, "w", encoding="utf-8") as f:
             f.write("#!/usr/bin/env bash\nset -euo pipefail\n")
             f.write('cd "$(dirname "$0")"\n')
-            if libs_dir:
+            if libs_dir and sys_name == "Darwin":
                 f.write(f"export WZM_VULKAN_LIB={shlex.quote(os.path.join(os.path.abspath(libs_dir), 'libMoltenVK.dylib'))}\n")
             elif sys_name == "Darwin":
                 f.write('export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json}"\n')
@@ -612,7 +616,7 @@ def main():
     ap.add_argument("--dev", action="store_true", help="development build: omit -DWZM_RELEASE and compile in diagnostic capture (wzm_shot.flag, WZM_DIAG_SHOT)")
     ap.add_argument("--pgo-gen", action="store_true", help="instrument runtime and hot chunks with -fprofile-instr-generate")
     ap.add_argument("--pgo-use", default="", help="optimize runtime and hot chunks using merged LLVM .profdata")
-    ap.add_argument("--libs", default="", help="macOS: folder with SDL2.framework and libMoltenVK.dylib, used instead of Homebrew's")
+    ap.add_argument("--libs", default="", help="folder with the libraries to use instead of the system's. macOS: SDL2.framework and libMoltenVK.dylib. Linux x86-64: sysroot/, SDL2/ (headers) and libSDL2.so")
     ap.add_argument("--progress", action="store_true", help="print machine-readable progress lines")
     a = ap.parse_args()
     if len(os.path.abspath(a.cdn_dir or ".").encode()) > MAX_CONTENT_PATH:
@@ -687,8 +691,14 @@ def main():
             translate_module(ex_so, ex_dis, os.path.join(tr_dir, f"gen_m{m}"), m, target_dir, target_cfg, a.ins_per_file, a.jobs)
 
     # Platform compiler & linker flags
-    sdl_cflags, sdl_libs = [], []
-    if a.libs:
+    sdl_cflags, sdl_libs, target_flags = [], [], []
+    if a.libs and sys_name == "Linux":
+        libs = os.path.abspath(a.libs)
+        target_flags = ["--target=x86_64-linux-gnu", f"--sysroot={os.path.join(libs, 'sysroot')}"]
+        sdl_cflags = ["-I", os.path.join(libs, "SDL2")]
+        # The system's SDL2 can need a newer libc than the sysroot has. It runs with the system's.
+        sdl_libs = ["-fuse-ld=lld", "-Wl,--allow-shlib-undefined", os.path.join(libs, "libSDL2.so")]
+    elif a.libs:
         libs = os.path.abspath(a.libs)
         sdl_cflags = ["-F", libs, "-I", os.path.join(libs, "SDL2.framework", "Headers")]
         sdl_libs = ["-F", libs, "-framework", "SDL2", f"-Wl,-rpath,{libs}"]
@@ -714,6 +724,7 @@ def main():
     common_cflags = [
         "-w", "-fno-crash-diagnostics", "-ffp-contract=off",
         "-fno-strict-aliasing", "-fwrapv",
+        *target_flags,
         *cpu_flags,
         *([] if a.dev else ["-DWZM_RELEASE"]),
         "-I", os.path.join(REPO, "runtime"),
@@ -729,7 +740,7 @@ def main():
 
     is_arm64 = arch in ("arm64", "aarch64")
     cxxflags = [
-        "-w", "-O2", "-std=c++20", *cpu_flags, "-DASTCENC_DECOMPRESS_ONLY",
+        "-w", "-O2", "-std=c++20", *target_flags, *cpu_flags, "-DASTCENC_DECOMPRESS_ONLY",
         f"-DASTCENC_NEON={1 if is_arm64 else 0}",
         f"-DASTCENC_SSE={0 if is_arm64 else 41}",
         "-DASTCENC_AVX=0", "-DASTCENC_POPCNT=0", "-DASTCENC_F16C=0",
@@ -879,7 +890,7 @@ def main():
     progress("link")
     print(f"[build] Linking {exe} ({len(objs)} objects)...", flush=True)
     t2 = time.time()
-    r = subprocess.run([cxx, f"@{rsp}", "-o", exe] + pgo_ldflags + link_libs, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    r = subprocess.run([cxx, *target_flags, f"@{rsp}", "-o", exe] + pgo_ldflags + link_libs, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if r.returncode != 0:
         print(f"[LINK ERROR]\n{r.stdout[:4000]}", flush=True)
         return 1

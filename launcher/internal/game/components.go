@@ -3,6 +3,8 @@ package game
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -16,6 +18,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/ulikunitz/xz"
 )
 
 type component struct {
@@ -55,6 +59,11 @@ var componentsFor = map[string][]component{
 	},
 	"linux/amd64": {
 		{"python", pythonURL + "x86_64-unknown-linux-gnu" + pythonEnd, "af8720bd1e0d71d84f3da6cbf0d8ac93fc1bc381e868f173c880a3f134bd0b19", 32766168, "python"},
+		// Built for making Windows programs, but its clang and lld make Linux ones too, at a tenth of the size of LLVM's own release.
+		{"llvm", mingwURL + "llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz", "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be", 84086044, "llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64"},
+		// Debian 11's headers and libraries, as Chromium is built with.
+		{"sysroot", "https://commondatastorage.googleapis.com/chrome-linux-sysroot/f851add76bdae472fb6c94b4f920bc4a132d85ac607951391297f636af7e934e", "f851add76bdae472fb6c94b4f920bc4a132d85ac607951391297f636af7e934e", 19314716, ""},
+		{"SDL2", sdlURL + "SDL2-2.32.10.tar.gz", "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165", 7630262, "SDL2-2.32.10/include"},
 	},
 	"linux/arm64": {
 		{"python", pythonURL + "aarch64-unknown-linux-gnu" + pythonEnd, "0d5e1d3b73331d78d11d2d8653f20fb6efb1ac2fac62845cd7fdd87dc2da2758", 28284866, "python"},
@@ -162,11 +171,21 @@ func unpack(ctx context.Context, archive, dst, keep string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	var r io.Reader = f
-	if strings.HasSuffix(archive, ".gz") {
-		if r, err = gzip.NewReader(f); err != nil {
-			return err
-		}
+	// By its first bytes: not every download is named after its format.
+	in := bufio.NewReader(f)
+	magic, err := in.Peek(6)
+	if err != nil {
+		return err
+	}
+	var r io.Reader = in
+	switch {
+	case bytes.HasPrefix(magic, []byte{0x1f, 0x8b}):
+		r, err = gzip.NewReader(in)
+	case bytes.Equal(magic, []byte("\xfd7zXZ\x00")):
+		r, err = xz.NewReader(in)
+	}
+	if err != nil {
+		return err
 	}
 	return unpackTar(r, dst, keep)
 }
@@ -215,6 +234,8 @@ func unpackTar(r io.Reader, dst, keep string) error {
 			err = root.MkdirAll(name, 0o755)
 		case tar.TypeSymlink:
 			err = root.Symlink(h.Linkname, name)
+		case tar.TypeLink:
+			err = root.Link(filepath.Clean(filepath.FromSlash(h.Linkname)), name)
 		case tar.TypeReg:
 			err = writeFile(root, name, tr, h.FileInfo().Mode().Perm())
 		}

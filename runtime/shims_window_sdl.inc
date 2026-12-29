@@ -155,6 +155,19 @@ typedef struct { int on; uint16_t b; float ax[6]; } LxPad;
 static SDL_GameController *lx_gc[4];
 static LxPad lx_pad[4];
 static pthread_mutex_t lx_pad_mx = PTHREAD_MUTEX_INITIALIZER;
+/* The F10 menu takes the controllers while it is open (menu_pad.h). */
+static void lx_menu_pads(LxPad p[4]) {
+    static MenuPad mp[4];
+    int hide[4];
+    for (int i = 0; i < 4; i++) {
+        int vk; hide[i] = menu_pad_step(&mp[i], p[i].b, p[i].ax[0], p[i].ax[1], SDL_GetTicks() / 1000.0, rt_overlay_vk_menu_open(), &vk);
+        if (vk == VK_F10) rt_overlay_vk_toggle_menu(); else if (vk) rt_overlay_vk_key(vk, 1, 0);
+        if (vk) lx_kbm_update();
+    }
+    for (int i = 0; i < 4; i++) {
+        if (hide[i] || rt_overlay_vk_menu_open()) { p[i].b = 0; memset(p[i].ax, 0, sizeof p[i].ax); }
+    }
+}
 static void lx_pads_snapshot(void) {
     static const struct { int sdl; uint16_t bit; } BM[] = {
         { SDL_CONTROLLER_BUTTON_DPAD_UP, 0x0001 }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, 0x0002 }, { SDL_CONTROLLER_BUTTON_DPAD_LEFT, 0x0004 },
@@ -178,6 +191,7 @@ static void lx_pads_snapshot(void) {
         p[i].ax[4] = tl > 3855 ? (tl - 3855) / 28912.0f : 0; p[i].ax[5] = tr > 3855 ? (tr - 3855) / 28912.0f : 0;
         if (p[i].ax[4] > 1) p[i].ax[4] = 1; if (p[i].ax[5] > 1) p[i].ax[5] = 1;
     }
+    lx_menu_pads(p);
     pthread_mutex_lock(&lx_pad_mx); memcpy(lx_pad, p, sizeof p); pthread_mutex_unlock(&lx_pad_mx);
 }
 static void lx_pad_added(int dev) {

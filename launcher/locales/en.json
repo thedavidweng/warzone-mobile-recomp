@@ -1,15 +1,15 @@
 {
   "@@locale": "en",
   "appName": "Warzone Mobile Recompiled",
-  "setupTitle": "Set up the game",
-  "setupIntro": "The launcher turns your own copy of Warzone Mobile 4.5.2 into a program for this computer.",
+  "setupTitle": "Install the game",
   "fileLabel": "Game file",
-  "fileHint": "Drop your .apkm, .apks, .xapk or .apk here",
-  "fileInvalid": "That is not an Android game file. Choose an .apkm, .apks, .xapk or .apk.",
-  "folderLabel": "Install in",
-  "folderReadOnly": "The launcher cannot write to that folder. Choose another one.",
+  "fileHint": "Drop your Warzone Mobile 4.5.2 package here",
+  "filePackage": "Your Warzone Mobile 4.5.2 package",
+  "fileInvalid": "This is not an Android package. Choose an .apkm, .apks, .xapk or .apk file.",
+  "folderLabel": "Location",
+  "folderReadOnly": "The launcher cannot write to this folder. Choose another one.",
   "folderNtfs": "macOS can only read NTFS drives. Choose a folder on another drive.",
-  "driveWarning": "This drive uses {format}, which is not recommended. The game can take much more space there, or not work. {best} is the best choice.",
+  "driveWarning": "{format} drives are not recommended: the game can take much more space or not run. {best} is best.",
   "@driveWarning": {
     "placeholders": {
       "format": {
@@ -20,34 +20,65 @@
       }
     }
   },
-  "contentLabel": "Game content",
+  "contentLabel": "Content",
   "contentDownload": "Download from the official servers",
-  "downloadsLabel": "Downloads",
+  "contentUse": "Use a copy…",
+  "contentInvalid": "This folder has no game content. Choose the one that contains shard_cache.",
+  "contentReset": "Download instead",
   "partRequired": "Lobby, multiplayer and Rebirth Island",
   "partVerdansk": "Verdansk",
   "partTextures": "Textures",
   "partSkins": "Operator and weapon skins",
-  "downloadsHint": "Textures and skins you leave out are downloaded when the game first shows them.",
-  "missingTitle": "Not downloaded",
-  "download": "Download",
-  "downloadingTitle": "Downloading",
-  "downloadDone": "Download complete.",
-  "contentUse": "Use a copy…",
-  "contentInvalid": "That folder has no game content. Choose the one that contains shard_cache.",
-  "contentReset": "Download instead",
+  "partLater": "While playing",
   "choose": "Choose…",
   "change": "Change…",
   "install": "Install",
-  "resume": "Continue installing",
-  "spaceNote": "Needs {size} of free space.",
-  "workingTitle": "Installing",
+  "resume": "Continue",
+  "spaceNote": "Needs {size} of free space",
+  "@spaceNote": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "fileTitle": "Choose the game file",
+  "folderTitle": "Choose a folder",
+  "homeFolder": "Home",
+  "downloads": "Downloads",
+  "parentFolder": "Parent folder",
+  "useFolder": "Use this folder",
+  "cancel": "Cancel",
+  "home": "Home",
+  "repair": "Repair",
+  "play": "Play",
+  "menuHint": "Press F10 in the lobby to choose a map and mode",
+  "menuHintPad": "Press View and Menu together in the lobby to choose a map and mode",
+  "shaderNote": "The first match on each map stutters",
+  "updateGame": "Update the game",
+  "updateNote": "Your settings and saves stay",
+  "installed": "Installed",
+  "download": "Download",
+  "playingTitle": "The game is running",
+  "workingTitle": "Installing the game",
   "updatingTitle": "Updating the game",
-  "repairingTitle": "Repairing",
-  "workingIntro": "You can stop at any time and continue later. Building uses most of the processor.",
-  "stageTools": "Build tools",
-  "stageContent": "Game content",
-  "stageTranslate": "Translate the game",
+  "checkingTitle": "Checking the game content",
+  "rebuildingTitle": "Rebuilding the game",
+  "downloadingTitle": "Downloading: {part}",
+  "@downloadingTitle": {
+    "placeholders": {
+      "part": {
+        "type": "String"
+      }
+    }
+  },
+  "launcherTitle": "Updating the launcher",
+  "stageTools": "Prepare tools",
+  "stageContent": "Download content",
+  "stageCheck": "Check content",
+  "stageTranslate": "Translate code",
   "stageCompile": "Compile the game",
+  "stageLauncher": "Download the update",
   "progressBytes": "{done} of {total}",
   "@progressBytes": {
     "placeholders": {
@@ -71,38 +102,44 @@
     }
   },
   "stepVerify": "Checking the maps",
+  "buildNote": "Compiling uses most of the processor",
+  "pause": "Pause",
   "stop": "Stop",
   "stopping": "Stopping…",
-  "readyTitle": "Ready to play",
-  "readyIntro": "Press F10 in the lobby to choose a map and mode.",
-  "shaderNote": "The first match on each map is slow while its graphics are prepared.",
-  "outdatedTitle": "Game update available",
-  "outdatedIntro": "This launcher contains a newer version of the game code. Your settings and saves stay.",
-  "updateGame": "Update the game",
-  "playingTitle": "The game is running",
-  "playingIntro": "The launcher comes back when you close the game.",
-  "play": "Play",
-  "repairTitle": "Something not working?",
-  "repairContent": "Check game content",
-  "repairContentHint": "For maps that do not load. Downloads damaged files again.",
-  "repairShaders": "Clear prepared graphics",
-  "repairShadersHint": "For wrong colors or flickering. The next matches start slowly again.",
-  "repairRebuild": "Build again",
-  "repairRebuildHint": "For a game that does not start. Takes as long as the first build.",
-  "repairShadersDone": "Prepared graphics cleared.",
-  "repairContentDone": "Game content is complete.",
-  "rebuildAsk": "Build the game again?",
-  "rebuildAskDetail": "You cannot play until it is finished. Your settings and saves stay.",
-  "cancel": "Cancel",
+  "repairTitle": "Repair the game",
+  "repairContentFor": "Maps do not load",
+  "repairContentHint": "Finds damaged files and downloads them again",
+  "repairContent": "Check content",
+  "repairContentDone": "The game content is complete",
+  "repairShadersFor": "Wrong colors or flickering",
+  "repairShadersHint": "The first match on each map stutters again",
+  "repairShaders": "Clear graphics",
+  "repairShadersDone": "Graphics cache cleared",
+  "repairRebuildFor": "The game does not start",
+  "repairRebuildHint": "Takes as long as the first build",
+  "repairRebuild": "Rebuild",
+  "rebuildAsk": "You cannot play meanwhile. Your saves stay.",
   "openFolder": "Open folder",
   "openLog": "Open log",
-  "checkUpdates": "Check for Updates…",
-  "errorCompiler": "Apple's command line tools are needed to build the game. Install them, then continue.",
+  "checkUpdates": "Check for updates…",
+  "upToDate": "Up to date",
+  "errorCompiler": "Compiling needs Apple's command line tools. Install them, then continue.",
   "errorCompilerLinux": "Install clang, lld, llvm, pkg-config and the SDL2 development files with your package manager, then continue.",
+  "errorSdl": "Install SDL2 with your package manager, then continue.",
   "installCompiler": "Install tools",
   "errorApk": "This file is not Warzone Mobile 4.5.2. Choose the final official release.",
   "errorContent": "Some game content could not be downloaded. Check your connection, then continue.",
-  "errorSpace": "{need} of free space is needed, but only {free} is left. Choose another place or free some space.",
-  "errorBuild": "The game could not be built. The log says why.",
-  "errorCrash": "The game closed unexpectedly. The log says why."
+  "errorSpace": "{need} of free space is needed, but only {free} is left. Change the location or free some space.",
+  "@errorSpace": {
+    "placeholders": {
+      "need": {
+        "type": "String"
+      },
+      "free": {
+        "type": "String"
+      }
+    }
+  },
+  "errorBuild": "The game could not be compiled. The log says why.",
+  "errorCrash": "The game closed unexpectedly"
 }

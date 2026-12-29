@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -19,8 +20,10 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
-	mygo.Use(updater.Plugin)
-	d := &desktop{}
+	d := &desktop{console: os.Getenv("XDG_CURRENT_DESKTOP") == "gamescope"}
+	if !d.console {
+		mygo.Use(updater.Plugin)
+	}
 	mygo.App.WhenReady(func() {
 		if err := d.open(); err != nil {
 			mygo.Dialog.Error(locales.AppName(), err.Error())
@@ -33,9 +36,11 @@ func main() {
 }
 
 type desktop struct {
-	win   *mygo.Window
-	app   *view.App
-	awake func()
+	// console is Steam's Game Mode: one window fills the screen, and nothing needs a mouse. The updater's own window would.
+	console bool
+	win     *mygo.Window
+	app     *view.App
+	awake   func()
 }
 
 func (d *desktop) open() error {
@@ -58,19 +63,25 @@ func (d *desktop) open() error {
 	if err != nil {
 		return err
 	}
-	d.app = view.New(g, d, mygo.App.Version())
+	mygo.Theme.SetSource(mygo.ThemeDark)
+	d.app = view.New(g, d, mygo.App.Version(), d.console)
 	d.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:         locales.AppName(),
-		Width:         760,
-		Height:        640,
-		MinWidth:      600,
-		MinHeight:     480,
+		Width:         1120,
+		Height:        700,
+		MinWidth:      760,
+		MinHeight:     520,
+		FullScreen:    d.console,
 		StateKey:      "main",
 		TitleBarStyle: mygo.TitleBarHidden,
-		Content:       ui.View(d.app.View),
+		// The header's height in a window of this size.
+		TitleBarHeight: 57,
+		Content:        ui.View(d.app.View),
 	})
-	d.setMenu()
-	mygo.App.OnLocaleChanged(func(string) { d.setMenu() })
+	if !d.console {
+		d.setMenu()
+		mygo.App.OnLocaleChanged(func(string) { d.setMenu() })
+	}
 	mygo.App.OnSecondInstance(func([]string, string) { d.win.Show() })
 	d.win.OnClose(func(e *mygo.CloseEvent) {
 		if d.app.Busy() && !e.Quitting {
@@ -143,3 +154,15 @@ func (d *desktop) Playing(playing bool) {
 }
 
 func (d *desktop) CheckForUpdates() { updater.CheckForUpdates() }
+
+func (d *desktop) UpdateLauncher(ctx context.Context, report func(done, total int64)) (bool, error) {
+	newer, err := mygo.Updater.Check(ctx)
+	if err != nil || newer == nil {
+		return false, err
+	}
+	if err := newer.Install(ctx, report); err != nil {
+		return false, err
+	}
+	mygo.App.Relaunch()
+	return true, nil
+}

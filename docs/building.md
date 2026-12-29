@@ -1,6 +1,6 @@
 # Building
 
-The [launcher](launcher.md) does all of this for you on a Mac with Apple Silicon. This guide is for other systems and for working on the code.
+The [launcher](launcher.md) does all of this for you on a Mac with Apple Silicon and on x86-64 Linux. This guide is for other systems and for working on the code.
 
 One script, `tools/build_wzm.py`, does the whole job: it reads your APK, translates the game's libraries to C, compiles them together with the runtime, and prepares a folder you can run.
 
@@ -24,7 +24,7 @@ macOS 14.4 is the minimum because the runtime uses `os_sync_wait_on_address`. On
 sudo apt install clang lld llvm libsdl2-dev pkg-config python3 libvulkan-dev
 ```
 
-Linux arm64 is untested. The runtime compiles on Ubuntu 24.04.
+The x86-64 build needs a processor with AVX2 and FMA: Intel Haswell, AMD Excavator, or newer. Linux arm64 is untested. The runtime compiles on Ubuntu 24.04.
 
 **Windows, x86-64**
 

@@ -9,6 +9,7 @@
 #include "rt.h"
 #include "rt_dev.h"
 #include "rt_input.h"
+#include <signal.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <stdlib.h>

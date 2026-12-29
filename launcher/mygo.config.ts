@@ -4,7 +4,7 @@ export default {
   slug: "wzm-launcher",
   version: "0.1.8", // x-release-please-version
   copyright: "Copyright (C) 2026 the warzone-mobile-recomp contributors",
-  resources: ["../recompiler", "../runtime", "../targets", "../tools", "../LICENSE", "../NOTICE.md", "internal/view/icons/LICENSE-phosphor"],
+  resources: ["../recompiler", "../runtime", "../targets", "../tools", "../LICENSE", "../NOTICE.md", "internal/view/fonts/OFL.txt"],
   i18n: { dir: "locales", source: "en" },
   updates: {
     github: "thedavidweng/warzone-mobile-recomp",
@@ -16,5 +16,12 @@ export default {
     ...(process.env.MYGO_MACOS_SIGN_COMMAND
       ? { signCommand: process.env.MYGO_MACOS_SIGN_COMMAND }
       : {}),
+  },
+  linux: {
+    comment: "Install, update and play Warzone Mobile Recompiled",
+    categories: ["Game"],
+    webview: false,
+    // One file that runs on SteamOS, where packages do not last, and an archive with install.sh.
+    formats: ["appimage"],
   },
 };

@@ -14,6 +14,8 @@ Press `F10` and open the **Play** tab. Pick a map, mode, number of bots and diff
 
 You can use the mouse or the arrow keys. `F10` or `Esc` closes the menu.
 
+With a controller on macOS or Linux, press View and Menu together to open or close the menu. The D-pad or left stick moves, A selects, B closes the menu, and LB and RB change the tab.
+
 | Maps | Modes |
 | --- | --- |
 | Nuketown, Crash, Shipment, Hardhat, Downtown | Team Deathmatch, Domination, Hardpoint, Kill Confirmed, Search and Destroy, Frontline, Survival |

@@ -25,6 +25,9 @@
 
 #include <cassert>
 #include <bit>
+#ifndef __cpp_lib_bit_cast   /* libstdc++ 10 */
+namespace std { template <class To, class From> constexpr To bit_cast(const From &v) noexcept { return __builtin_bit_cast(To, v); } }
+#endif
 #include <cstdint>
 #include <cmath>
 #include <cstring>

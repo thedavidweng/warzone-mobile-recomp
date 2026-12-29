@@ -26,7 +26,7 @@ This project translates the game's ARM64 machine code into C, compiles it for yo
 | macOS 14.4+, Apple Silicon | Playable. Developed and tested on an M3 with 16 GB of memory |
 | macOS 14.4+, Intel | Untested |
 | Windows, x86-64 | Untested with 4.5.2. The build script supports it through llvm-mingw |
-| Linux, x86-64 | Untested. The runtime's C code compiles on Ubuntu 24.04, but nobody has reported running the game |
+| Linux, x86-64, including Steam Deck | Untested. The launcher installs the game without a compiler on the system, but nobody has reported playing |
 | Linux, arm64 | Untested. The runtime compiles on Ubuntu 24.04 |
 
 If you try an untested platform, please [open an issue](https://github.com/thedavidweng/warzone-mobile-recomp/issues) and say how far you got.
@@ -50,14 +50,14 @@ On an Apple M3 at native Retina resolution, Nuketown Team Deathmatch runs at a m
 
 ## Get started
 
-You need a Mac with Apple Silicon, your own copy of the official 4.5.2 APK (`.apk`, `.apks`, `.apkm` or `.xapk`), and 38 GB of free space, or 20 GB without the [optional downloads](docs/launcher.md#choose-the-downloads).
+You need a Mac with Apple Silicon, or a Steam Deck or other x86-64 Linux computer, your own copy of the official 4.5.2 APK (`.apk`, `.apks`, `.apkm` or `.xapk`), and 38 GB of free space, or 20 GB without the [optional downloads](docs/launcher.md#choose-the-downloads).
 
-1. Download the `.dmg` from the [latest release](https://github.com/thedavidweng/warzone-mobile-recomp/releases/latest) and move the launcher to Applications.
+1. Download the launcher from the [latest release](https://github.com/thedavidweng/warzone-mobile-recomp/releases/latest). On a Mac, open the `.dmg` and move the launcher to Applications. On Linux, use the `.AppImage`; see [Steam Deck](docs/launcher.md#steam-deck).
 2. Open it. macOS blocks it the first time; see [First start on macOS](#first-start-on-macos).
 3. Drop your APK on the window and select **Install**. The launcher downloads the build tools and the game's content, then builds the game. If Apple's command line tools are missing, it offers to install them.
 4. Select **Play**, wait for the lobby, then press `F10` and open **Play**.
 
-![The launcher before installing](docs/images/launcher.png)
+![The launcher with the game installed](docs/images/launcher.png)
 
 You can stop the installation and continue later. [Launcher](docs/launcher.md) covers updates, repairs and where the files are.
 
@@ -90,7 +90,7 @@ xattr -dr com.apple.quarantine "/Applications/Warzone Mobile Recompiled.app"
 | `F10` | Graphics, Play and LAN menu |
 | `F11` | Fullscreen |
 
-Controllers work too. [Playing](docs/playing.md) lists every key and setting.
+Controllers work too, in the launcher and in the game: on macOS and Linux, View and Menu together open the `F10` menu. [Playing](docs/playing.md) lists every key and setting.
 
 ## Known issues
 

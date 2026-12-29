@@ -540,7 +540,7 @@ class TestNonVolatileStackAccess(unittest.TestCase):
 
 
 class TestBuildO3NativeAndPgo(unittest.TestCase):
-    def test_native_cpu_flags_only_on_darwin_arm64(self):
+    def test_native_cpu_flags_follow_the_host(self):
         with mock.patch.object(platform, "system", return_value="Darwin"), mock.patch.object(
             platform, "machine", return_value="arm64"
         ):
@@ -548,7 +548,7 @@ class TestBuildO3NativeAndPgo(unittest.TestCase):
         with mock.patch.object(platform, "system", return_value="Linux"), mock.patch.object(
             platform, "machine", return_value="x86_64"
         ):
-            self.assertEqual(build_wzm.native_cpu_flags(), [])
+            self.assertEqual(build_wzm.native_cpu_flags(), ["-march=x86-64-v3"])
 
     def test_pgo_flags_validation_and_wiring(self):
         self.assertEqual(build_wzm.resolve_pgo_flags(), ([], [], ""))

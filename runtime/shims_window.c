@@ -7,6 +7,7 @@
 #include "linux_compat.h"   /* the few Win32 calls used outside the _WIN32 blocks (native Linux build) */
 #endif
 #include "rt_dev.h"
+#include "menu_pad.h"
 #include "overlay_vk.h"
 #include <stdio.h>
 #include <stdlib.h>
