@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.10](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.9...v0.1.10) (2026-12-30)
+
+
+### Features
+
+* **launcher:** new logo ([#59](https://github.com/thedavidweng/warzone-mobile-recomp/issues/59)) ([d7d41de](https://github.com/thedavidweng/warzone-mobile-recomp/commit/d7d41dec386d2eacdb6cc45e57d5fd981045e168))
+
 ## [0.1.9](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.8...v0.1.9) (2026-12-29)
 
 
