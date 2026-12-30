@@ -118,7 +118,7 @@ func (a *App) header(c *ui.Context) {
 		return s.Padding(0, max(side, b.Right+unit), 0, max(side, b.Left+unit))
 	})).Children(func() {
 		ui.Row().Style(s.Grow(1), s.Basis(0), s.Gap(0.8*unit)).Children(func() {
-			ui.Image(iconLogo).AccessHidden(true).Style(s.Width(1.6*unit), s.Height(1.6*unit))
+			ui.Image(iconLogo).AccessHidden(true).Style(s.Width(1.98*unit), s.Height(1.6*unit))
 			ui.Text(a.version).Style(quiet)
 		})
 		ui.Show(a.installed, func() {
