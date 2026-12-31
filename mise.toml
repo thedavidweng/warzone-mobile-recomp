@@ -69,7 +69,7 @@ zizmor --no-online-audits .github/workflows
 """
 
 [tasks.test]
-run = "uv run --frozen pytest -n auto --reruns 1 --reruns-delay 1 --cov=scrub_log --cov=gen_target_matrix --cov-fail-under=50"
+run = "uv run --frozen pytest -n auto --cov=scrub_log --cov=gen_target_matrix --cov-fail-under=50"
 
 [tasks.lint-launcher]
 dir = "launcher"
