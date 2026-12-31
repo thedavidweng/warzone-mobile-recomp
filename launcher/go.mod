@@ -6,7 +6,7 @@ tool github.com/egoist/mygo/cmd/mygo
 
 require (
 	github.com/egoist/mygo v1.0.0-beta.18
-	github.com/ulikunitz/xz v0.5.15
+	github.com/ulikunitz/xz v0.5.18
 	golang.org/x/sys v0.51.0
 )
 
