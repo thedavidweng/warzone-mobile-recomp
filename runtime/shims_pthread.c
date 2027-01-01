@@ -6,6 +6,7 @@
  * created on first use (bionic static initialisers are small integers, see below).
  * sem_t (4 bytes) uses a side table keyed by guest address. */
 #include "rt.h"
+#include "rt_event.h"
 #include <pthread.h>
 #include <semaphore.h>
 #include <sched.h>
@@ -93,64 +94,115 @@ void imp_pthread_condattr_setclock(Ctx *c) { st64(A(0), A(1) == 1 ? 1 : 0); RET(
 /* condition variables that use CLOCK_MONOTONIC are remembered in a small table */
 #define MONO_MAX 4096
 static uint64_t mono_cvs[MONO_MAX]; static int mono_n;
+static void mono_drop(uint64_t g) { for (int i = 0; i < mono_n; i++) if (mono_cvs[i] == g) mono_cvs[i] = 0; }   /* under create_lock */
 static int is_mono(uint64_t g) { for (int i = 0; i < mono_n; i++) if (mono_cvs[i] == g) return 1; return 0; }
 void imp_pthread_cond_init(Ctx *c) {
     pthread_cond_t *cv = malloc(sizeof *cv); pthread_cond_init(cv, NULL);
     pthread_mutex_lock(&create_lock);
     slot_set(P(0), (uint64_t)(uintptr_t)cv);
-    if (A(1) && (ld64(A(1)) & 1) && mono_n < MONO_MAX && !is_mono(A(0))) mono_cvs[mono_n++] = A(0);
+    /* the table forgets a destroyed one: a new one at the same address with the other clock waited (nearly) for ever, and after 4,096 the table
+     * was full, then timed waits ended at once */
+    mono_drop(A(0));
+    if (A(1) && (ld64(A(1)) & 1)) { int i = 0; while (i < mono_n && mono_cvs[i]) i++; if (i < MONO_MAX) { mono_cvs[i] = A(0); if (i == mono_n) mono_n++; } }
     pthread_mutex_unlock(&create_lock);
     RET(0);
 }
 void imp_pthread_cond_destroy(Ctx *c) {
     uint64_t v = slot_get(P(0));
     if (IS_HOST(v)) { pthread_cond_destroy((pthread_cond_t *)(uintptr_t)v); free((void *)(uintptr_t)v); }
+    pthread_mutex_lock(&create_lock); mono_drop(A(0)); pthread_mutex_unlock(&create_lock);
     slot_set(P(0), 0); RET(0);
 }
-/* The engine's event set (0x1709d34; event: +0 manual-reset byte, +4 pthread mutex, +0x2c pthread cond, +0x5c signalled).
- * The guest wakes every waiter with pthread_cond_broadcast even for an auto-reset event, where only the first waiter
- * through the mutex takes the signal and the others go back to sleep. Same result with one wake-up: for auto-reset
- * events signal one waiter (with 4 job workers parked on the shared job event, the broadcast cost the main thread
- * about 10 % in light scenes). Manual-reset events keep the broadcast. */
-int rt_event_signal_one = 0;  /* [perf] event_signal_one (test only) */
-int rt_event_spin = 1000;   /* [perf] event_spin: pause loops a waiter polls before it blocks (0 = block at once) */
-void rt_guest_event_set(uint64_t ev) {
-    /* Same as the game's own set: lock, mark signalled, wake every waiter. Two shortcuts from 2026-11-28 lost wake-ups
-     * and froze loads (boot stuck at "Connecting to the update server", match load stuck at 0 fps): skipping the lock
-     * when the flag already read as set (x86 can read it before the job just posted is visible), and waking only one
-     * waiter of an auto-reset event (the game also waits on these events with timeouts, and a signal that lands on a
-     * waiter that is timing out can vanish). [perf] event_signal_one = 1 brings the single wake back for tests. */
-    pthread_mutex_t *m = host_mutex((void *)(uintptr_t)(ev + 4));
-    pthread_mutex_lock(m);
-    if (!*(volatile uint8_t *)(uintptr_t)(ev + 0x5c)) {
-        *(volatile uint8_t *)(uintptr_t)(ev + 0x5c) = 1;
-        pthread_cond_t *cv = host_cond((void *)(uintptr_t)(ev + 0x2c));
-        if (rt_event_signal_one && !(*(volatile uint8_t *)(uintptr_t)ev & 1)) pthread_cond_signal(cv); else pthread_cond_broadcast(cv);
-    }
-    pthread_mutex_unlock(m);
+/* ---------------- engine events ----------------
+ * The engine's event: +0 manual-reset byte, +4 pthread mutex, +0x2c pthread cond, +0x5c signalled byte, +0x5d initialised byte.
+ * With mutex and cond every job post locked the event while the woken workers fought for the same lock, and the broadcast woke all
+ * of them. All functions that touch an event (init, destroy, set, reset, wait, timed wait) are hooked instead and work on the
+ * signalled byte itself, without a lock:
+ *  - set: exchange 1, also when the byte is 1 already. The waiter that takes the signal later then sees everything posted before this
+ *    set; a plain read here loses wake-ups.
+ *  - a waiter counts itself at +0xc (inside the mutex area, which is not used any more), then sleeps only while the byte is 0. After a
+ *    timeout it tries once more, so a wake-up that hit a waiter timing out is not lost.
+ *  - auto-reset: one waiter is woken and takes the signal; manual reset: all. */
+#ifdef _WIN32
+#include <windows.h>
+static void ev_sleep(volatile uint8_t *sig, uint32_t ms) { uint8_t z = 0; WaitOnAddress((volatile VOID *)sig, &z, 1, ms); }
+static void ev_wake(volatile uint8_t *sig, int all) { if (all) WakeByAddressAll((PVOID)sig); else WakeByAddressSingle((PVOID)sig); }
+#else
+/* both systems wait on a whole word: the signalled byte is its lowest byte, +0x5d..0x5f do not change after the init */
+#ifdef __APPLE__
+#include <os/clock.h>
+#include <os/os_sync_wait_on_address.h>
+static void ev_sleep(volatile uint8_t *sig, uint32_t ms) {
+    uint32_t v = __atomic_load_n((volatile uint32_t *)sig, __ATOMIC_SEQ_CST); if (v & 0xff) return;
+    if (ms == 0xffffffffu) os_sync_wait_on_address((void *)sig, v, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
+    else os_sync_wait_on_address_with_timeout((void *)sig, v, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)ms * 1000000);
 }
-/* The engine's event wait (0x1709fa0). A worker that finds no job blocks here and the next job post has to wake it with
- * a system call (the main thread paid ~3.7 % of its time for that in Verdansk). Poll the signalled byte for a short
- * while first: a job that arrives within it is taken without either side entering the kernel. */
-void rt_guest_event_wait(Ctx *c, uint64_t ev) {
-    volatile uint8_t *sig = (volatile uint8_t *)(uintptr_t)(ev + 0x5c);
-    for (int i = rt_event_spin; i > 0 && !__atomic_load_n(sig, __ATOMIC_ACQUIRE); i--) {
+static void ev_wake(volatile uint8_t *sig, int all) {
+    if (all) os_sync_wake_by_address_all((void *)sig, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+    else os_sync_wake_by_address_any((void *)sig, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+}
+#else
+#include <limits.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static void ev_sleep(volatile uint8_t *sig, uint32_t ms) {
+    uint32_t v = __atomic_load_n((volatile uint32_t *)sig, __ATOMIC_SEQ_CST); if (v & 0xff) return;
+    struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000 };
+    syscall(SYS_futex, sig, 128 /* WAIT | PRIVATE */, v, ms == 0xffffffffu ? NULL : &t, NULL, 0);
+}
+static void ev_wake(volatile uint8_t *sig, int all) { syscall(SYS_futex, sig, 129 /* WAKE | PRIVATE */, all ? INT_MAX : 1, NULL, NULL, 0); }
+#endif
+#endif
+#define EV_SIG(ev) ((volatile uint8_t *)(uintptr_t)((ev) + 0x5c))
+#define EV_WAITERS(ev) ((volatile uint32_t *)(uintptr_t)((ev) + 0xc))
+#define EV_MANUAL(ev) (*(volatile uint8_t *)(uintptr_t)(ev) & 1)
+void rt_guest_event_init(uint64_t ev, int manual, int set) {
+    *(volatile uint32_t *)(uintptr_t)(ev + 4) = 0; *(volatile uint32_t *)(uintptr_t)(ev + 8) = 0; *EV_WAITERS(ev) = 0;
+    *(volatile uint8_t *)(uintptr_t)ev = manual & 1; *(volatile uint8_t *)(uintptr_t)(ev + 0x5d) = 1;
+    __atomic_store_n(EV_SIG(ev), (uint8_t)(set & 1), __ATOMIC_SEQ_CST);
+}
+void rt_guest_event_reset(uint64_t ev) { __atomic_exchange_n(EV_SIG(ev), 0, __ATOMIC_SEQ_CST); }
+void rt_guest_event_set(uint64_t ev) {
+    uint8_t was = __atomic_exchange_n(EV_SIG(ev), 1, __ATOMIC_SEQ_CST);
+    /* already signalled: the set that did it has woken (or is about to wake) a waiter */
+    if (!was && __atomic_load_n(EV_WAITERS(ev), __ATOMIC_SEQ_CST)) ev_wake(EV_SIG(ev), EV_MANUAL(ev));
+}
+static int ev_take(uint64_t ev) {
+    if (EV_MANUAL(ev)) return __atomic_load_n(EV_SIG(ev), __ATOMIC_SEQ_CST) != 0;
+    return __atomic_load_n(EV_SIG(ev), __ATOMIC_RELAXED) && __atomic_exchange_n(EV_SIG(ev), 0, __ATOMIC_SEQ_CST);
+}
+/* ms = 0xffffffff: no limit. Returns 1 = signalled, 0 = timed out. */
+int rt_guest_event_wait(Ctx *c, uint64_t ev, uint32_t ms) {
+    if (ev_take(ev)) return 1;
+    if (!ms) return 0;
+    /* [perf] event_spin: a job that arrives within this short poll is taken without either side entering the kernel */
+    static int spin = -1;
+    if (spin < 0) { extern int rt_setting_int(const char *, const char *, int); spin = rt_setting_int("perf", "event_spin", 1000); }
+    for (int i = spin; i > 0; i--) {
+        if (__atomic_load_n(EV_SIG(ev), __ATOMIC_ACQUIRE) && ev_take(ev)) return 1;
 #if defined(__x86_64__) || defined(_M_X64)
         __builtin_ia32_pause();
 #elif defined(__aarch64__) || defined(_M_ARM64)
         __asm__ volatile("yield" ::: "memory");
 #endif
     }
-    pthread_mutex_t *m = host_mutex((void *)(uintptr_t)(ev + 4));
-    pthread_mutex_lock(m);
-    if (!*sig) {
-        pthread_cond_t *cv = host_cond((void *)(uintptr_t)(ev + 0x2c));
-        rt_wait_begin(c, "event wait");
-        while (!*sig) pthread_cond_wait(cv, m);
-        rt_wait_end();
+    struct timespec t0; if (ms != 0xffffffffu) clock_gettime(CLOCK_MONOTONIC, &t0);
+    int ok = 0; uint32_t left = ms;
+    rt_wait_begin(c, "event wait");
+    __atomic_fetch_add(EV_WAITERS(ev), 1, __ATOMIC_SEQ_CST);
+    for (;;) {
+        if (ev_take(ev)) { ok = 1; break; }
+        if (!left) break;
+        ev_sleep(EV_SIG(ev), left);
+        if (ms != 0xffffffffu) {
+            struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+            int64_t el = (int64_t)(t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000;
+            left = el >= (int64_t)ms ? 0 : ms - (uint32_t)el;
+        }
     }
-    if (!(*(volatile uint8_t *)(uintptr_t)ev & 1)) { *sig = 0; __atomic_thread_fence(__ATOMIC_SEQ_CST); }  /* pairs with the set's fence */
-    pthread_mutex_unlock(m);
+    __atomic_fetch_sub(EV_WAITERS(ev), 1, __ATOMIC_SEQ_CST);
+    rt_wait_end();
+    return ok;
 }
 void imp_pthread_cond_signal(Ctx *c) { RET_PT(pthread_cond_signal(host_cond(P(0)))); }
 void imp_pthread_cond_broadcast(Ctx *c) { RET_PT(pthread_cond_broadcast(host_cond(P(0)))); }
@@ -321,15 +373,16 @@ static int rt_sem_timedwait(RtSem *s, const struct timespec *abs) {
     s->val--; pthread_mutex_unlock(&s->mu); return 0;
 }
 static uint64_t sem_key[SEM_MAX]; static RtSem *sem_val[SEM_MAX];
-static RtSem *host_sem(uint64_t g, int create, unsigned init) {
+static RtSem *host_sem(uint64_t g, int create, unsigned init) {   /* create 2 = sem_init: starts an existing one anew, Android programs need not destroy it */
     pthread_mutex_lock(&create_lock);
     RtSem *s = NULL; int free_i = -1;
     for (int i = 0; i < SEM_MAX; i++) { if (sem_key[i] == g) { s = sem_val[i]; break; } if (!sem_key[i] && free_i < 0) free_i = i; }
+    if (s && create == 2) { rt_sem_destroy(s); rt_sem_init(s, init); }
     if (!s && create && free_i >= 0) { s = calloc(1, sizeof *s); rt_sem_init(s, init); sem_key[free_i] = g; sem_val[free_i] = s; }
     pthread_mutex_unlock(&create_lock);
     return s;
 }
-void imp_sem_init(Ctx *c) { host_sem(A(0), 1, (unsigned)A(2)); RET(0); }
+void imp_sem_init(Ctx *c) { host_sem(A(0), 2, (unsigned)A(2)); RET(0); }
 void imp_sem_destroy(Ctx *c) {
     pthread_mutex_lock(&create_lock);
     for (int i = 0; i < SEM_MAX; i++) if (sem_key[i] == A(0)) { rt_sem_destroy(sem_val[i]); free(sem_val[i]); sem_key[i] = 0; break; }
@@ -355,15 +408,16 @@ void imp_sem_close(Ctx *c) {
 }
 #else
 static uint64_t sem_key[SEM_MAX]; static sem_t *sem_val[SEM_MAX];
-static sem_t *host_sem(uint64_t g, int create, unsigned init) {
+static sem_t *host_sem(uint64_t g, int create, unsigned init) {   /* create 2 = sem_init: one that is there already (never destroyed, Android does not ask for it) starts anew */
     pthread_mutex_lock(&create_lock);
     sem_t *s = NULL; int free_i = -1;
     for (int i = 0; i < SEM_MAX; i++) { if (sem_key[i] == g) { s = sem_val[i]; break; } if (!sem_key[i] && free_i < 0) free_i = i; }
+    if (s && create == 2) { sem_destroy(s); sem_init(s, 0, init); }
     if (!s && create && free_i >= 0) { s = malloc(sizeof *s); sem_init(s, 0, init); sem_key[free_i] = g; sem_val[free_i] = s; }
     pthread_mutex_unlock(&create_lock);
     return s;
 }
-void imp_sem_init(Ctx *c) { host_sem(A(0), 1, (unsigned)A(2)); RET(0); }
+void imp_sem_init(Ctx *c) { host_sem(A(0), 2, (unsigned)A(2)); RET(0); }
 void imp_sem_destroy(Ctx *c) {
     pthread_mutex_lock(&create_lock);
     for (int i = 0; i < SEM_MAX; i++) if (sem_key[i] == A(0)) { sem_destroy(sem_val[i]); free(sem_val[i]); sem_key[i] = 0; break; }

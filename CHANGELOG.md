@@ -1,5 +1,90 @@
 # Changelog
 
+## [0.1.10](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.9...v0.1.10) (2026-12-30)
+
+
+### Features
+
+* **launcher:** new logo ([#59](https://github.com/thedavidweng/warzone-mobile-recomp/issues/59)) ([d7d41de](https://github.com/thedavidweng/warzone-mobile-recomp/commit/d7d41dec386d2eacdb6cc45e57d5fd981045e168))
+
+## [0.1.9](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.8...v0.1.9) (2026-12-29)
+
+
+### Features
+
+* **4.5.2:** add Plunder and Arms Race, fix the black screen after the gulag ([#58](https://github.com/thedavidweng/warzone-mobile-recomp/issues/58)) ([28bd239](https://github.com/thedavidweng/warzone-mobile-recomp/commit/28bd23903a849353cc4ce31e60580f29026ecceb))
+* **launcher:** new interface, controller support and a Linux build ([#56](https://github.com/thedavidweng/warzone-mobile-recomp/issues/56)) ([b14ee33](https://github.com/thedavidweng/warzone-mobile-recomp/commit/b14ee336c45b47653b4e2545cdbfad59e904944a))
+
+## [0.1.8](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.7...v0.1.8) (2026-12-28)
+
+
+### Features
+
+* **play:** Resurgence, Mini Royale and Buyback in the F10 menu ([#51](https://github.com/thedavidweng/warzone-mobile-recomp/issues/51)) ([4047ebe](https://github.com/thedavidweng/warzone-mobile-recomp/commit/4047ebe6cdaa1e2b94032ee6c64676d85910f574))
+
+
+### Bug Fixes
+
+* **runtime:** lock-free engine events, safer settings, online and file fixes ([#47](https://github.com/thedavidweng/warzone-mobile-recomp/issues/47)) ([1a84a1d](https://github.com/thedavidweng/warzone-mobile-recomp/commit/1a84a1d529d1bda4f59855a0c8fcd5e3ee581d5c))
+
+
+### Performance Improvements
+
+* **recompiler:** keep only the registers somebody reads at a call ([#46](https://github.com/thedavidweng/warzone-mobile-recomp/issues/46)) ([8f40982](https://github.com/thedavidweng/warzone-mobile-recomp/commit/8f4098200c667654dd32f28cf36eec3caa9c6cb4))
+
+## [0.1.7](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.6...v0.1.7) (2026-12-28)
+
+
+### Features
+
+* **launcher:** let the player choose what to download ([#38](https://github.com/thedavidweng/warzone-mobile-recomp/issues/38)) ([6e1b972](https://github.com/thedavidweng/warzone-mobile-recomp/commit/6e1b972dcf2eb1214d55345844456174fa491837))
+* **launcher:** show how much space the maps and textures take ([#37](https://github.com/thedavidweng/warzone-mobile-recomp/issues/37)) ([6f65292](https://github.com/thedavidweng/warzone-mobile-recomp/commit/6f65292f9a06055c3f58cce4429a3d05e0139c96))
+
+
+### Bug Fixes
+
+* **build:** find the game content without links, so exFAT works on Windows ([#36](https://github.com/thedavidweng/warzone-mobile-recomp/issues/36)) ([9a1fc8a](https://github.com/thedavidweng/warzone-mobile-recomp/commit/9a1fc8a888d924a0dec70e9dcfd9a338b43ef173))
+
+## [0.1.6](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.5...v0.1.6) (2026-12-28)
+
+
+### Bug Fixes
+
+* **launcher:** warn about drive formats and count the space their clusters take ([#34](https://github.com/thedavidweng/warzone-mobile-recomp/issues/34)) ([126f59d](https://github.com/thedavidweng/warzone-mobile-recomp/commit/126f59dc275e0057b91d2d43e6b23e9578c632f0))
+
+## [0.1.5](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.4...v0.1.5) (2026-12-28)
+
+
+### Features
+
+* **build:** reuse objects by content and build without Homebrew ([9035a8c](https://github.com/thedavidweng/warzone-mobile-recomp/commit/9035a8c47629a0762bfabff62aa311ddb4d89bcc))
+* **launcher:** add a desktop launcher that installs, repairs and starts the game ([615c5dd](https://github.com/thedavidweng/warzone-mobile-recomp/commit/615c5dd0f91fe003d1e07d21ff22849d89c45965))
+* **launcher:** install, repair and start the game from a desktop app ([5249878](https://github.com/thedavidweng/warzone-mobile-recomp/commit/52498782da6cf2665ed8f6060ee1093e30e01b23))
+
+
+### Bug Fixes
+
+* **launcher:** keep Python cache files out of the signed app ([1dab4f7](https://github.com/thedavidweng/warzone-mobile-recomp/commit/1dab4f786136908129365935a6ce0ac77a85a2df))
+* **launcher:** quit while working and rebuild when settings or shaders change ([0fd6ee2](https://github.com/thedavidweng/warzone-mobile-recomp/commit/0fd6ee22f2327b01eaf0820308ac6f1760e0208b))
+* **runtime:** read the GPU memory without the Vulkan loader ([0f4b694](https://github.com/thedavidweng/warzone-mobile-recomp/commit/0f4b69476238bf79d0ac6659128e84a5fa7c224a))
+
+## [0.1.4](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.3...v0.1.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **4.5.2:** freeze when a map loads during a streaming update ([6d4c990](https://github.com/thedavidweng/warzone-mobile-recomp/commit/6d4c990b75a9d08e1c542e0768664ef08b0a82eb))
+* **4.5.2:** HUD after a UI restart, idle kick, and matches after one ends ([5e64717](https://github.com/thedavidweng/warzone-mobile-recomp/commit/5e6471724efeb28ab663cf5896ad40aa88b00e6c))
+* **4.5.2:** keep key presses made while the match UI reloads ([e518446](https://github.com/thedavidweng/warzone-mobile-recomp/commit/e518446214382134480c612c20bd36257a8a6f00))
+* **4.5.2:** load the HUD scripts again in every match ([fce8846](https://github.com/thedavidweng/warzone-mobile-recomp/commit/fce8846292b1e167abbbaa1620762492736e6219))
+* **macos:** keep the game running while shaders compile ([c5e18bb](https://github.com/thedavidweng/warzone-mobile-recomp/commit/c5e18bb6a8f559f2376be38e16c57f05c2f4280e))
+* **recompiler:** acquire a lock in the store-exclusive, not only in the load ([1c266a2](https://github.com/thedavidweng/warzone-mobile-recomp/commit/1c266a22ce66a6db6dfe992826562921be240475))
+
+
+### Performance Improvements
+
+* hold 60 FPS on fanless Macs ([8cc07ad](https://github.com/thedavidweng/warzone-mobile-recomp/commit/8cc07ad6698f58293af3180ca8fbd02c2e7e5b7a))
+
 ## [0.1.3](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.2...v0.1.3) (2026-12-27)
 
 

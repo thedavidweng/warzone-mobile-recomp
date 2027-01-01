@@ -2,6 +2,7 @@
  * third-person camera, and live graphics dvar controls for Warzone Mobile 4.5.2 (build 22729281). */
 #include "rt.h"
 #include "symbols_452.h"
+#include "rt_event.h"
 #ifndef _WIN32
 #include "linux_compat.h"
 #include <arpa/inet.h>
@@ -76,6 +77,9 @@ static const Mode452 g_br_modes_452[] = {
     { "plunder",        0x76ad7728191875fcull },
     { "rumble",         0x71c2aa214447f821ull },
     { "rumble_mgl",     0x71c2aa214447f821ull },
+    { "buyback",        0x37cca344bd7e75feull },
+    { "arcade",         0x0ee0b2e057fc2f8cull },
+    { "arms_race",      0x1441279747f337b7ull },
 };
 
 static volatile int g_flow_active;
@@ -673,7 +677,15 @@ static volatile int g_last_applied_gen = -1;
 static char g_ov_play_map[32];
 static char g_ov_play_mode[32];
 static int  g_ov_play_en = 5, g_ov_play_al = 2, g_ov_play_df = 1;
+int rt_target_map_missing(const char *map) {
+    extern int rt_content_skipped(const char *scenario);
+    return !strcmp(map, "verdansk") && rt_content_skipped("maps_sierra");
+}
 static void request_match_452(const char *map, const char *mode, int en, int al, int df) {
+    if (rt_target_map_missing(map)) {
+        fprintf(stderr, "[452-match] %s is not downloaded: add it in the launcher\n", map);
+        return;
+    }
     snprintf(g_ov_play_map, sizeof g_ov_play_map, "%s", map);
     snprintf(g_ov_play_mode, sizeof g_ov_play_mode, "%s", mode);
     g_ov_play_en = en; g_ov_play_al = al; g_ov_play_df = df;
@@ -685,6 +697,7 @@ extern int rt_net_is_offline(void);
 extern void wzm452_before_match_lua(Ctx *c);
 extern int wzmnet_route(uint32_t dst, uint16_t dport, uint16_t sport, const void *buf, size_t n);
 extern int wzmnet_map_src(uint32_t *ip, uint16_t *port);
+extern void wzmnet_target_ports(uint16_t lo, uint16_t game, uint16_t hi);
 extern uint32_t rt_lan_direct_ip;
 
 #define LAN452_PORT_MIN       28960
@@ -2217,7 +2230,9 @@ void wzm452_apply_gfx_dvars(void) {
     const char *gfx_preset = (preset_env && *preset_env) ? preset_env : rt_setting("graphics", "preset", "balanced");
     int is_n60 = !strcmp(gfx_preset, "native60");
     int is_ult = !strcmp(gfx_preset, "ultra");
-    int def_aa       = is_n60 ? 0 : 1;
+    int pct = rt_gfx_render_scale();
+    if (pct <= 0) pct = 100;
+    int def_aa       = is_n60 ? 0 : (pct < 100 ? 2 : 1); /* 2 = SGSR 2, which also upscales */
     int def_smaa     = is_n60 ? 0 : 1;
     int def_temporal = is_ult ? 2 : 0;
     int def_upscaler = is_n60 ? 0 : 1;
@@ -2229,8 +2244,6 @@ void wzm452_apply_gfx_dvars(void) {
     int def_ao       = is_ult ? 1 : 0;
     int def_aoq      = is_ult ? 2 : 0;
 
-    int pct = rt_gfx_render_scale();
-    if (pct <= 0) pct = 100;
     int fps_lim = rt_gfx_fps_limit();
     uint32_t fps_enum = (fps_lim > 0 && fps_lim <= 30) ? 1u
                       : (fps_lim > 0 && fps_lim <= 45) ? 2u
@@ -2370,6 +2383,7 @@ static void wzm452_ensure_packs_installed(void) {
 #define BR452_WMAP_STRIDE 0x48u
 #define BR452_USERCMD_SZ 0x268u
 #define BR452_USERCMD_WEAP_OFF 0x40u
+#define BR452_PS_TEAM 0x7f20
 
 typedef struct {
     int16_t id;
@@ -2385,7 +2399,7 @@ static int32_t g_br_last_clock = -1;
 static uint8_t g_br_cmd[BR452_MAXC][BR452_USERCMD_SZ];
 static struct { uint16_t id; uint8_t desc[0x48]; const char *ref; } g_br_guns[16];
 static int g_br_nguns, g_br_guns_done;
-static uint16_t g_br_pistol;
+static int g_br_pistol_class = -1; /* the modes hand out different pistols */
 
 static uint8_t g_brdd_desc[BR452_MAXC][3][0x48];
 static uint8_t g_brdd_n[BR452_MAXC];
@@ -2415,7 +2429,7 @@ static void br452_clear_guns(void) {
     }
     g_br_nguns = 0;
     g_br_guns_done = 0;
-    g_br_pistol = 0;
+    g_br_pistol_class = -1;
     g_br_last_clock = -1;
     g_brdd_qn = 0;
 }
@@ -2438,6 +2452,30 @@ static void br452_reset(const char *eng_map, int total_bots, int allies) {
     g_br_cfg[0] = (uint32_t)(g_is_br && br452_enabled() && (is_verdansk || is_rebirth));
     fprintf(stderr, "[452-br] reset: active=%u map=%s squads=%d squad_size=%d (%s)\n",
             g_br_cfg[0], eng_map ? eng_map : "?", squads, squad, is_verdansk ? "Verdansk" : (is_rebirth ? "Rebirth" : "other"));
+    fflush(stderr);
+}
+
+/* Rumble is two teams with respawns: the game drops everybody over its own area. */
+static int br452_is_rumble(void) { return g_is_br && !strncmp(g_req_mode_id, "rumble", 6); }
+
+/* Dvars the online playlists set. Offline nobody registers them, and the scripts fall back to paths that need the server. */
+static void br452_script_dvars(Ctx *c) {
+    static const struct { uint64_t hash; int32_t val; const char *what; } D[] = {
+        { 0xdd208e4b059eae0full, 1, "placement and match summary when the squad is out, instead of a black screen" },
+        { 0x98ad200418c78f99ull, 0, "no Plunder extraction helicopter, its model is not in the maps" },
+        { 0xddfa90008c99da3cull, 1, "Plunder always has the circle, without it the bots' landing script never ends" },
+    };
+    for (size_t i = 0; i < sizeof D / sizeof *D; i++) {
+        c->x[0] = D[i].hash; c->x[1] = (uint32_t)D[i].val; c->x[2] = 0x80000000u; c->x[3] = 0x7fffffffu;
+        c->x[4] = 0; c->x[5] = 0; c->x[30] = 0;
+        rt_call(c, IMG(FN_Dvar_RegisterInt));
+        uint64_t dv = c->x[0];
+        if (!dv || IsBadWritePtr((void *)(uintptr_t)dv, 0x58)) continue;
+        /* a dvar the scripts registered before keeps its own value */
+        st32(dv + 0x28, (uint32_t)D[i].val);
+        st32(dv + 0x38, (uint32_t)D[i].val);
+        fprintf(stderr, "[452-br] dvar %016llx = %d: %s\n", (unsigned long long)D[i].hash, D[i].val, D[i].what);
+    }
     fflush(stderr);
 }
 
@@ -2619,7 +2657,7 @@ static void br452_load_guns(Ctx *c) {
     static const char pistol[] = "iw9_pi_golf17_mp";
     memset(w, 0, sizeof w);
     if (br452_call(c, FN_BG_ParseWeaponName, (uint64_t)(uintptr_t)pistol, (uint64_t)(uintptr_t)w, 0, 0) & 1u)
-        g_br_pistol = *(uint16_t *)w;
+        g_br_pistol_class = br452_weapon_class(c, (uint64_t)(uintptr_t)w);
     for (unsigned i = 0; i < sizeof(refs) / sizeof(refs[0]) && g_br_nguns < 16; i++) {
         memset(w, 0, sizeof w);
         if (!(br452_call(c, FN_BG_ParseWeaponName, (uint64_t)(uintptr_t)refs[i], (uint64_t)(uintptr_t)w, 0, 0) & 1u)) continue;
@@ -2630,8 +2668,8 @@ static void br452_load_guns(Ctx *c) {
         g_br_nguns++;
     }
     g_br_guns_done = 1;
-    fprintf(stderr, "[452-br] bot starter guns: %d of %d resolved (pistol_id=%u)\n",
-            g_br_nguns, (int)(sizeof(refs) / sizeof(refs[0])), (unsigned)g_br_pistol);
+    fprintf(stderr, "[452-br] bot starter guns: %d of %d resolved (pistol class %d)\n",
+            g_br_nguns, (int)(sizeof(refs) / sizeof(refs[0])), g_br_pistol_class);
     fflush(stderr);
 }
 
@@ -2698,8 +2736,9 @@ static void br452_place(Ctx *c, uint64_t ent) {
         return;
     }
     if (row[0] != 1) return;
+    if (br452_is_rumble()) { row[0] = 3; return; }
 
-    unsigned team = (unsigned)(ld32(ps + 0x7f18) & 0xffu);
+    unsigned team = ld8(ps + BR452_PS_TEAM);
     if (team < 1 || team > 60) team = (unsigned)((id / (g_br_squad_size > 0 ? g_br_squad_size : 2)) + 1);
     if (team > g_br_cfg[1]) team = ((team - 1) % g_br_cfg[1]) + 1;
     unsigned slot = g_br_cfg[600 + team]++;
@@ -2762,7 +2801,7 @@ static void br452_arm(Ctx *c, int id) {
         if (!h || h >= lim) continue;
         uint64_t owned = br452_inv(entries, h);
         if (IsBadReadPtr((void *)(uintptr_t)owned, 2)) continue;
-        if (ld16(owned) != g_br_pistol && br452_firearm(c, owned)) {
+        if (br452_firearm(c, owned) && br452_weapon_class(c, owned) != g_br_pistol_class) {
             g_br_settled[id] = 1;
             return;
         }
@@ -2814,7 +2853,7 @@ static uint64_t br452_command(Ctx *c, uint64_t ent, uint64_t cmd) {
         uint64_t owned = br452_inv(entries, h);
         if (IsBadReadPtr((void *)(uintptr_t)owned, BR452_WDESC_SZ)) continue;
         if (!br452_firearm(c, owned)) continue;
-        if (ld16(owned) != g_br_pistol) gun = owned;
+        if (br452_weapon_class(c, owned) != g_br_pistol_class) gun = owned;
         else fallback = owned;
     }
     if (!gun) gun = fallback;
@@ -3085,26 +3124,10 @@ void wzm452_poll_match_triggers(Ctx *c) {
         if (wzm452_is_in_match()) saw_in_match = 1;
         else if (saw_in_match && g_mp_active && !g_pending_match && !g_pending_lobby && cs0 < 5) {
             saw_in_match = 0;
-            g_mp_active = 0;
-            g_is_br = 0;
-            g_br_cfg[0] = 0;
-            bots452_reset(0);
-            surv452_reset(0);
-            g_human_entered = 0;
-            g_flow_active = 0;
-            g_connect_steer_on = 0;
-            g_class_sent = 0;
-            g_cl_state8_ms = 0;
-            g_bot_stage = 0;
-            /* Restore frontend hub mode (10) & FrontEndScene state machine */
-            st8(IMG(G_gameMode), 10);
-            st8(IMG(G_pendingGameMode), 10);
-            st64(IMG(G_gametypeList), 0);
-            if (!IsBadWritePtr((void *)(uintptr_t)IMG(G_frontEndState), 4))
-                st32(IMG(G_frontEndState), g_saved_fe_flag ? g_saved_fe_flag : 1);
-            uint64_t fep = ld64(IMG(GOT_frontEndEnabled));
-            if (fep && !IsBadWritePtr((void *)(uintptr_t)fep, 1))
-                st8(fep, g_saved_fe_byte ? g_saved_fe_byte : 1);
+            /* The engine shows its menu but starts no 3D lobby by itself, and the next match can only start from there. */
+            int play = g_ov_play_pending;
+            wzm452_queue_lobby();
+            g_ov_play_pending = play;
             fprintf(stderr, "[452-match] match ended / left (clc0=%u) -> returned to frontend\n", cs0);
             fflush(stderr);
         }
@@ -3429,6 +3452,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
             if (mdv && !IsBadWritePtr((void *)(uintptr_t)(mdv + 0x28), 8))
                 st64(mdv + 0x28, (uint64_t)(uintptr_t)mcopy);
         }
+        if (g_is_br) { br452_script_dvars(c); *c = sv; }
         uint64_t svw = ld64(IMG(G_dvar_sv_wait));
         if (svw && !IsBadWritePtr((void *)(uintptr_t)(svw + 0x28), 4)) st32(svw + 0x28, 60000);
 
@@ -3560,6 +3584,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         rt_call(c, IMG(FN_bdNetStartParams_ctor));
         g_in_hook_fn = 0;
         uint16_t want_port = (uint16_t)lan452_bdnet_start_port();
+        wzmnet_target_ports(LAN452_BDNET_MIN, LAN452_BDNET_MAX, LAN452_PORT_MAX);
         if (params && !IsBadWritePtr((void *)(uintptr_t)params, 0x1b4)) {
             st16(params + 0x2, want_port);
             st32(params + 0x1a4, 1);  /* sequential +1 on EADDRINUSE */
@@ -3924,6 +3949,30 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         }
         return 1;
     }
+    case FN_DB_LinkXAsset: { /* The link callbacks of asset types 165 and 167 take the streaming lock under the asset table's write
+                              * lock. The main thread takes them the other way round (streaming update, then an asset lookup),
+                              * so both froze when a map loaded at that moment: take the streaming lock first here too. */
+        static __thread int linking;
+        if (linking || ((uint32_t)c->x[0] != 165 && (uint32_t)c->x[0] != 167)) return 0;
+        uint64_t lock = ld64(IMG(GOT_streamingLock));
+        Ctx args = *c;
+        c->x[0] = lock;
+        rt_call(c, IMG(FN_RecursiveLock_Acquire));
+        *c = args;
+        linking = 1; rt_call(c, IMG(FN_DB_LinkXAsset)); linking = 0;
+        uint32_t *word = (uint32_t *)(uintptr_t)lock;
+        uint32_t held = __atomic_sub_fetch(word, 0x1000, __ATOMIC_SEQ_CST);
+        if (!(held & 0x3ffff000)) {
+            uint32_t no_waiters = (held & 0xfff) | 0x80000000u;
+            if (!__atomic_compare_exchange_n(word, &no_waiters, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+                Ctx result = *c;
+                c->x[0] = lock;
+                rt_call(c, IMG(FN_RecursiveLock_WakeNext));
+                *c = result;
+            }
+        }
+        return 1;
+    }
     case FN_Omnvar_IsRegistryActive: { /* Missing omnvar lookup guard */
         if (g_in_hook_fn || !g_flow_active || lr != 0x341db50ull) return 0;
         uint64_t name_h = c->x[22];
@@ -4116,7 +4165,7 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
                     if (marker == 2) {
                         if (g_enemy_assigned < g_req_enemies) {
                             int sq = (g_br_squad_size > 0) ? g_br_squad_size : 2;
-                            want = (uint64_t)(2 + (g_enemy_assigned / sq));
+                            want = br452_is_rumble() ? 2 : (uint64_t)(2 + (g_enemy_assigned / sq));
                             g_enemy_assigned++;
                         } else {
                             want = 1; /* human squad ally */
@@ -4191,6 +4240,12 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         if (c->x[0] == 0) return 1;
         return 0;
     }
+    case FN_SV_KickClient: /* The local player is the host: a kick (for giving no input) would end the match.
+                            * Plunder kicks bots it counts as idle, and nobody takes their place. */
+        if ((uint32_t)c->x[0] != 0) return g_is_br && !strcmp(g_req_mode_id, "plunder");
+        fprintf(stderr, "[452-match] kick of the local player ignored (reason=%#llx, lr=%#llx)\n",
+                (unsigned long long)ld64(c->x[1]), (unsigned long long)lr);
+        return 1;
     case FN_Com_Disconnect: /* Alternate fatal-error entry sharing the Com_Error longjmp tail */
         if (g_lobby_clean_return || (g_pending_lobby && c->x[0] == 1 && c->x[1] == 0x05a08cb6dbd090c0ull)) {
             g_lobby_clean_return = 0;
@@ -4533,38 +4588,23 @@ int wzm452_match_fn_hook(Ctx *c, uint64_t off) {
         c->x[0] = 0;
         return 1;
     }
-    /* Engine event set / wait (4.5.2 equiv of 3.10 0x1709d34 / 0x1709fa0) */
-    case FN_Sys_SetEvent: {
-        extern void rt_guest_event_set(uint64_t ev);
-        static int on = -1;
-        if (on < 0) { const char *e = getenv("WZM_EVENT_SIGNAL"); on = !(e && !strcmp(e, "0")); }
-        if (!on) return 0;
-        rt_guest_event_set(c->x[0]);
-        return 1;
-    }
-    case FN_Sys_WaitEvent: {
-        extern void rt_guest_event_wait(Ctx *c, uint64_t ev);
-        extern int rt_event_spin, rt_event_signal_one;
-        extern int rt_setting_int(const char *, const char *, int);
-        static int on = -1;
-        if (on < 0) {
-            const char *e = getenv("WZM_EVENT_SIGNAL");
-            on = !(e && !strcmp(e, "0"));
-            rt_event_spin = rt_setting_int("perf", "event_spin", 1000);
-            rt_event_signal_one = rt_setting_int("perf", "event_signal_one", 0);
-        }
-        if (!on) return 0;
-        rt_guest_event_wait(c, c->x[0]);
-        return 1;
-    }
+    /* Engine events: every function that touches one, see shims_pthread.c */
+    case FN_Sys_SetEvent: rt_guest_event_set(c->x[0]); return 1;
+    case FN_Sys_ResetEvent: rt_guest_event_reset(c->x[0]); return 1;
+    case FN_Sys_CreateEvent: rt_guest_event_init(c->x[2], (int)c->x[0], (int)c->x[1]); return 1;
+    case FN_Sys_DestroyEvent: return 1;
+    case FN_Sys_WaitEventTimeout: c->x[0] = (uint64_t)rt_guest_event_wait(c, c->x[0], (uint32_t)c->x[1]); return 1;
+    case FN_Sys_WaitEvent: rt_guest_event_wait(c, c->x[0], 0xffffffffu); return 1;
     default:
         return 0;
     }
 }
 
 /* ---------------- Mid-function instruction hooks (--insn-hooks) ---------------- */
+extern void db_find_free_asset_entry(Ctx *c);
 int rt_insn_hook(Ctx *c, int mod, uint64_t off) {
     if (mod != 0) return 0;
+    if (off == SITE_DB_FindFreeAssetEntry) { db_find_free_asset_entry(c); return 0; }
 
     if (off == 0x15db3dcull) {
         /* Party_RequestStart can time out after the remote match is already live. */

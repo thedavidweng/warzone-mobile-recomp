@@ -15,7 +15,6 @@ dev = [
   "pytest>=8.3.0",
   "pytest-cov>=6.0.0",
   "pytest-randomly>=3.16.0",
-  "pytest-rerunfailures>=15.0",
   "pytest-xdist>=3.6.0",
   "vulture>=2.14",
 ]
@@ -65,7 +64,7 @@ known_first_party = [
   "build_452_macos",
   "build_wzm",
   "decode_cdn",
-  "elfmodel",
+  "elfmodel", "reglive",
   "gen_target_matrix",
   "scrub_log",
   "target_detect",

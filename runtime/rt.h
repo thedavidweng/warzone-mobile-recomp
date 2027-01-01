@@ -29,7 +29,16 @@ typedef union V128 {
     uint64_t d[2];  int64_t sd[2];
     float    f[4];  double  fd[2];
     u128     q;
+    uint8_t  n __attribute__((vector_size(16)));
 } V128;
+
+/* One SIMD or FP instruction of the game: asm_ is that instruction in parentheses, the rest is the same operation in C.
+ * RT_SIMD_C forces the C form, for the test that compares the two. */
+#if defined(__aarch64__) && !defined(RT_SIMD_C)
+#define RT_SIMD(asm_, ...) __asm__ asm_;
+#else
+#define RT_SIMD(asm_, ...) __VA_ARGS__
+#endif
 
 typedef struct Ctx {
     uint64_t x[31];
@@ -405,22 +414,26 @@ RT_INLINE uint32_t rsqrt_est_frac(uint32_t a /* 9 bit 128..511 */) {
 }
 float frecpe_f(float x); double frecpe_d(double x);
 float frsqrte_f(float x); double frsqrte_d(double x);
-/* FPRecipStepFused / FPRSqrtStepFused: op1 is negated before NaN processing */
+/* FPRecipStepFused / FPRSqrtStepFused: op1 is negated before NaN processing. The square root step halves the larger
+ * factor first: halving the result would overflow for a result the format can still hold. */
 RT_INLINE float frecps_f(float a, float b) { float r; a = fneg_f(a); if (nan2_f(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 2.0f; return fmaf(a, b, 2.0f); }
 RT_INLINE double frecps_d(double a, double b) { double r; a = fneg_d(a); if (nan2_d(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 2.0; return fma(a, b, 2.0); }
-RT_INLINE float frsqrts_f(float a, float b) { float r; a = fneg_f(a); if (nan2_f(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 1.5f; return fmaf(a, b, 3.0f) * 0.5f; }
-RT_INLINE double frsqrts_d(double a, double b) { double r; a = fneg_d(a); if (nan2_d(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 1.5; return fma(a, b, 3.0) * 0.5; }
+RT_INLINE float frsqrts_f(float a, float b) { float r; a = fneg_f(a); if (nan2_f(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 1.5f; return fabsf(a) > fabsf(b) ? fmaf(a * 0.5f, b, 1.5f) : fmaf(a, b * 0.5f, 1.5f); }
+RT_INLINE double frsqrts_d(double a, double b) { double r; a = fneg_d(a); if (nan2_d(a, b, &r)) return r; if ((isinf(a) && b == 0) || (a == 0 && isinf(b))) return 1.5; return fabs(a) > fabs(b) ? fma(a * 0.5, b, 1.5) : fma(a, b * 0.5, 1.5); }
 
 /* ---------------- exclusive monitor / atomics ---------------- */
+/* A store-exclusive is a compare-and-swap, which also succeeds after another thread took and released a lock since the
+ * load-exclusive (0 -> 1 -> 0); the real instruction fails then. So the swap itself has to acquire: with only the load
+ * acquiring, reads in the critical section could still see what was there before that other thread. */
 RT_INLINE uint64_t ldx(Ctx *c, uint64_t a, unsigned sz, int acq) {
-    uint64_t v = 0; int mo = acq ? __ATOMIC_ACQUIRE : __ATOMIC_RELAXED;
+    uint64_t v = 0; int mo = acq ? __ATOMIC_SEQ_CST : __ATOMIC_RELAXED;
     switch (sz) { case 1: v = __atomic_load_n((uint8_t *)HP(a), mo); break; case 2: v = __atomic_load_n((uint16_t *)HP(a), mo); break;
                   case 4: v = __atomic_load_n((uint32_t *)HP(a), mo); break; default: v = __atomic_load_n((uint64_t *)HP(a), mo); }
     c->mon_addr = a; c->mon_val = v; c->mon_size = sz; c->mon_valid = 1; return v;
 }
 RT_INLINE uint32_t stx(Ctx *c, uint64_t a, uint64_t v, unsigned sz, int rel) {
     if (!c->mon_valid || c->mon_addr != a || c->mon_size != sz) { c->mon_valid = 0; return 1; }
-    c->mon_valid = 0; int ok; int mo = rel ? __ATOMIC_SEQ_CST : __ATOMIC_RELAXED;
+    c->mon_valid = 0; int ok; int mo = rel ? __ATOMIC_SEQ_CST : __ATOMIC_ACQUIRE;
     switch (sz) {
     case 1: { uint8_t e = (uint8_t)c->mon_val; ok = __atomic_compare_exchange_n((uint8_t *)HP(a), &e, (uint8_t)v, 0, mo, __ATOMIC_RELAXED); break; }
     case 2: { uint16_t e = (uint16_t)c->mon_val; ok = __atomic_compare_exchange_n((uint16_t *)HP(a), &e, (uint16_t)v, 0, mo, __ATOMIC_RELAXED); break; }
@@ -431,13 +444,13 @@ RT_INLINE uint32_t stx(Ctx *c, uint64_t a, uint64_t v, unsigned sz, int rel) {
 }
 /* pair (ldxp/stxp) on 2x64 or 2x32 */
 RT_INLINE void ldxp64(Ctx *c, uint64_t a, uint64_t *lo, uint64_t *hi, int acq) {
-    u128 v = __atomic_load_n((u128 *)HP(a), acq ? __ATOMIC_ACQUIRE : __ATOMIC_RELAXED);
+    u128 v = __atomic_load_n((u128 *)HP(a), acq ? __ATOMIC_SEQ_CST : __ATOMIC_RELAXED);
     *lo = (uint64_t)v; *hi = (uint64_t)(v >> 64); c->mon_addr = a; c->mon_val = v; c->mon_size = 16; c->mon_valid = 1;
 }
 RT_INLINE uint32_t stxp64(Ctx *c, uint64_t a, uint64_t lo, uint64_t hi, int rel) {
     if (!c->mon_valid || c->mon_addr != a || c->mon_size != 16) { c->mon_valid = 0; return 1; }
     c->mon_valid = 0; u128 e = c->mon_val, n = ((u128)hi << 64) | lo;
-    return __atomic_compare_exchange_n((u128 *)HP(a), &e, n, 0, rel ? __ATOMIC_SEQ_CST : __ATOMIC_RELAXED, __ATOMIC_RELAXED) ? 0 : 1;
+    return __atomic_compare_exchange_n((u128 *)HP(a), &e, n, 0, rel ? __ATOMIC_SEQ_CST : __ATOMIC_ACQUIRE, __ATOMIC_RELAXED) ? 0 : 1;
 }
 RT_INLINE void ldxp32(Ctx *c, uint64_t a, uint32_t *lo, uint32_t *hi, int acq) {
     uint64_t v = ldx(c, a, 8, acq); *lo = (uint32_t)v; *hi = (uint32_t)(v >> 32);

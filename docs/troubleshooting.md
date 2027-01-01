@@ -1,6 +1,8 @@
 # Troubleshooting
 
-The game writes its log to the terminal. To keep it in a file, start the game from the `run` folder like this:
+If you use the launcher, its **Something not working?** section can [repair the game](launcher.md#repairs), and **Open folder** shows the logs: `launcher.log` for the installation, `run/game.log` for the last start.
+
+Without the launcher, the game writes its log to the terminal. To keep it in a file, start the game from the `run` folder like this:
 
 ```sh
 ./launch.sh > wzm_log.txt 2>&1
@@ -52,7 +54,7 @@ macOS keeps its own copy of the compiled shaders and discards it after a system 
 
 For missing geometry, failed pipelines or `VK_ERROR_DEVICE_LOST`:
 
-1. Check that you have macOS 14.4 or later, and that `brew list --versions molten-vk vulkan-loader sdl2` lists all three packages.
+1. Check that you have macOS 14.4 or later. If you built without the launcher, check that `brew list --versions molten-vk vulkan-loader sdl2` lists all three packages.
 2. Start the game with `run/launch.sh`, not the binary itself. The script sets `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1`, which the game needs.
 3. Search the log for errors that mention `vkCreateDescriptorSetLayout` or `OpTypeRuntimeArray`, and include them in your report.
 
@@ -67,7 +69,7 @@ The detailed files are missing. Allow [downloads](playing.md#downloads) or compl
 - Keep the game window in front. macOS slows down windows in the background.
 - Try a [profile-guided build](building.md#profile-guided-build).
 
-In multiplayer matches the CPU is the limit, so a lower render scale makes little difference.
+Computers without a fan slow down as they get warm. There, a lower render scale and an `fps_limit` you can hold help most. See [Heat](performance.md#heat).
 
 ## Touch buttons are visible
 

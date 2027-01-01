@@ -1,5 +1,6 @@
 /* rt.c - loader, dispatcher and helpers for recompiled AArch64 code */
 #include "rt.h"
+#include "rt_event.h"
 #ifndef _WIN32
 #include "linux_compat.h"   /* the few Win32 calls used outside the _WIN32 blocks (native Linux build) */
 #endif
@@ -442,12 +443,12 @@ void rt_callset_bad(Ctx *c, uint64_t at, int reg) {
             (unsigned long long)(at - rt_img_base), reg >= 32 ? "v" : "x", reg >= 32 ? reg - 32 : reg);
     fflush(stderr); (void)c;
 }
-static __thread struct { uint64_t t; void (*fn)(Ctx *); } rt_call_cache[1024];   /* indirect-call targets seen by this thread */
+static __thread struct { uint64_t t; void (*fn)(Ctx *); } rt_call_cache[4096];   /* indirect-call targets seen by this thread */
 /* [callfast] (2026-12-12): the cache hit is a compare and a jump. With the slow path in the same function the compiler
  * set up its whole frame (8 pushes, 0x88 bytes) before the compare, on every indirect call. */
 static __attribute__((noinline)) void rt_call_slow(Ctx *c, uint64_t target, unsigned ci);
 void rt_call(Ctx *c, uint64_t target) {
-    unsigned ci = (unsigned)(target >> 2) & 1023;
+    unsigned ci = (unsigned)(target >> 2 ^ target >> 14) & 4095;
     if (__builtin_expect(rt_call_cache[ci].t == target, 1)) { rt_call_cache[ci].fn(c); return; }
     rt_call_slow(c, target, ci);
 }
@@ -2545,7 +2546,6 @@ static __attribute__((noinline)) int rt_fn_hook_slow(Ctx *c, uint64_t off) {   /
                          * Wait at most 3 s; then leave the thread alone and go on. WZM_THREAD35_WAIT=0 = the old wait. */
         static int on = -1; if (on < 0) { const char *e = getenv("WZM_THREAD35_WAIT"); on = !(e && !strcmp(e, "0")); }
         if (!on) return 0;
-        extern void rt_guest_event_set(uint64_t ev);
         volatile uint8_t *stop = (volatile uint8_t *)(uintptr_t)IMG(0x7113ee8 + 0x35), *ack = (volatile uint8_t *)(uintptr_t)IMG(0x7113f1f + 0x35);
         *stop = 1; rt_guest_event_set(IMG(0x6190588));
         for (int ms = 0; ms < 3000 && !*ack; ms += 2) Sleep(2);
@@ -3659,6 +3659,7 @@ __attribute__((weak)) const char *rt_target_texture_quality_path(void) {
 }
 __attribute__((weak)) void rt_target_on_gfx_setting_changed(const char *key, const char *val) { (void)key; (void)val; }
 __attribute__((weak)) int rt_target_overlay_action(const char *cmd) { (void)cmd; return 0; }
+__attribute__((weak)) int rt_target_map_missing(const char *map) { (void)map; return 0; }
 __attribute__((weak)) void rt_target_overlay_status(char *buf, size_t cap) { if (buf && cap) buf[0] = 0; }
 int rt_fn_hook(Ctx *c, uint64_t off) {
 #ifdef WZM_TARGET_452
@@ -3687,23 +3688,13 @@ int rt_fn_hook(Ctx *c, uint64_t off) {
         } else wx_event(c, idx, off == 0x134a8c0 ? 0x1709d34 : 0x1709d88);
         return 1;
     }
-    case 0x1709d34: {   /* engine event set: one wake-up for auto-reset events (shims_pthread.c rt_guest_event_set) */
-        extern void rt_guest_event_set(uint64_t ev);
-        static int on = -1; if (on < 0) { const char *e = getenv("WZM_EVENT_SIGNAL"); on = !(e && !strcmp(e, "0")); }
-        if (!on) return 0;
-        rt_guest_event_set(c->x[0]);
-        return 1;
-    }
-    case 0x1709fa0: {   /* engine event wait: poll briefly, then block (shims_pthread.c rt_guest_event_wait) */
-        extern void rt_guest_event_wait(Ctx *c, uint64_t ev); extern int rt_event_spin;
-        static int on = -1; static uint64_t next_cfg = 0; uint64_t now = rt_now_us();
-        if (on < 0 || now >= next_cfg) { const char *e = getenv("WZM_EVENT_SIGNAL"); on = !(e && !strcmp(e, "0"));
-            extern int rt_setting_int(const char *, const char *, int); rt_event_spin = rt_setting_int("perf", "event_spin", 1000);
-            { extern int rt_event_signal_one; rt_event_signal_one = rt_setting_int("perf", "event_signal_one", 0); } next_cfg = now + 1000000; }
-        if (!on) return 0;
-        rt_guest_event_wait(c, c->x[0]);
-        return 1;
-    }
+    /* engine events: shims_pthread.c */
+    case 0x1709d34: rt_guest_event_set(c->x[0]); return 1;
+    case 0x1709d88: rt_guest_event_reset(c->x[0]); return 1;
+    case 0x1709db8: rt_guest_event_init(c->x[2], (int)c->x[0], (int)c->x[1]); return 1;
+    case 0x1709e0c: return 1;   /* destroy */
+    case 0x1709e34: c->x[0] = (uint64_t)rt_guest_event_wait(c, c->x[0], (uint32_t)c->x[1]); return 1;
+    case 0x1709fa0: rt_guest_event_wait(c, c->x[0], 0xffffffffu); return 1;
     case 0x1716728: {   /* engine memory arena alloc(arena, size, align): note the arena that runs full before the error */
         uint64_t a = c->x[0]; if (!a) return 0;
         uint64_t end = *(uint64_t *)(uintptr_t)a, pos = *(uint64_t *)(uintptr_t)(a + 0x10), al = c->x[2] ? c->x[2] : 1;

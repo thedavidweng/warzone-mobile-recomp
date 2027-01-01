@@ -23,6 +23,7 @@
 /* Errors */
 #define FN_Com_FatalError                              0x12a1104ull
 #define FN_Com_Error                                   0x3a55cc4ull
+#define FN_SV_KickClient                               0x3cc9fbcull  /* x0 = client slot, x1 = &reason hash */
 #define FN_Com_Disconnect                              0x3a55818ull  /* shares the Com_Error longjmp tail */
 #define G_comErrorText                                 0xbeb489cull
 #define G_errorNotice                                  0xc04d7e0ull  /* banner shown after returning to the lobby */
@@ -194,6 +195,7 @@
 #define GOT_dvar_xblive_privatematch                   0x54bd7b8ull  /* its dvar is also the start of the dvar pool, stride 0x58 */
 #define GOT_dvar_mapname                               0x54be5e8ull
 #define GOT_dvar_maxclients                            0x54be870ull
+#define FN_Dvar_RegisterInt                            0x3f15e1cull  /* (hash, value, min, max, flags, description) -> dvar_t * */
 #define G_dvar_sv_wait                                 0x600f968ull
 #define G_frameRateTarget                              0x56268c8ull
 
@@ -215,6 +217,16 @@
 
 /* Assets */
 #define FN_DB_FindXAssetHeader                         0x19a9930ull
+#define FN_DB_LinkXAsset                               0x19ab1f8ull  /* w0 = asset type; holds the asset table's write lock */
+#define SITE_DB_FindFreeAssetEntry                     0x13c3a4cull  /* scan of G_assetEntries from its start: x11 = entry, x12 = -index */
+#define G_assetEntries                                 0x5c12000ull  /* 51200 of 16 bytes; bit 0 of the first byte = used */
+#define FN_DB_BindPackedAssets                         0x40b7adcull  /* (job: u64 *assets, +0x10 first, +0x14 end) */
+#define G_packTables                                   0xdb32508ull  /* stride 0x1e8; +0x98 sorted rows, +0xa0 rows, +0xa8 rows of 20 bytes by hash, +0x1e0 u16 pack */
+#define G_packTableOrder                               0xdb56610ull  /* s32 table numbers */
+#define G_packTableCount                               0xdb5658cull
+#define GOT_streamingLock                              0x54befa8ull  /* -> recursive lock word: owner | depth << 12 | waiters << 30 | held << 31 */
+#define FN_RecursiveLock_Acquire                       0x4395998ull
+#define FN_RecursiveLock_WakeNext                      0x4395ad8ull
 #define FN_DB_LoadZonesForMap                          0x199efacull
 #define FN_DB_LoadXAssets                              0x1aafb68ull
 #define FN_Load_XAsset                                 0x17a7880ull
@@ -238,6 +250,10 @@
 #define FN_Sys_IsThreadStopped                         0x3ed2170ull
 #define FN_Sys_StopEngineThread35                      0x3bf06f8ull
 #define FN_Sys_SetEvent                                0x3ed2c04ull
+#define FN_Sys_ResetEvent                              0x3ed2c58ull
+#define FN_Sys_CreateEvent                             0x3ed2c88ull
+#define FN_Sys_DestroyEvent                            0x3ed2cdcull
+#define FN_Sys_WaitEventTimeout                        0x3ed2d04ull
 #define FN_Sys_WaitEvent                               0x3ed2ea4ull
 #define FN_Sys_FutexWait                               0x3ed2350ull
 #define FN_Sys_FutexWake                               0x3ed2f18ull

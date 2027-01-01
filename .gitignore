@@ -18,6 +18,7 @@ gen/
 gen_m*/
 build/
 output/
+launcher/dist/
 work/
 _toolchain/
 *.dis

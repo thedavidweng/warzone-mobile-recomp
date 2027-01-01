@@ -82,10 +82,14 @@ fce498   # zone page allocation (diagnostic, runtime/rt.c)
 134a8d8  # worker wake event: reset(index)
 16672f4  # boot: worker count from the CPU count (extra workers are started here)
 16676bc  # per-frame: active worker count follows the dvar 0x25f9d7317ab629d3
-1709d34  # engine event set: wake one waiter for auto-reset events (rt_guest_event_set)
+1709d34  # engine event set (shims_pthread.c, engine events)
+1709d88  # engine event reset
+1709db8  # engine event init(manual, set, event)
+1709e0c  # engine event destroy
+1709e34  # engine event timed wait(event, ms)
 1cb830c  # LUI (Lua UI / HUD) frame update: [perf] ui_rate throttle
 166c55c  # job system help-while-waiting loop: [perf] main_jobs (main thread runs only the awaited job type)
-1709fa0  # engine event wait: poll briefly before blocking ([perf] event_spin)
+1709fa0  # engine event wait
 1e95634  # async LUI job 0x87 handler: marks its thread (own temp stack)
 17159e0  # engine temp stack alloc (async LUI job: own stack)
 1715a2c  # engine temp stack free

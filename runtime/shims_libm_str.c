@@ -1,5 +1,6 @@
 /* shims_libm_str.c - libm (FP args in v0/v1, result in v0), more string/ctype/stdlib, time, memory. */
 #include "rt.h"
+#include "rt_random.h"
 #include "rt_dev.h"
 #include <math.h>
 #include <stdlib.h>
@@ -83,7 +84,8 @@ void imp_strtoll_l(Ctx *c) { imp_strtol(c); }
 void imp_strtoull_l(Ctx *c) { imp_strtoul(c); }
 void imp_strtod(Ctx *c) { char *e; double v = strtod(P(0), &e); if (A(1)) st64(A(1), (uint64_t)(uintptr_t)e); c->v[0] = vD(v); }
 void imp_strtof(Ctx *c) { char *e; float v = strtof(P(0), &e); if (A(1)) st64(A(1), (uint64_t)(uintptr_t)e); c->v[0] = vS(v); }
-void imp_atoi(Ctx *c) { RET((int32_t)atoi(P(0))); }
+/* [atoi] bionic (and glibc): strtol, cut to 32 bits, so "4294967295" is -1. Windows' atoi stops at 2147483647. */
+void imp_atoi(Ctx *c) { RET((int32_t)strtoll(P(0), NULL, 10)); }
 void imp_atol(Ctx *c) { RET(atoll(P(0))); }
 void imp_atoll(Ctx *c) { RET(atoll(P(0))); }
 void imp_atof(Ctx *c) { c->v[0] = vD(atof(P(0))); }
@@ -109,10 +111,27 @@ static int qs_cmp(const void *a, const void *b) {
 void imp_qsort(Ctx *c) { Ctx *pc = qs_ctx; uint64_t pf = qs_fn; qs_ctx = c; qs_fn = A(3); qsort(P(0), (size_t)A(1), (size_t)A(2), qs_cmp); qs_ctx = pc; qs_fn = pf; }
 void imp_bsearch(Ctx *c) { Ctx *pc = qs_ctx; uint64_t pf = qs_fn; qs_ctx = c; qs_fn = A(4);
     void *r = bsearch(P(0), P(1), (size_t)A(2), (size_t)A(3), qs_cmp); qs_ctx = pc; qs_fn = pf; c->x[0] = (uint64_t)(uintptr_t)r; }
-void imp_rand(Ctx *c) { RET(rand() & 0x7fffffff); }
-void imp_srand(Ctx *c) { srand((unsigned)A(0)); }
-void imp_random(Ctx *c) { RET(rand() & 0x7fffffff); }
-void imp_arc4random(Ctx *c) { RET((uint32_t)(((uint32_t)rand() << 16) ^ (uint32_t)rand())); }
+/* rand() / random() as on Android (bionic): 0 .. 2^31 - 1, one state for all threads. The game scales the result by 2^-31. The
+ * host's rand() ends at 32767 on Windows, and keeps one state per thread there, so every thread began with the same numbers. */
+static struct { int32_t s[31]; int f, r, on, lk; } rn31;
+static int32_t rn31_next(void) {
+    uint32_t v = (uint32_t)rn31.s[rn31.f] + (uint32_t)rn31.s[rn31.r]; rn31.s[rn31.f] = (int32_t)v;
+    if (++rn31.f == 31) rn31.f = 0; if (++rn31.r == 31) rn31.r = 0; return (int32_t)(v >> 1);
+}
+static void rn31_seed(uint32_t x) {
+    rn31.s[0] = (int32_t)x;
+    for (int i = 1; i < 31; i++) { int32_t p = rn31.s[i - 1]; if (!p) p = 123459876; p = 16807 * (p % 127773) - 2836 * (p / 127773); rn31.s[i] = p < 0 ? p + 0x7fffffff : p; }
+    rn31.f = 3; rn31.r = 0; rn31.on = 1; for (int i = 0; i < 310; i++) rn31_next();
+}
+static int32_t rn31_do(int seed, uint32_t x) {
+    while (__atomic_exchange_n(&rn31.lk, 1, __ATOMIC_ACQUIRE)) { }
+    int32_t v = 0; if (seed) rn31_seed(x); else { if (!rn31.on) rn31_seed(1); v = rn31_next(); }
+    __atomic_store_n(&rn31.lk, 0, __ATOMIC_RELEASE); return v;
+}
+void imp_rand(Ctx *c) { RET(rn31_do(0, 0)); }
+void imp_srand(Ctx *c) { rn31_do(1, (uint32_t)A(0)); }
+void imp_random(Ctx *c) { RET(rn31_do(0, 0)); }
+void imp_arc4random(Ctx *c) { uint32_t v; rt_random_bytes((uint8_t *)&v, sizeof v); RET(v); }
 void imp_lldiv(Ctx *c) { lldiv_t r = lldiv((long long)A(0), (long long)A(1)); c->x[0] = (uint64_t)r.quot; c->x[1] = (uint64_t)r.rem; }
 
 /* ---------------- memory ---------------- */

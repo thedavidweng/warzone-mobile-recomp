@@ -1,5 +1,5 @@
 # Generated 4.5.2 chunks (>= 3.5 MB) dominated by oversized RT_OPTNONE functions.
-# Compiled directly at -O0 to skip clang optimization timeouts and multi-GB memory spikes.
+# Compiled at -O0 (-O1 on Apple Silicon, see translated_cpu_flags in tools/build_wzm.py) to skip clang optimization timeouts and multi-GB memory spikes.
 # Format matches targets/3.10/slow_files.txt: one hex guest function start per line.
 10e3710
 112649c
@@ -27,3 +27,5 @@
 4b801c8
 4d3db80
 51139fc
+12541f0
+125f700

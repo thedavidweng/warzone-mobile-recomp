@@ -5,15 +5,41 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "21 11 * * *"
+  workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }} # A push must not cancel a scheduled run.
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Find the last scheduled run that passed.
+      pull-requests: read # Find the pull request of a pushed commit.
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      full: ${{ steps.changes.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: changes
+        uses: thedavidweng/.github/changes@d6fb41291df3bed93a6510b3a612c58a04730caf # v1.3.2
+        with:
+          full-paths: '^(launcher|tools)/|^mise\.toml$'
+          code-paths: '^docs/targets\.md$'
+
   gate:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     name: Gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -26,7 +52,100 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
 
       - name: Run gate
         run: mise run gate
+
+  launcher-package:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
+    name: Package macOS launcher on Ubuntu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install_args: go
+          cache: false
+
+      - name: Set up macOS signing tools without Apple SDK
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          skip-sdk: "true"
+
+      - name: Build and ad-hoc sign darwin/arm64 launcher
+        id: build
+        working-directory: launcher
+        env:
+          MYGO_MACOS_SIGN_COMMAND: "rcodesign sign %1"
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/launcher-dist"
+          go tool mygo build -platform darwin/arm64 -skip-dmg -o "$out"
+          {
+            echo "app_bundle=$out/darwin-arm64/Warzone Mobile Recompiled.app"
+            echo "dmg_path=$out/darwin-arm64/wzm-launcher-ci-arm64.dmg"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify signed app bundle
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          path: ${{ steps.build.outputs.app_bundle }}
+          arches: arm64
+          require-signed: "true"
+
+      - name: Package and verify macOS DMG
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          app-name: Warzone Mobile Recompiled
+          bundle-id: com.thedavidweng.warzone-mobile-recomp
+          version: "0.0.0-ci"
+          min-macos-version: "14.4"
+          app-bundle: ${{ steps.build.outputs.app_bundle }}
+          codesign-identity: adhoc
+          build-dmg: "true"
+          dmg-out: ${{ steps.build.outputs.dmg_path }}
+          out-dir: ${{ runner.temp }}/launcher-pkg
+          verify: "true"
+
+      - name: Verify produced DMG
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          path: ${{ steps.build.outputs.dmg_path }}
+
+  # The one required check for branch protection.
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [changes, gate, launcher-package]
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Require every job that ran to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || [ "$result" = skipped ] || exit 1; done
+
+  report:
+    needs: [changes, gate, launcher-package]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      actions: read # Find the last scheduled run that passed.
+      issues: write # Open and close the failure issue.
+    steps:
+      - uses: thedavidweng/.github/full-run-report@d6fb41291df3bed93a6510b3a612c58a04730caf # v1.3.2
+        with:
+          needs: ${{ toJSON(needs) }}

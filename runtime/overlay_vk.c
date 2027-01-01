@@ -197,6 +197,7 @@ static volatile int g_perf_on;
 static volatile int g_menu_open;
 static int g_tab;          /* 0=Graphics, 1=Play, 2=LAN */
 static int g_sel_row;      /* selected row for keyboard nav */
+enum { ROW_LOBBY = 8 };    /* Play tab: "Return to lobby", after the settings */
 static int g_mx, g_my;     /* pointer position in overlay canvas coords */
 static int g_win_w = 1440, g_win_h = 840; /* last swapchain drawable size */
 static int g_ov_w = 1440, g_ov_h = 840;   /* current logical overlay buffer size */
@@ -206,8 +207,9 @@ static double g_toast_until;
 /* Play tab selections */
 static const char *const MAPS_ID[7]   = { "nuketown", "crash", "shipment", "hardhat", "downtown", "rebirth", "verdansk" };
 static const char *const MAPS_NM[7]   = { "NUKETOWN", "CRASH", "SHIPMENT", "HARDHAT", "DOWNTOWN", "REBIRTH ISLAND", "VERDANSK" };
-static const char *const MODES_ID[8]  = { "tdm", "domination", "hardpoint", "kc", "sd", "frontline", "br", "survival" };
-static const char *const MODES_NM[8]  = { "TEAM DEATHMATCH", "DOMINATION", "HARDPOINT", "KILL CONFIRMED", "SEARCH & DESTROY", "FRONTLINE", "BATTLE ROYALE", "SURVIVAL (WAVES)" };
+static const char *const MODES_ID[]   = { "tdm", "domination", "hardpoint", "kc", "sd", "frontline", "survival", "br", "resurgence", "mini", "buyback", "plunder", "arms_race" };
+static const char *const MODES_NM[]   = { "TEAM DEATHMATCH", "DOMINATION", "HARDPOINT", "KILL CONFIRMED", "SEARCH & DESTROY", "FRONTLINE", "SURVIVAL (WAVES)", "BATTLE ROYALE", "RESURGENCE", "MINI ROYALE", "BUYBACK", "PLUNDER", "ARMS RACE" };
+enum { N_MODES = sizeof MODES_ID / sizeof MODES_ID[0], MODE_SURVIVAL = 6, MODE_BR_FIRST = 7 };
 static const char *const DIFF_NM[4]   = { "RECRUIT", "REGULAR", "HARDENED", "VETERAN" };
 static const char *const SIDE_NM[2]   = { "SPECGRU", "KORTAC" };
 static const int         TIME_VALS[5] = { -1, 5, 10, 15, 0 };
@@ -244,8 +246,8 @@ typedef struct {
 static const GfxRow GFX_ROWS[] = {
     { "GRAPHICS PRESET",   "preset",          "graphics", "preset",           3,
       {"native60","balanced","ultra"}, {"NATIVE 60","BALANCED","ULTRA"} },
-    { "RENDER SCALE",      "render_scale",    "graphics", "render_scale",     6,
-      {"100","90","85","75","65","50"}, {"100% (NATIVE)","90%","85%","75%","65%","50%"} },
+    { "RENDER SCALE",      "render_scale",    "graphics", "render_scale",     7,
+      {"100","90","85","75","65","60","50"}, {"100% (NATIVE)","90%","85%","75%","65%","60%","50%"} },
     { "FPS LIMIT",         "fps_limit",       "graphics", "fps_limit",        8,
       {"0","30","45","60","90","120","144","240"}, {"UNLIMITED","30 FPS","45 FPS","60 FPS","90 FPS","120 FPS","144 FPS","240 FPS"} },
     { "V-SYNC",            "vsync",           "graphics", "vsync",            2,
@@ -257,7 +259,7 @@ static const GfxRow GFX_ROWS[] = {
     { "FSR SHARPNESS",     "fsr_sharpness",   "graphics", "fsr_sharpness",    6,
       {"0.00","0.25","0.50","0.80","1.00","1.50"}, {"0.00 (MAX)","0.25","0.50","0.80","1.00","1.50"} },
     { "ANTI-ALIASING",     "aa_mode",         "dvars",    "d2a2a59552643885", 4,
-      {"-1","0","1","2"}, {"PRESET DEFAULT","OFF","SMAA","SGSR"} },
+      {"-1","0","1","2"}, {"PRESET DEFAULT","OFF","SMAA","SGSR 2 (TEMPORAL)"} },
     { "SHADOW QUALITY",    "shadow_cascades", "dvars",    "6d194d6c7f21172e", 4,
       {"-1","1","2","3"}, {"PRESET DEFAULT","LOW","MEDIUM","HIGH"} },
     { "SHADER QUALITY",    "shader_quality",  "dvars",    "b96259c923b7ac85", 4,
@@ -284,6 +286,21 @@ static double ov_mono(void) {
 static void ov_toast(const char *msg) {
     snprintf(g_toast, sizeof g_toast, "%s", msg ? msg : "");
     g_toast_until = ov_mono() + 3.5;
+}
+
+/* 1 = the player left this map out of the download. Not in rt.h: every generated file includes that and would be compiled again. */
+extern int rt_target_map_missing(const char *map);
+/* The command that starts the chosen match, or 0 when its map is not on this computer. */
+static int ov_play(char *cmd, size_t n) {
+    if (rt_target_map_missing(MAPS_ID[g_play_map])) {
+        char msg[sizeof g_toast];
+        snprintf(msg, sizeof msg, "%s IS NOT DOWNLOADED. ADD IT IN THE LAUNCHER.", MAPS_NM[g_play_map]);
+        ov_toast(msg);
+        return 0;
+    }
+    snprintf(cmd, n, "play:%s:%s:%d:%d:%d:%d", MAPS_ID[g_play_map], MODES_ID[g_play_mode],
+             g_play_enemies, g_play_allies, g_play_diff, g_play_side);
+    return 1;
 }
 
 /* ---------------- CPU / RAM telemetry for Perf HUD ---------------- */
@@ -539,21 +556,21 @@ static void play_row_step(int r, int delta) {
     switch (r) {
     case 0: g_play_map = (g_play_map + delta + 7) % 7; break;
     case 1:
-        g_play_mode = (g_play_mode + delta + 8) % 8;
-        if (g_play_mode == 6) { if (g_play_enemies < 10) g_play_enemies = 20; if (g_play_allies > 3) g_play_allies = 0; }
-        else if (g_play_mode == 7) { g_play_allies = 0; if (g_play_enemies > 6) g_play_enemies = 6; }
+        g_play_mode = (g_play_mode + delta + N_MODES) % N_MODES;
+        if (g_play_mode >= MODE_BR_FIRST) { if (g_play_enemies < 10) g_play_enemies = 20; if (g_play_allies > 3) g_play_allies = 0; }
+        else if (g_play_mode == MODE_SURVIVAL) { g_play_allies = 0; if (g_play_enemies > 6) g_play_enemies = 6; }
         else { if (g_play_enemies > 6) g_play_enemies = 5; }
         break;
     case 2: {
-        int max_e = (g_play_mode == 6) ? 40 : 6;
-        int step = (g_play_mode == 6) ? 5 * delta : delta;
+        int max_e = (g_play_mode >= MODE_BR_FIRST) ? 40 : 6;
+        int step = (g_play_mode >= MODE_BR_FIRST) ? 5 * delta : delta;
         g_play_enemies += step;
         if (g_play_enemies < 1) g_play_enemies = max_e;
         if (g_play_enemies > max_e) g_play_enemies = 1;
         break;
     }
     case 3: {
-        int max_a = (g_play_mode == 7) ? 0 : (g_play_mode == 6 ? 3 : 6);
+        int max_a = (g_play_mode == MODE_SURVIVAL) ? 0 : (g_play_mode >= MODE_BR_FIRST ? 3 : 6);
         if (max_a == 0) g_play_allies = 0;
         else { g_play_allies = (g_play_allies + delta + max_a + 1) % (max_a + 1); }
         break;
@@ -784,8 +801,9 @@ static void render_menu(Canvas *cv) {
 
         int rx = lx + lw + 24, rw2 = 280;
         int rhov = (g_mx >= rx && g_mx < rx + rw2 && g_my >= by && g_my < by + lh);
+        int rsel = (g_sel_row == ROW_LOBBY);
         draw_rect(cv, rx, by, rw2, lh, rhov ? rgba(62, 76, 98, 240) : rgba(36, 46, 62, 235));
-        draw_border(cv, rx, by, rw2, lh, 1, rgba(100, 118, 145, 235));
+        draw_border(cv, rx, by, rw2, lh, rsel ? 3 : 1, rsel ? rgba(255, 255, 255, 255) : rgba(100, 118, 145, 235));
         draw_text(cv, rx + 26, by + 16, 2, rgba(235, 240, 248, 255), "RETURN TO LOBBY");
         hit_add(rx, by, rw2, lh, 8, 0);
     } else {
@@ -830,7 +848,8 @@ static void render_menu(Canvas *cv) {
                         : (hov ? rgba(58, 76, 104, 245) : rgba(36, 48, 66, 235));
             uint32_t fg = (i == 0) ? rgba(12, 16, 23, 255) : rgba(245, 248, 252, 255);
             draw_rect(cv, bx, y, bw, bh, bg);
-            draw_border(cv, bx, y, bw, bh, 1, rgba(120, 138, 165, 220));
+            int sel = (g_sel_row == i);
+            draw_border(cv, bx, y, bw, bh, sel ? 3 : 1, sel ? rgba(255, 255, 255, 255) : rgba(120, 138, 165, 220));
             draw_text(cv, bx + (bw - (int)strlen(LBTNS[i]) * 16) / 2, y + 15, 2, fg, LBTNS[i]);
             hit_add(bx, y, bw, bh, 9, i);
         }
@@ -884,7 +903,7 @@ int rt_overlay_vk_mouse_move(int x, int y) {
 int rt_overlay_vk_mouse_wheel(int dy) {
     if (!g_menu_open) return 0;
     pthread_mutex_lock(&g_ov_mu);
-    int maxr = (g_tab == 0) ? N_GFX_ROWS : (g_tab == 1 ? 8 : 4);
+    int maxr = (g_tab == 0) ? N_GFX_ROWS : (g_tab == 1 ? ROW_LOBBY + 1 : 4);
     g_sel_row = (g_sel_row - (dy > 0 ? 1 : -1) + maxr) % maxr;
     pthread_mutex_unlock(&g_ov_mu);
     return 1;
@@ -915,10 +934,7 @@ int rt_overlay_vk_mouse_button(int button, int down, int x, int y) {
     case 5: g_sel_row = hit_idx; play_row_step(hit_idx, -1); break;
     case 6: g_sel_row = hit_idx; play_row_step(hit_idx, +1); break;
     case 7:
-        snprintf(action_cmd, sizeof action_cmd, "play:%s:%s:%d:%d:%d:%d",
-                 MAPS_ID[g_play_map], MODES_ID[g_play_mode],
-                 g_play_enemies, g_play_allies, g_play_diff, g_play_side);
-        close_after = 1;
+        close_after = ov_play(action_cmd, sizeof action_cmd);
         break;
     case 8:
         snprintf(action_cmd, sizeof action_cmd, "lobby");
@@ -969,8 +985,9 @@ int rt_overlay_vk_key(int vk, int down, int ch) {
         return 1;
     }
     char action_cmd[160] = {0};
-    int maxr = (g_tab == 0) ? N_GFX_ROWS : (g_tab == 1 ? 8 : 4);
+    int maxr = (g_tab == 0) ? N_GFX_ROWS : (g_tab == 1 ? ROW_LOBBY + 1 : 4);
     if (vk == 0x09) { g_tab = (g_tab + 1) % 3; g_sel_row = 0; }               /* Tab */
+    else if (vk == 0x21 || vk == 0x22) { g_tab = (g_tab + (vk == 0x21 ? 2 : 1)) % 3; g_sel_row = 0; }   /* Page Up / Down: LB / RB */
     else if (vk == '1') { g_tab = 0; g_sel_row = 0; }
     else if (vk == '2') { g_tab = 1; g_sel_row = 0; }
     else if (vk == '3') { g_tab = 2; g_sel_row = 0; }
@@ -986,11 +1003,11 @@ int rt_overlay_vk_key(int vk, int down, int ch) {
         else if (g_tab == 2) g_lan_port = (g_lan_port >= 28999) ? 28960 : (g_lan_port + 1);
     } else if (vk == 0x0D || vk == 0x20) {                                     /* Enter / Space */
         if (g_tab == 0) gfx_row_step(g_sel_row, +1);
-        else if (g_tab == 1) {
-            snprintf(action_cmd, sizeof action_cmd, "play:%s:%s:%d:%d:%d:%d",
-                     MAPS_ID[g_play_map], MODES_ID[g_play_mode],
-                     g_play_enemies, g_play_allies, g_play_diff, g_play_side);
+        else if (g_tab == 1 && g_sel_row == ROW_LOBBY) {
+            snprintf(action_cmd, sizeof action_cmd, "lobby");
             g_menu_open = 0;
+        } else if (g_tab == 1) {
+            if (ov_play(action_cmd, sizeof action_cmd)) g_menu_open = 0;
         } else if (g_tab == 2) {
             ov_dispatch_lan(g_sel_row % 4);
         }

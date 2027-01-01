@@ -7,6 +7,7 @@
 #include "linux_compat.h"   /* the few Win32 calls used outside the _WIN32 blocks (native Linux build) */
 #endif
 #include "rt_dev.h"
+#include "menu_pad.h"
 #include "overlay_vk.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,8 +134,8 @@ static void lx_pointer_to(float cx, float cy);                         /* contro
 #endif
 
 /* ---------------- mouse / keyboard -> touchscreen / keys ----------------
- * Left mouse button = finger 0, right mouse button = finger 1 (two-finger gestures), wheel = a short swipe at the
- * cursor, keyboard = Android key events (Esc = BACK). Coordinates are window client pixels (= surface pixels: the
+ * Left mouse button = finger 0, right mouse button = finger 1 (two-finger gestures), wheel = finger 2 swipes at the
+ * cursor (wheel_scroll), keyboard = Android key events (Esc = BACK). Coordinates are window client pixels (= surface pixels: the
  * window has a fixed size equal to the size the game was given). Events are queued here (window thread) and
  * delivered by the main loop (main.c) as GameActivity.onTouchEventNative / onKeyDownNative / onKeyUpNative. */
 #include <time.h>
@@ -490,7 +491,13 @@ int rt_kbm_look_take(float *dpitch, float *dyaw) {
  * "[LMB]", "[SPACE]"; the game's own keyboard key names draw nothing on mobile). The game resolves a prompt once per
  * text, so on a switch rt.c has it resolve all of them again (rt_kbm_prompt_state). [input] kbm_prompts (1). */
 static volatile double kbm_last_in, pad_last_in;
-void rt_pad_real_activity(void) { pad_last_in = kbm_now_(); }
+void rt_pad_real_activity(void) {
+    pad_last_in = kbm_now_();
+#ifdef _WIN32
+    /* for Windows a controller is no sign of life: without this the screen goes dark in the middle of a match. (SDL does it on Linux) */
+    static double awake; if (pad_last_in - awake > 20) { awake = pad_last_in; SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED); }
+#endif
+}
 int rt_kbm_prompt_state(void) {   /* 1 = prompts should show keys (keyboard + mouse used last), 0 = controller buttons */
     static int on = -1, gen = -1; extern int rt_settings_gen(void); extern const char *rt_setting(const char *, const char *, const char *);
     { int g = rt_settings_gen(); if (g != gen) { gen = g; on = atoi(rt_setting("input", "kbm_prompts", "1")) != 0; } }
@@ -727,7 +734,7 @@ static int sw_write_ov(HANDLE h, uint8_t *src, int len) {
     uint8_t *buf = calloc(1, (size_t)(sw_outlen > len ? sw_outlen : len)); memcpy(buf, src, (size_t)len); len = sw_outlen > len ? sw_outlen : len;
     OVERLAPPED ov; memset(&ov, 0, sizeof ov); ov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL); DWORD w = 0; int ok = 0;
     if (WriteFile(h, buf, (DWORD)len, &w, &ov)) ok = 1;
-    else if (GetLastError() == ERROR_IO_PENDING) { if (WaitForSingleObject(ov.hEvent, 500) == WAIT_OBJECT_0 && GetOverlappedResult(h, &ov, &w, FALSE)) ok = 1; else CancelIo(h); }
+    else if (GetLastError() == ERROR_IO_PENDING) { if (WaitForSingleObject(ov.hEvent, 500) == WAIT_OBJECT_0 && GetOverlappedResult(h, &ov, &w, FALSE)) ok = 1; else { CancelIo(h); GetOverlappedResult(h, &ov, &w, TRUE); } }   /* (waited for: the buffer and ov go away below) */
     if (!ok) sw_last_err = GetLastError();
     CloseHandle(ov.hEvent); free(buf); return ok;
 }
@@ -848,6 +855,17 @@ static int rt_switch_read(uint16_t *buttons, float axes[6]) {
     EnterCriticalSection(&sw_cs); *buttons = sw_b; memcpy(axes, sw_ax, sizeof sw_ax); LeaveCriticalSection(&sw_cs);
     return 1;
 }
+/* another program is in front: the controller belongs to it (XInput and HID do not ask; Linux: lx_pads_snapshot).
+ * Only once the game has been in front: a window that did not come up on top can still be used. [input] pad_background=1 =
+ * the game always takes it */
+static int pad_front_(void) {
+    extern const char *rt_setting(const char *, const char *, const char *);
+    static int bg = -1, was = 1, seen; if (bg < 0) bg = atoi(rt_setting("input", "pad_background", "0")) != 0;
+    if (bg || !win_hwnd) return 1;
+    HWND f = GetForegroundWindow(); DWORD pid = 0;
+    if (f) { GetWindowThreadProcessId(f, &pid); was = pid == GetCurrentProcessId(); seen |= was; }   /* no window at all: between two, as it was */
+    return was || !seen;
+}
 int rt_pad_read(int slot, uint16_t *buttons, float axes[6]) {
     static DWORD (WINAPI *get)(DWORD, XStateRaw *); static int tried;
     if (!tried) { tried = 1; const char *dl[] = { "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll" };
@@ -858,17 +876,20 @@ int rt_pad_read(int slot, uint16_t *buttons, float axes[6]) {
 #if WZM_DEV
     { static int fake = -1; extern const char *rt_setting(const char *, const char *, const char *);
       if (fake < 0) fake = atoi(rt_setting("debug", "fake_pad", "0"));
-      if (fake) { if (slot != 0) return 0;
+      static int fkbm = -1; if (fkbm < 0) fkbm = atoi(rt_setting("debug", "fake_kbm", "0"));   /* both: made-up pad and keyboard + mouse together */
+      if (fake && !(slot == 4 && fkbm)) { if (slot != 0) return 0;
           unsigned bb = 0; float v[6] = { 0 }; FILE *f = fopen("wzm_pad.txt", "r");
           if (f) { if (fscanf(f, "%x %f %f %f %f %f %f", &bb, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) < 1) bb = 0; fclose(f); }
           if (rt_calib_on) { v[2] = rt_calib_ax[0]; v[3] = rt_calib_ax[1]; }
           *buttons = (uint16_t)bb; for (int i = 0; i < 6; i++) axes[i] = v[i]; return 1; } }
 #endif
     if (slot == 4) { extern int rt_kbm_pad(uint16_t *, float *); return rt_kbm_pad(buttons, axes); }   /* keyboard + mouse */
-    if (slot == 5) return rt_switch_read(buttons, axes);                                               /* Switch Pro Controller (HID) */
+    if (slot == 5) { int on = rt_switch_read(buttons, axes);                                           /* Switch Pro Controller (HID) */
+        if (on && !pad_front_()) { *buttons = 0; memset(axes, 0, 6 * sizeof *axes); } return on; }
     if (!get || slot < 0 || slot > 3) return 0;
     XStateRaw st; memset(&st, 0, sizeof st);
     if (get((DWORD)slot, &st) != 0) return 0;
+    if (!pad_front_()) memset(&st, 0, sizeof st);
     *buttons = st.Gamepad.wButtons;
     float lx = pad_stick_(st.Gamepad.sThumbLX, 0), ly = -pad_stick_(st.Gamepad.sThumbLY, 0);
     float rx = pad_stick_(st.Gamepad.sThumbRX, 0), ry = -pad_stick_(st.Gamepad.sThumbRY, 0);
@@ -899,21 +920,33 @@ void rt_pad_cursor_hide(void) { if (pc_hwnd) ShowWindowAsync(pc_hwnd, SW_HIDE); 
 #else
 void rt_pad_cursor_hide(void) {}   /* Linux: the system pointer itself is moved (no pointer window to hide) */
 #endif
+/* [navheld] A on LOADOUT in the pause menu opened the loadouts and, still down, also equipped the marked one: what was held while another one
+ * got the controller counted as a new press. So whenever it changes hands (0 the game, 1 the pointer, 2 our page) every button that is down then belongs to the
+ * page before and counts for nobody until it was let go once: opening a page (A, START, d-pad) and closing one (B did not close the next menu or crouch).
+ * Returns the buttons to leave out. main.c calls it before each read of the pad; pad_who is what rt_pad_cursor goes by, so both see the same change. */
+static int pad_who = -1, pad_fresh;
+uint16_t rt_pad_held(uint16_t b, int cursor) {
+    static uint16_t old; int who = !cursor ? 0 : pad_nav_on ? 2 : 1;
+    if (who != pad_who) { if (pad_who >= 0) old = b; pad_who = who; pad_fresh = 1; }
+    old &= b; return old;
+}
 void rt_pad_cursor(uint16_t b, const float ax[6], double dt) {
     static float cx = -1, cy = -1; static POINT last_set = { -100000, -100000 }; static int a_down, b_down, speed = -1;
     static double scroll_wait;
     extern const char *rt_setting(const char *, const char *, const char *);
     if (speed < 0) { speed = atoi(rt_setting("input", "pad_cursor_speed", "1400")); if (speed < 100) speed = 1400; }
     if (!win_hwnd) return;
-    if (pad_nav_on) {   /* our screen has the controller: no pointer, presses go to the Lua side */
+    if (pad_who == 2) {   /* our screen has the controller: no pointer, presses go to the Lua side */
         static uint16_t prev; static int dir = -1; static double held, next_rep;
         if (a_down) { a_down = 0; tq_touch(1, 0, cx < 0 ? 0 : cx, cy < 0 ? 0 : cy, 0); }
         if (b_down) { b_down = 0; key_event(0, VK_ESCAPE, 0); }
         rt_pad_cursor_hide();
         if (dt > 0.1) dt = 0.1;
+        static int wait; int fresh = pad_fresh; if (fresh) { pad_fresh = 0; prev = 0; dir = -1; wait = 1; }   /* [navheld] a stick or trigger still held, too: the player walks while the page opens */
         int d = -1;   /* 0 up 1 down 2 left 3 right: d-pad, else the left stick past half way (main axis) */
         if (b & 0x1) d = 0; else if (b & 0x2) d = 1; else if (b & 0x4) d = 2; else if (b & 0x8) d = 3;
-        else if (fabsf(ax[0]) > 0.5f || fabsf(ax[1]) > 0.5f) d = fabsf(ax[0]) > fabsf(ax[1]) ? (ax[0] < 0 ? 2 : 3) : (ax[1] < 0 ? 0 : 1);
+        else if (fabsf(ax[0]) > 0.5f || fabsf(ax[1]) > 0.5f) d = wait ? -1 : fabsf(ax[0]) > fabsf(ax[1]) ? (ax[0] < 0 ? 2 : 3) : (ax[1] < 0 ? 0 : 1);
+        else wait = 0;
         static const char DK[4] = { 'U', 'D', '<', '>' };
         if (d != dir) { dir = d; held = 0; next_rep = 0.38; if (d >= 0) pad_nav_push(DK[d]); }
         else if (d >= 0) { held += dt; if (held >= next_rep) { next_rep += 0.13; pad_nav_push(DK[d]); } }
@@ -923,6 +956,7 @@ void rt_pad_cursor(uint16_t b, const float ax[6], double dt) {
         {   /* the triggers: LT / RT pressed past half way -> 'l' / 'r' (sub-tabs; LB / RB switch the main tabs) */
             static int lt_on, rt_on;
             int lt = ax[4] > 0.5f, rt = ax[5] > 0.5f;
+            if (fresh) { lt_on = lt; rt_on = rt; }
             if (lt && !lt_on) pad_nav_push('l');
             if (rt && !rt_on) pad_nav_push('r');
             lt_on = lt; rt_on = rt;
@@ -973,11 +1007,66 @@ void rt_pad_cursor(uint16_t b, const float ax[6], double dt) {
         scroll_wait = 0.13 + 0.25 * (1.0 - fabsf(ry));
     }
 }
+/* ---- mouse wheel and touchpad in the game's own menus ----
+ * One notch (delta 120) = 90 pixels of finger 2 at the cursor. The finger stays down while more comes and follows it, so fast
+ * notches are one long swipe and the small steps of a touchpad or a fine wheel add up to the same way. (Before, every message was
+ * a swipe of its own, 100 ms long: a touchpad scrolled for seconds after the fingers had gone, and clicks waited behind it.)
+ * It goes down only for a whole notch, a shorter way could count as a tap on what is under the cursor; if the way did end up
+ * short (the wheel turned back), the touch is cancelled instead of lifted. Everything under tq_cs. */
+#define WHEEL_ONE 120
+static struct { int rest, down; float x, y0, y, gone, want; int64_t next, moved; } wh;   /* real-window pixels; want = still to go, gone = the way so far (not 'far': a macro of the Windows headers) */
+static float wheel_px(void) { static int px = -1; if (px < 0) { const char *e = getenv("WZM_WHEEL_PX"); px = e && atoi(e) > 0 ? atoi(e) : 90; } return (float)px; }
+static int wheel_whole(int delta) {   /* whole notches for our own pages, small steps are added up */
+    static int rest; if ((delta > 0) != (rest > 0)) rest = 0;
+    rest += delta; int n = rest / WHEEL_ONE; rest -= n * WHEEL_ONE; return n;
+}
+static void wheel_scroll(int delta, float x, float y) {
+    if (!tq_init || !delta) return;
+    float px = wheel_px(), most = 10 * px;
+    EnterCriticalSection(&tq_cs);
+    if ((delta > 0) != (wh.rest > 0)) wh.rest = 0;
+    if ((delta > 0) != (wh.want > 0)) wh.want = 0;          /* the other way: at once */
+    wh.rest += delta;
+    if (wh.down || wh.want || abs(wh.rest) >= WHEEL_ONE) {
+        if (!wh.down && !wh.want) { wh.x = x; wh.y0 = y; }
+        wh.want += px * (float)wh.rest / WHEEL_ONE; wh.rest = 0;
+        if (wh.want > most) wh.want = most; if (wh.want < -most) wh.want = -most;
+    }
+    LeaveCriticalSection(&tq_cs);
+    extern void rt_io_signal(void); rt_io_signal();
+}
+static int wheel_up(void) { wh.down = 0; return wh.gone < wheel_px() / 2 ? 3 : 1; }
+static int wheel_next(RtInputEv *e, int64_t t, int lift) {   /* the finger's next step, 0 = nothing now; lift: another finger comes down */
+    float px = wheel_px(), hi = cl_H() - 1, w = wh.want < 0 ? -wh.want : wh.want; int act;
+    if (!wh.down) {
+        if (w < 1 || t < wh.next || lift) return 0;
+        wh.y = wh.y0;                                       /* room for at least one notch */
+        if (wh.want > 0 && wh.y > hi - px) wh.y = hi - px;
+        if (wh.want < 0 && wh.y < px) wh.y = px;
+        if (wh.y < 0) wh.y = 0; if (wh.y > hi) wh.y = hi;
+        act = 0; wh.down = 1; wh.gone = 0; wh.moved = t;
+    } else if (lift) { act = wheel_up(); wh.want = 0;
+    } else if (t < wh.next) { return 0;
+    } else if (w >= 1) {
+        float s = w / 3 > px / 4 ? w / 3 : px / 4, y; if (s > w) s = w;
+        y = wh.y + (wh.want > 0 ? s : -s); if (y < 0) y = 0; if (y > hi) y = hi;
+        s = y - wh.y;
+        if (s > -0.5f && s < 0.5f) {   /* at the edge of the window: again from the cursor, if there is a notch left */
+            act = wheel_up(); if (w < px) { wh.rest = (int)(wh.want / px * WHEEL_ONE); wh.want = 0; } }
+        else { act = 2; wh.y = y; wh.want -= s; wh.gone += s < 0 ? -s : s; wh.moved = t; }
+    } else if (t - wh.moved >= 60) { act = wheel_up(); wh.want = 0;
+    } else return 0;
+    wh.next = t + 16;
+    memset(e, 0, sizeof *e); e->type = RT_IN_TOUCH; e->action = act; e->id = 2; e->x = wh.x; e->y = wh.y; fs_map(&e->x, &e->y); e->t_ms = e->due_ms = t;
+    return 1;
+}
 int rt_input_next(RtInputEv *e, int64_t now_ms) {
     if (!tq_init) return 0;
     int got = 0;
     EnterCriticalSection(&tq_cs);
-    if (tq_len && tq[tq_head].due_ms <= now_ms) { *e = tq[tq_head]; tq_head = (tq_head + 1) % TQN; tq_len--; got = 1; }
+    int due = tq_len && tq[tq_head].due_ms <= now_ms;
+    if (wheel_next(e, now_ms, due && tq[tq_head].type == RT_IN_TOUCH && tq[tq_head].action == 0)) got = 1;
+    else if (due) { *e = tq[tq_head]; tq_head = (tq_head + 1) % TQN; tq_len--; got = 1; }
     LeaveCriticalSection(&tq_cs);
     return got;
 }
@@ -1136,6 +1225,9 @@ static void scene_watch(void) {
     if (!on || !rt_img_base) return;
     volatile int32_t *st = (volatile int32_t *)(uintptr_t)(rt_img_base + 0xba11cb8);
     int sv = *st; DWORD now = GetTickCount();
+#ifdef _WIN32
+    { static DWORD awake; if (sv == 1 && now - awake > 20000) { awake = now; SetThreadExecutionState(ES_SYSTEM_REQUIRED); } }   /* the first start loads for a long time, nobody presses anything */
+#endif
     uint64_t dv = *(volatile uint64_t *)(uintptr_t)(rt_img_base + 0xb8d85b0);   /* map-name dvar the state machine compares with "mp_frontend" */
     const char *map = dv ? *(const char *const *)(uintptr_t)(dv + 0x28) : NULL;
     uint8_t cl = 0; { uint8_t ci = *(volatile uint8_t *)(uintptr_t)(rt_img_base + 0xba11ca4); uint64_t tab = *(volatile uint64_t *)(uintptr_t)(rt_img_base + 0x565ee38);
@@ -1191,6 +1283,35 @@ static void fs_toggle(HWND h) {
     if (kbm_want || kbm_cap) kbm_update_(h);
     if (ov_hwnd) ov_update(h);
 }
+/* The monitor under the window got another size, or the window came to another monitor (a dock or television plugged in
+ * or out, the resolution changed in Windows, Win+Shift+arrow). Windows moves such a window but keeps its size: a
+ * fullscreen picture was cut off, or covered only a part of the screen, until F11 was pressed twice. A normal window is
+ * only touched when it no longer fits. Called four times a second and on WM_DISPLAYCHANGE; the same situation is tried once. */
+static void fs_follow(HWND h) {
+    static RECT tried_m, tried_w;
+    MONITORINFO mi; mi.cbSize = sizeof mi; RECT wr;
+    if (IsIconic(h) || !GetWindowRect(h, &wr) || !GetMonitorInfoA(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    int full = fs_full < 0 ? win_borderless : fs_full; RECT to = full ? mi.rcMonitor : mi.rcWork;
+    int tw = to.right - to.left, th = to.bottom - to.top, ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+    if (tw <= 320 || th <= 200 || (!full && GetAsyncKeyState(VK_LBUTTON) < 0 /* being dragged */)) return;
+    if (full ? !memcmp(&wr, &to, sizeof wr) : (ww <= tw && wh <= th)) return;
+    if (!memcmp(&tried_m, &to, sizeof to) && !memcmp(&tried_w, &wr, sizeof wr)) return;
+    tried_m = to; tried_w = wr;
+    RECT pc; GetClientRect(h, &pc); int x = to.left, y = to.top, nw = tw, nh = th;
+    if (!full) {
+        int fw = ww - pc.right, fh = wh - pc.bottom, aw = tw - fw, ah = th - fh; if (pc.right <= 0 || pc.bottom <= 0) return;
+        double k = (double)aw / pc.right < (double)ah / pc.bottom ? (double)aw / pc.right : (double)ah / pc.bottom;
+        nw = ((int)(pc.right * k) & ~1) + fw; nh = ((int)(pc.bottom * k) & ~1) + fh; x += (tw - nw) / 2; y += (th - nh) / 2;
+    }
+    if (!SetWindowPos(h, NULL, x, y, nw, nh, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE)) return;
+    RECT cr; if (GetClientRect(h, &cr) && cr.right > 0 && cr.bottom > 0) { cl_w = cr.right; cl_h = cr.bottom; }
+    if (cl_w != pc.right || cl_h != pc.bottom) { fs_prev_w = pc.right; fs_prev_h = pc.bottom; win_resize_gen++; }
+    fprintf(stderr, "[window] the screen is %dx%d now: %s, %dx%d (the game keeps %dx%d, scaled to fit)\n", (int)(mi.rcMonitor.right - mi.rcMonitor.left),
+            (int)(mi.rcMonitor.bottom - mi.rcMonitor.top), full ? "fullscreen" : "windowed", cl_w, cl_h, win_w, win_h); fflush(stderr);
+}
+/* The keyboard goes to another program (Alt+Tab, Windows key): its key releases never come here. Let every held key go,
+ * or the game takes it as held until it is pressed again. */
+static void keys_let_go(void) { for (int k = 1; k < 256; k++) if (kbm_keys[k]) { kbm_keys[k] = 0; key_event(0, (WPARAM)k, 0); } }
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     float mx = clampf_((float)(short)LOWORD(l), cl_W() - 1), my = clampf_((float)(short)HIWORD(l), cl_H() - 1);
     { static int nm = 0;    /* diagnostic: the first mouse / activation messages this window receives */
@@ -1229,25 +1350,18 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_CAPTURECHANGED:                                                                           /* lost the drag */
         for (int f = 0; f < 2; f++) if (btn_down[f]) { btn_down[f] = 0; tq_touch(3, f, mx, my, 0); }
         return 0;
-    case WM_MOUSEWHEEL: {          /* one notch = a short swipe at the cursor (scrolls lists like a finger would) */
+    case WM_MOUSEWHEEL: {          /* a swipe at the cursor (scrolls lists like a finger would) */
         if (btn_down[0] || btn_down[1]) return 0;
-        if (wheel_nav_on && pad_nav_on) { int nn = (short)HIWORD(w) / WHEEL_DELTA; if (!nn) nn = (short)HIWORD(w) > 0 ? 1 : -1;
+        if (wheel_nav_on && pad_nav_on) { int nn = wheel_whole((short)HIWORD(w));
             if (nn > 3) nn = 3; if (nn < -3) nn = -3;
             for (; nn > 0; nn--) pad_nav_push('w'); for (; nn < 0; nn++) pad_nav_push('W'); return 0; }
         POINT pt = { (short)LOWORD(l), (short)HIWORD(l) }; ScreenToClient(h, &pt);
-        float x = clampf_((float)pt.x, cl_W() - 1), y0 = clampf_((float)pt.y, cl_H() - 1);
-        int notches = (short)HIWORD(w) / WHEEL_DELTA; if (!notches) notches = (short)HIWORD(w) > 0 ? 1 : -1;
-        static int px = -1; if (px < 0) { const char *e = getenv("WZM_WHEEL_PX"); px = e && atoi(e) > 0 ? atoi(e) : 90; }
-        float d = (float)(notches * px), y1 = clampf_(y0 + d, cl_H() - 1);
-        int64_t t = now_ms_();
-        tq_touch(0, 2, x, y0, t);
-        for (int k = 1; k <= 4; k++) tq_touch(2, 2, x, y0 + (y1 - y0) * k / 4, t + 16 * k);
-        tq_touch(1, 2, x, y1, t + 100);
+        wheel_scroll((short)HIWORD(w), clampf_((float)pt.x, cl_W() - 1), clampf_((float)pt.y, cl_H() - 1));
         return 0; }
-    case WM_TIMER: if (w == 1) { ov_update(h); scene_watch(); if (kbm_want || kbm_cap) kbm_update_(h); } return 0;
+    case WM_TIMER: if (w == 1) { fs_follow(h); ov_update(h); scene_watch(); if (kbm_want || kbm_cap) kbm_update_(h); } return 0;
     case WM_MOVE: case WM_SIZE: if (m == WM_SIZE && w != SIZE_MINIMIZED && LOWORD(l) > 0 && HIWORD(l) > 0) { cl_w = LOWORD(l); cl_h = HIWORD(l); }
         if (ov_hwnd) ov_update(h); break;
-    case WM_KEYDOWN: case WM_SYSKEYDOWN:
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: ;
         if (w == VK_F12 && GetKeyState(VK_SHIFT) < 0) { if (!(l & (1 << 30))) { ov_on = !ov_on; ov_update(h); } return 0; }   /* Shift+F12: overlay */
         if (w == VK_F10) { if (!(l & (1 << 30))) { extern volatile int rt_gfx_toggle_request; rt_gfx_toggle_request = 1; } return 0; }   /* F10: ADVANCED GRAPHICS menu */
         if (!(l & (1 << 30)) && rt_target_hotkey((int)w)) return 0;

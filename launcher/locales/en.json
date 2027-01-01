@@ -1,0 +1,145 @@
+{
+  "@@locale": "en",
+  "appName": "Warzone Mobile Recompiled",
+  "setupTitle": "Install the game",
+  "fileLabel": "Game file",
+  "fileHint": "Drop your Warzone Mobile 4.5.2 package here",
+  "filePackage": "Your Warzone Mobile 4.5.2 package",
+  "fileInvalid": "This is not an Android package. Choose an .apkm, .apks, .xapk or .apk file.",
+  "folderLabel": "Location",
+  "folderReadOnly": "The launcher cannot write to this folder. Choose another one.",
+  "folderNtfs": "macOS can only read NTFS drives. Choose a folder on another drive.",
+  "driveWarning": "{format} drives are not recommended: the game can take much more space or not run. {best} is best.",
+  "@driveWarning": {
+    "placeholders": {
+      "format": {
+        "type": "String"
+      },
+      "best": {
+        "type": "String"
+      }
+    }
+  },
+  "contentLabel": "Content",
+  "contentDownload": "Download from the official servers",
+  "contentUse": "Use a copy…",
+  "contentInvalid": "This folder has no game content. Choose the one that contains shard_cache.",
+  "contentReset": "Download instead",
+  "partRequired": "Lobby, multiplayer and Rebirth Island",
+  "partVerdansk": "Verdansk",
+  "partTextures": "Textures",
+  "partSkins": "Operator and weapon skins",
+  "partLater": "While playing",
+  "choose": "Choose…",
+  "change": "Change…",
+  "install": "Install",
+  "resume": "Continue",
+  "spaceNote": "Needs {size} of free space",
+  "@spaceNote": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "fileTitle": "Choose the game file",
+  "folderTitle": "Choose a folder",
+  "homeFolder": "Home",
+  "downloads": "Downloads",
+  "parentFolder": "Parent folder",
+  "useFolder": "Use this folder",
+  "cancel": "Cancel",
+  "home": "Home",
+  "repair": "Repair",
+  "play": "Play",
+  "menuHint": "Press F10 in the lobby to choose a map and mode",
+  "menuHintPad": "Press View and Menu together in the lobby to choose a map and mode",
+  "shaderNote": "The first match on each map stutters",
+  "updateGame": "Update the game",
+  "updateNote": "Your settings and saves stay",
+  "installed": "Installed",
+  "download": "Download",
+  "playingTitle": "The game is running",
+  "workingTitle": "Installing the game",
+  "updatingTitle": "Updating the game",
+  "checkingTitle": "Checking the game content",
+  "rebuildingTitle": "Rebuilding the game",
+  "downloadingTitle": "Downloading: {part}",
+  "@downloadingTitle": {
+    "placeholders": {
+      "part": {
+        "type": "String"
+      }
+    }
+  },
+  "launcherTitle": "Updating the launcher",
+  "stageTools": "Prepare tools",
+  "stageContent": "Download content",
+  "stageCheck": "Check content",
+  "stageTranslate": "Translate code",
+  "stageCompile": "Compile the game",
+  "stageLauncher": "Download the update",
+  "progressBytes": "{done} of {total}",
+  "@progressBytes": {
+    "placeholders": {
+      "done": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "progressFiles": "{done} of {total} files",
+  "@progressFiles": {
+    "placeholders": {
+      "done": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "stepVerify": "Checking the maps",
+  "buildNote": "Compiling uses most of the processor",
+  "pause": "Pause",
+  "stop": "Stop",
+  "stopping": "Stopping…",
+  "repairTitle": "Repair the game",
+  "repairContentFor": "Maps do not load",
+  "repairContentHint": "Finds damaged files and downloads them again",
+  "repairContent": "Check content",
+  "repairContentDone": "The game content is complete",
+  "repairShadersFor": "Wrong colors or flickering",
+  "repairShadersHint": "The first match on each map stutters again",
+  "repairShaders": "Clear graphics",
+  "repairShadersDone": "Graphics cache cleared",
+  "repairRebuildFor": "The game does not start",
+  "repairRebuildHint": "Takes as long as the first build",
+  "repairRebuild": "Rebuild",
+  "rebuildAsk": "You cannot play meanwhile. Your saves stay.",
+  "openFolder": "Open folder",
+  "openLog": "Open log",
+  "checkUpdates": "Check for updates…",
+  "upToDate": "Up to date",
+  "errorCompiler": "Compiling needs Apple's command line tools. Install them, then continue.",
+  "errorCompilerLinux": "Install clang, lld, llvm, pkg-config and the SDL2 development files with your package manager, then continue.",
+  "errorSdl": "Install SDL2 with your package manager, then continue.",
+  "installCompiler": "Install tools",
+  "errorApk": "This file is not Warzone Mobile 4.5.2. Choose the final official release.",
+  "errorContent": "Some game content could not be downloaded. Check your connection, then continue.",
+  "errorSpace": "{need} of free space is needed, but only {free} is left. Change the location or free some space.",
+  "@errorSpace": {
+    "placeholders": {
+      "need": {
+        "type": "String"
+      },
+      "free": {
+        "type": "String"
+      }
+    }
+  },
+  "errorBuild": "The game could not be compiled. The log says why.",
+  "errorCrash": "The game closed unexpectedly"
+}

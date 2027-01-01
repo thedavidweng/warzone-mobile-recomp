@@ -242,10 +242,13 @@ class Elf:
         if not all(lo <= t < hi and abs(t - a) < (1 << 20) for t in tg): return None
         return tg
 
-    def extra_entries(self, dis_path, funcs):
+    def extra_entries(self, dis_path, funcs, part=None):
         """code addresses that must be callable but are not function starts:
-        call targets, tail-call targets, code pointers in relocations, adr/adrp+add materialized code addresses."""
-        from arm64rec import parse_dis
+        call targets, tail-call targets, code pointers in relocations, adr/adrp+add materialized code addresses.
+        part = (first, end, with_relocs): only the code in [first, end), first being a function start (everything this
+        scan tracks starts afresh there, except hist, which is filled from the instructions before it); the union of the
+        parts is the whole scan (arm64rec.scan_parallel)."""
+        from arm64rec import parse_dis, parse_dis_range
         lo, hi = self.text
         fst = set(s for s, _ in funcs)
         starts = [s for s, _ in funcs]
@@ -255,7 +258,7 @@ class Elf:
         def owner(a):
             i = bisect.bisect_right(starts, a) - 1
             return funcs[i] if i >= 0 and funcs[i][0] <= a < funcs[i][1] else None
-        for off, typ, si, add in self.relocs():
+        for off, typ, si, add in (self.relocs() if part is None or part[2] else ()):
             if typ == R_AARCH64_RELATIVE and lo <= add < hi and add not in fst: out.add(add)
         adrp = {}
         cur = None
@@ -294,7 +297,8 @@ class Elf:
                 return None
             return None
         cur_owner = 0
-        for a, mn, ops in parse_dis(dis_path):
+        for a, mn, ops in (parse_dis(dis_path) if part is None else parse_dis_range(dis_path, part[0] - 4 * hist.maxlen, part[1])):
+            if part is not None and a < part[0]: hist.append((a, mn, ops)); continue
             if cur is None or not (cur[0] <= a < cur[1]):
                 o_ = owner(a)
                 cur = o_ or (a, a + 4)
