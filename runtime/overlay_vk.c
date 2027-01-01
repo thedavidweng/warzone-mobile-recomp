@@ -850,6 +850,10 @@ static void render_menu(Canvas *cv) {
 
     /* Footer bar */
     int fy = py + ph - 40;
+    for (int i = 0; i < g_nhits; i++) {
+        HitRect *h = &g_hits[i];
+        if (h->y + h->h > fy) h->h = h->y < fy ? fy - h->y : 0;
+    }
     draw_rect(cv, px + 2, fy, pw - 4, 38, rgba(18, 24, 34, 245));
     if (g_toast[0] && ov_mono() < g_toast_until) {
         draw_text(cv, px + 18, fy + 11, 2, rgba(74, 222, 128, 255), g_toast);
