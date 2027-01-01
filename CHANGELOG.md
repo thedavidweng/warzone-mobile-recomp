@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.11](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.10...v0.1.11) (2027-01-01)
+
+
+### Bug Fixes
+
+* **runtime:** drop overlay row accent bars and make whole rows clickable ([#27](https://github.com/thedavidweng/warzone-mobile-recomp/issues/27)) ([a80793b](https://github.com/thedavidweng/warzone-mobile-recomp/commit/a80793b4611fbd07a2c024686ef25b016705ccf0))
+* **runtime:** preserve overlay clicks below the footer ([#67](https://github.com/thedavidweng/warzone-mobile-recomp/issues/67)) ([4bc73b5](https://github.com/thedavidweng/warzone-mobile-recomp/commit/4bc73b58007918bbe036ef206014e32402d55536))
+
 ## [0.1.10](https://github.com/thedavidweng/warzone-mobile-recomp/compare/v0.1.9...v0.1.10) (2026-12-30)
 
 
