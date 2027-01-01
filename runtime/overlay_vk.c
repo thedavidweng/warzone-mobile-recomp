@@ -724,7 +724,6 @@ static void render_menu(Canvas *cv) {
             int sel = (g_sel_row == r);
             uint32_t bg = sel ? rgba(36, 46, 62, 235) : hov ? rgba(28, 36, 48, 225) : ((r & 1) ? rgba(17, 22, 31, 210) : rgba(14, 18, 26, 210));
             draw_rect(cv, px + 16, ry, pw - 32, row_h - 2, bg);
-            if (sel) draw_rect(cv, px + 16, ry, 4, row_h - 2, rgba(229, 193, 88, 255));
             draw_text(cv, px + 28, ry + (row_h - 2 - th_px) / 2, tscale, rgba(226, 232, 240, 255), GFX_ROWS[r].label);
 
             int vw = 370, vx = px + pw - vw - 22, vh = row_h - 4;
@@ -740,6 +739,7 @@ static void render_menu(Canvas *cv) {
             draw_rect(cv, vx + vw - 34, ry + 1, 34, vh, rgba(38, 48, 66, 235));
             draw_text(cv, vx + vw - 24, ry + (row_h - 2 - th_px) / 2, tscale, rgba(229, 193, 88, 255), ">");
             hit_add(vx + vw - 34, ry + 1, 34, vh, 4, r);
+            hit_add(px + 16, ry, pw - 32, row_h - 2, 4, r);
         }
         int sy = body_y + N_GFX_ROWS * row_h + 6;
         int sw_btn = 240, sh_btn = 34, sx = px + pw - sw_btn - 22;
@@ -752,7 +752,7 @@ static void render_menu(Canvas *cv) {
     } else if (g_tab == 1) {
         /* PLAY / MATCH HUB TAB */
         static const char *const LABELS[8] = {
-            "MAP (7 MAPS)", "GAME MODE", "ENEMY BOTS", "ALLY BOTS",
+            "MAP", "GAME MODE", "ENEMY BOTS", "ALLY BOTS",
             "BOT DIFFICULTY", "TIME LIMIT", "SCORE LIMIT", "TEAM / SIDE"
         };
         char vals[8][64];
@@ -772,7 +772,6 @@ static void render_menu(Canvas *cv) {
             int sel = (g_sel_row == r);
             uint32_t bg = sel ? rgba(36, 46, 62, 235) : hov ? rgba(28, 36, 48, 225) : ((r & 1) ? rgba(17, 22, 31, 210) : rgba(14, 18, 26, 210));
             draw_rect(cv, px + 16, ry, pw - 32, row_h - 4, bg);
-            if (sel) draw_rect(cv, px + 16, ry, 4, row_h - 4, rgba(229, 193, 88, 255));
             draw_text(cv, px + 28, ry + 12, 2, rgba(226, 232, 240, 255), LABELS[r]);
 
             int vx = px + pw - 390, vw = 360, vh = row_h - 10;
@@ -787,6 +786,7 @@ static void render_menu(Canvas *cv) {
             draw_rect(cv, vx + vw - 40, ry + 3, 40, vh, rgba(38, 48, 66, 235));
             draw_text(cv, vx + vw - 27, ry + 12, 2, rgba(229, 193, 88, 255), ">");
             hit_add(vx + vw - 40, ry + 3, 40, vh, 6, r);
+            hit_add(px + 16, ry, pw - 32, row_h - 4, 6, r);
         }
 
         /* Launch & Return-to-Lobby buttons */
@@ -869,6 +869,10 @@ static void render_menu(Canvas *cv) {
 
     /* Footer bar */
     int fy = py + ph - 40;
+    for (int i = 0; i < g_nhits; i++) {
+        HitRect *h = &g_hits[i];
+        if (h->y + h->h > fy) h->h = h->y < fy ? fy - h->y : 0;
+    }
     draw_rect(cv, px + 2, fy, pw - 4, 38, rgba(18, 24, 34, 245));
     if (g_toast[0] && ov_mono() < g_toast_until) {
         draw_text(cv, px + 18, fy + 11, 2, rgba(74, 222, 128, 255), g_toast);
