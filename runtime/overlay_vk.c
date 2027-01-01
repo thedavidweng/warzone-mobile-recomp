@@ -473,6 +473,7 @@ typedef struct {
 
 static HitRect g_hits[128];
 static int     g_nhits;
+static HitRect g_footer;
 
 static void hit_add(int x, int y, int w, int h, int kind, int idx) {
     if (g_nhits < (int)(sizeof(g_hits) / sizeof(g_hits[0]))) {
@@ -869,10 +870,7 @@ static void render_menu(Canvas *cv) {
 
     /* Footer bar */
     int fy = py + ph - 40;
-    for (int i = 0; i < g_nhits; i++) {
-        HitRect *h = &g_hits[i];
-        if (h->y + h->h > fy) h->h = h->y < fy ? fy - h->y : 0;
-    }
+    g_footer = (HitRect){ px + 2, fy, pw - 4, 38, 0, 0 };
     draw_rect(cv, px + 2, fy, pw - 4, 38, rgba(18, 24, 34, 245));
     if (g_toast[0] && ov_mono() < g_toast_until) {
         draw_text(cv, px + 18, fy + 11, 2, rgba(74, 222, 128, 255), g_toast);
@@ -916,7 +914,9 @@ int rt_overlay_vk_mouse_button(int button, int down, int x, int y) {
     if (!down || button != 1) { pthread_mutex_unlock(&g_ov_mu); return 1; }
 
     int hit_kind = 0, hit_idx = 0;
-    for (int i = 0; i < g_nhits; i++) {
+    int in_footer = g_mx >= g_footer.x && g_mx < g_footer.x + g_footer.w &&
+                    g_my >= g_footer.y && g_my < g_footer.y + g_footer.h;
+    for (int i = 0; i < g_nhits && !in_footer; i++) {
         HitRect *h = &g_hits[i];
         if (g_mx >= h->x && g_mx < h->x + h->w && g_my >= h->y && g_my < h->y + h->h) {
             hit_kind = h->kind; hit_idx = h->idx; break;
